@@ -1,0 +1,19 @@
+[Unit]
+Description=PDD interactive web dashboard
+After=network.target pdd-dashboard.service
+Requires=pdd-dashboard.service
+JoinsNamespaceOf=pdd-dashboard.service
+[Service]
+User=pdd-dashboard
+Group=pdd-dashboard
+WorkingDirectory=/var/lib/pdd-dashboard/pdd-dashboard
+Environment=HOME=/var/lib/pdd-dashboard
+Environment=DISPLAY=:74
+Environment=XAUTHORITY=/run/pdd-desktop/Xauthority
+PrivateTmp=true
+ExecStartPre=+/usr/bin/install -d -o pdd-dashboard -g www-data -m 2710 /run/pdd-bind-web
+ExecStart=/var/lib/pdd-dashboard/pdd-dashboard/.runtime/bin/python work/native_web.py
+Restart=on-failure
+UMask=0077
+[Install]
+WantedBy=multi-user.target

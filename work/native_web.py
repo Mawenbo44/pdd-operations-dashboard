@@ -1,0 +1,135 @@
+"""Authenticated public traffic reaches this loopback gateway through Nginx."""
+import datetime
+import html
+import http.client
+import json
+import os
+import re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import account_manager as accounts
+import web_binding
+
+ORIGIN = os.environ.get("PDD_WEB_ORIGIN", "https://pdd.aitianhui.cn")
+READ = {"/", "/profit", "/profit/data", "/today", "/today/data", "/status"}
+WRITE = {"/sync", "/sync/today", "/sync/full", "/profit/save"}
+
+
+def web_html(source, prefix, port):
+    # Business data is JSON and may contain strings resembling links.
+    parts = re.split(r'(<script id="data" type="application/json">.*?</script>)', source, flags=re.S)
+    for i in range(0, len(parts), 2):
+        s = parts[i].replace("http://127.0.0.1:18764/accounts", "/accounts")
+        s = s.replace("http://127.0.0.1:" + str(port) + "/", "/")
+        s = s.replace("const live='http://127.0.0.1:" + str(port) + "'", "const live=location.origin")
+        def scoped(m):
+            path = m.group(2)
+            if path not in READ | WRITE:
+                return m.group(0)
+            return m.group(1) + prefix + path + m.group(1)
+        parts[i] = re.sub(r"""(['"])(/[^'"\s<>]*)\1""", scoped, s).replace("已保存到本机数据库", "已保存")
+    navigation = '<nav aria-label="店铺导航" style="padding:8px 4%;text-align:right;background:#faf8f2"><a href="/accounts" style="color:#195b40;font:600 15px/2 system-ui">退出当前店铺</a></nav>'
+    parts[0] = re.sub(r"<body\b[^>]*>", lambda m: m.group() + navigation, parts[0], count=1, flags=re.I)
+    if navigation not in parts[0]:
+        parts[0], count = re.subn(r"(<(?:main|header|h1|div)\b)", lambda m: navigation + m.group(), parts[0], count=1, flags=re.I)
+        if not count:
+            parts[0] += navigation
+    return "".join(parts)
+
+
+def entry():
+    return Path(__file__).with_name("bind_accounts.html").read_text(encoding="utf-8-sig")
+
+
+def empty_dashboard():
+    data = {k: [] for k in ("shops","daily","orders","promotion","quick","runs","goods","skus","today_orders")}
+    data.update(snapshot_times={}, generated_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    template = Path(__file__).with_name("dashboard_details.html").read_text(encoding="utf8")
+    template = template.replace("添加新账号", "添加店铺").replace("const live='http://127.0.0.1:18764'", "const live=location.origin")
+    template = template.replace("if(location.origin===live){", "if(!DATA.shops.length){syncButton.hidden=true;$('sync-full').hidden=true;syncStatus.textContent='云端尚无店铺数据';}else if(location.origin===live){")
+    template = re.sub(r'<a href="http://127.0.0.1:18764/(today|profit)"[^>]*>[^<]*</a>', "", template)
+    return template.replace("__DASHBOARD_DATA__", json.dumps(data))
+
+
+class Gateway(BaseHTTPRequestHandler):
+    def send(self, status, body, kind="text/html; charset=utf-8"):
+        if isinstance(body,str):
+            body = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type",kind)
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Length",str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def dispatch(self):
+        path = urlsplit(self.path).path
+        if self.command=="GET" and path=="/accounts/data":
+            rows=accounts.listing()
+            for row in rows:
+                row["window"]=row["status"]=="binding" and (web_binding.SOCKET_DIR/(row["id"]+".sock")).is_socket()
+            return self.send(200,json.dumps(rows),"application/json")
+        if self.command=="POST" and path=="/accounts/add":
+            if self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Dashboard")!="sync":
+                return self.send_error(403)
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<2048: raise ValueError("请求大小无效")
+                body=json.loads(self.rfile.read(size))
+                if not isinstance(body,dict): raise ValueError("请求无效")
+                key=body.get("id")
+                if key is not None and not re.fullmatch("[0-9a-f]{32}",str(key)): raise ValueError("账号无效")
+                with accounts.LOCK:
+                    if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("请先完成当前店铺绑定")
+                    key=accounts.add(body.get("label"),key,worker=web_binding.worker)
+                return self.send(202,json.dumps({"id":key}),"application/json")
+            except (ValueError,TypeError) as err:
+                return self.send(400,json.dumps({"error":str(err)}),"application/json")
+        if self.command == "GET" and path == "/accounts":
+            return self.send(200,entry())
+        if self.command == "GET" and path == "/":
+            ready = [r for r in accounts.listing() if r["status"] == "ready"]
+            if len(ready) == 1 and re.fullmatch("[a-f0-9]{32}",ready[0]["id"]):
+                self.send_response(303)
+                self.send_header("Location","/shop/"+ready[0]["id"]+"/")
+                self.end_headers()
+                return
+            return self.send(200,entry() if ready else empty_dashboard())
+        match = re.fullmatch(r"/shop/([a-f0-9]{32})(/.*)",path)
+        if not match:
+            return self.send_error(404)
+        key, endpoint = match.groups()
+        post = self.command == "POST"
+        if endpoint not in (WRITE if post else READ):
+            return self.send_error(404)
+        if post and (self.headers.get("Origin") != ORIGIN or self.headers.get("X-Dashboard") != "sync"):
+            return self.send_error(403)
+        try:
+            count = int(self.headers.get("Content-Length","0"))
+            if not 0 <= count <= 8192:
+                return self.send_error(413)
+            account_url = urlsplit(accounts.open_account(key))
+            port = account_url.port
+            conn = http.client.HTTPConnection("127.0.0.1",port,timeout=30)
+            try:
+                headers = {"Origin": f"http://127.0.0.1:{port}", "X-Dashboard":"sync","Content-Type":"application/json"}
+                conn.request(self.command,endpoint,self.rfile.read(count) if post else None,headers)
+                response = conn.getresponse()
+                body = response.read()
+                kind = response.getheader("Content-Type","application/octet-stream")
+                if kind.startswith("text/html") and response.status == 200:
+                    body = web_html(body.decode(),"/shop/"+key,port)
+                self.send(response.status,body,kind)
+            finally:
+                conn.close()
+        except ValueError:
+            self.send_error(400)
+        except (OSError,http.client.HTTPException):
+            self.send_error(502)
+    do_GET = do_POST = dispatch
+
+if __name__ == "__main__":
+    accounts.init()
+    ThreadingHTTPServer(("127.0.0.1",18767),Gateway).serve_forever()

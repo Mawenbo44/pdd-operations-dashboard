@@ -1,0 +1,67 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>店铺管理</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#faf8f2;color:#193c2c;font:16px/1.65 system-ui,sans-serif}main{max-width:960px;margin:auto;padding:32px 18px}a{color:#195b40}h1{margin:18px 0}section{background:white;border:1px solid #dedbd0;padding:18px;margin:14px 0}input,button{font:inherit;padding:8px;border:1px solid #a7b8aa;border-radius:4px}button{background:#21563f;color:white;cursor:pointer}button:disabled{opacity:.55}article{padding:10px 0;border-bottom:1px solid #eee}article a,article button{margin-left:12px}iframe{width:100%;height:clamp(320px,68vh,730px);border:0}small{display:block;color:#516b5f}
+#viewer{height:clamp(350px,55vh,560px);position:relative;overflow:auto;background:#232627;border-radius:4px}
+#viewer iframe{display:block;width:100%;height:100%;border:0}
+#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
+.tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.tools button{padding:5px 14px}.tools span{color:#4c6357}#again[hidden],#viewer[hidden],.tools[hidden]{display:none}
+</style>
+<main><a href="/">经营看板</a><h1>店铺管理</h1><section><form id="add"><label>店铺名称 <input name="label" maxlength="40" required placeholder="例如：二店"></label> <button>添加店铺</button></form><div role="alert" id="notice"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
+<div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
+<button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺</h2><div id="shops" aria-live="polite"></div></section></main>
+<script>
+const $=id=>document.getElementById(id);
+let adding=false,busy=false;
+let watched='', enlarged=true;
+function centerCode(){
+ const v=$('viewer');
+ if(enlarged&&v.clientWidth){
+  v.scrollLeft=v.scrollWidth*.812-v.clientWidth/2;
+  v.scrollTop=v.scrollHeight*.51-v.clientHeight/2;
+ }
+}
+function layout(){
+ $('viewer').classList.toggle('zoom',enlarged);
+ $('zoom').textContent=enlarged?'查看完整页面':'放大二维码';
+ requestAnimationFrame(centerCode);
+}
+$('zoom').onclick=()=>{enlarged=!enlarged;layout()};
+window.addEventListener('resize',centerCode);
+$('screen').onload=()=>{try{const d=$('screen').contentDocument,css=d.createElement('style');css.textContent='canvas{image-rendering:pixelated}';d.head.appendChild(css)}catch{}centerCode()};
+$('again').onclick=()=>{if(watched)start({id:watched})};
+async function refresh(){
+ if(busy)return;
+ busy=true;
+ try{
+  const res=await fetch('/accounts/data',{cache:'no-store'});if(!res.ok)throw Error('店铺列表读取失败');
+  const rows=await res.json();$('shops').replaceChildren();if(!rows.length)$('shops').textContent='还没有绑定店铺，请添加第一家。';
+  const active=rows.find(r=>r.status==='binding');$('add').querySelector('button').disabled=!!active||adding;
+  const view=rows.find(r=>r.window);
+  if(active)watched=active.id;
+  const row=rows.find(r=>r.id===watched);
+  if(view&&$('screen').dataset.key!==view.id){
+   $('screen').dataset.key=view.id;enlarged=true;
+   $('screen').src='/bind-ui/vnc.html?autoconnect=true&resize=scale&reconnect=true&reconnect_delay=2000&path='+encodeURIComponent('bind-stream/'+view.id);
+  }
+  if(!view&&$('screen').dataset.key){delete $('screen').dataset.key;$('screen').removeAttribute('src')}
+  const retry=row?.status==='retry';
+  $('window').hidden=!row||row.status==='ready';
+  $('again').hidden=!retry;$('viewer').hidden=$('tools').hidden=!view;
+  $('guide').textContent=view?'用拼多多商家版 App 扫码。如二维码已失效，可点官方页面中的刷新。若未看到二维码，可切换完整页面选择扫码登录。':retry?'本次登录已结束。点下方按钮可重新打开官方页面。':row?.message||'';
+  if(view&&!$('viewer').dataset.started){$('viewer').dataset.started='1';layout()}
+  if(!view)delete $('viewer').dataset.started;
+  $('timer').textContent=view?'登录窗口最长开放约 10 分钟':'';
+  for(const r of rows){
+   const box=document.createElement('article'),label=document.createElement('strong'),hint=document.createElement('small');
+   label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+r.message;box.append(label);
+   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';box.append(a)}
+   if(r.status==='retry'){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent='继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
+   box.append(hint);$('shops').append(box);
+  }
+ }catch(e){$('notice').textContent=e.message}finally{busy=false}
+}
+async function start(body){if(adding)return;adding=true;$('notice').textContent='正在打开登录窗口…';try{const r=await fetch('/accounts/add',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'绑定启动失败');$('add').reset();$('notice').textContent=''}catch(e){$('notice').textContent=e.message}finally{adding=false;await refresh()}}
+$('add').onsubmit=e=>{e.preventDefault();start({label:e.target.label.value.trim()})};refresh();setInterval(refresh,1800)
+</script></html>
+

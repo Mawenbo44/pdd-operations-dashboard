@@ -1,0 +1,14 @@
+[Unit]
+Description=PDD dashboard private browser and desktop
+After=network.target
+[Service]
+User=pdd-dashboard
+Group=pdd-dashboard
+RuntimeDirectory=pdd-desktop
+RuntimeDirectoryMode=0700
+PrivateTmp=true
+ExecStart=/usr/local/libexec/pdd-desktop
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

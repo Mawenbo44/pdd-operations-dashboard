@@ -1,0 +1,13 @@
+[Unit]
+Description=PDD dashboard web login
+After=network.target
+[Service]
+DynamicUser=true
+LoadCredential=users:/etc/nginx/pdd.htpasswd
+ExecStart=/usr/bin/python3 /usr/local/lib/pdd-login/auth.py
+Restart=on-failure
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,58 @@
+"""An ephemeral display for one merchant login, isolated from the dashboard display."""
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from urllib.request import Request, urlopen
+import account_manager as accounts
+
+SOCKET_DIR=Path('/run/pdd-bind-web')
+
+def login(row,env):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        directory=Path(tmp)
+        def child(argv,child_env):
+            proc=subprocess.Popen(argv,env=child_env,stdin=subprocess.DEVNULL)
+            def stop():
+                if proc.poll() is None:
+                    proc.terminate()
+                    try: proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            stack.callback(stop)
+            return proc
+        display=':176'
+        auth=directory/'Xauthority'
+        auth.touch(mode=0o600)
+        login_env=dict(env,DISPLAY=display,XAUTHORITY=str(auth),PDD_CHROME_PATH=str(directory/'browser'))
+        subprocess.run(['xauth','-f',str(auth),'add',display,'.',secrets.token_hex(16)],check=True)
+        wrapper=directory/'browser'
+        wrapper.write_text('#!/bin/sh\nexec /usr/bin/google-chrome --start-maximized --window-size=1280,880 "$@"\n')
+        wrapper.chmod(0o700)
+        rfb=directory/'rfb'
+        x=child(['Xtigervnc',display,'-geometry','1280x880','-depth','24','-nolisten','tcp','-auth',str(auth),'-rfbport','-1','-rfbunixpath',str(rfb),'-rfbunixmode','0600','-SecurityTypes','None'],login_env)
+        for _ in range(60):
+            if x.poll() is not None: raise ValueError('登录窗口启动失败，请重试')
+            if rfb.exists(): break
+            time.sleep(.2)
+        else: raise ValueError('登录窗口启动超时')
+        sock=SOCKET_DIR/(row['id']+'.sock')
+        sock.unlink(missing_ok=True)
+        stack.callback(sock.unlink,missing_ok=True)
+        child(['/usr/bin/python3',str(Path(__file__).with_name('bind_stream.py')),str(sock),str(rfb)],login_env)
+        return accounts.cli(login_env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
+
+def first_sync(row):
+    base=accounts.open_account(row['id']).rstrip('/')
+    req=Request(base+'/sync/full',method='POST',headers={'Origin':base,'X-Dashboard':'sync'})
+    with urlopen(req,timeout=15) as res:
+        if res.status!=202: raise ValueError('采集启动失败')
+    accounts.update(row['id'],'ready','已启动首次全量采集，可在看板查看进度。')
+
+def worker(row):
+    accounts.bind(row,login=login,after_ready=first_sync)

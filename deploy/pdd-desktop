@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DISPLAY=:74 HOME=/var/lib/pdd-dashboard XAUTHORITY=/run/pdd-desktop/Xauthority XDG_RUNTIME_DIR=/run/pdd-desktop
+cd "$HOME/pdd-dashboard"
+touch "$XAUTHORITY"
+xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+Xtigervnc "$DISPLAY" -geometry 1360x850 -depth 24 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$XDG_RUNTIME_DIR/rfb" -rfbunixmode 0600 -SecurityTypes VncAuth -PasswordFile "$HOME/vnc.pass" &
+for i in {1..50}; do test -S "$XDG_RUNTIME_DIR/rfb" && break; sleep .2; done
+websockify 127.0.0.1:18766 --unix-target="$XDG_RUNTIME_DIR/rfb" &
+openbox &
+.runtime/bin/python -X utf8 work/serve_dashboard.py &
+for i in {1..50}; do curl -fsS http://127.0.0.1:18764/account-id >/dev/null 2>&1 && break; sleep .2; done
+google-chrome --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir="$HOME/launcher" --start-maximized http://127.0.0.1:18764/accounts &
+wait -n
+exit 1
