@@ -12,13 +12,14 @@ import traffic
 import fund_view
 import merchant_exports
 import statement_sync
+import promotion_goods
 import trade_display
 import receivable_check
 
 
 def initialize(folder):
     with closing(ledger.connect(folder)) as db:
-        for module in (order_evidence,ad_ledger,traffic,fund_view,merchant_exports,trade_display,receivable_check):
+        for module in (order_evidence,ad_ledger,traffic,fund_view,merchant_exports,promotion_goods,trade_display,receivable_check):
             module.init(db)
 
 
@@ -53,7 +54,8 @@ def run():
             ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
             ('trade_display','交易日报空值复核',lambda:trade_display.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
             ('receivables','待核回款订单',lambda:receivable_check.collect(folder,cdp,mid,first)),
-            ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,last-dt.timedelta(days=1)))):
+            ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            ('ad_products','推广商品分天报表',lambda:promotion_goods.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1)))):
             try:
                 resolve_mall_id(cdp,[],mid)
                 collect()

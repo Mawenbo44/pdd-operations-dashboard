@@ -22,6 +22,10 @@ def init(db):
     create table if not exists verified_files(
         mid integer,kind text,lo text,hi text,digest text,checked text,n integer,
         primary key(mid,kind,lo,hi,digest));
+    create table if not exists ad_performance(
+        mid integer,day text,gmv integer,net integer,settled integer,orders integer,
+        netorders integer,settledorders integer,views integer,clicks integer,checked text,
+        digest text,primary key(mid,day));
     create table if not exists promotion_report(
         mid integer,day text,amount integer,checked text,digest text,primary key(mid,day));
     """)
@@ -48,6 +52,19 @@ def parse_promotion(rows,start,end):
     return parsed
 
 
+def parse_performance(rows):
+    fields=['交易额(元)','净交易额(元)','结算交易额(元)','成交笔数','净成交笔数','结算成交笔数','曝光量','点击量']
+    if not all(rows[0].count(k)==1 for k in fields):return {}
+    idx=[rows[0].index(k) for k in fields]
+    def metrics(row):
+        values=[str(row[j]).strip().replace(',','') for j in idx]
+        require(all(re.fullmatch('[0-9]{1,16}',v) for v in values[3:]),'推广笔数或流量不完整')
+        return [cash(v) for v in values[:3]]+[int(v) for v in values[3:]]
+    parsed={row[0]:metrics(row) for row in rows[1:-1]}
+    require([sum(col) for col in zip(*parsed.values())]==metrics(rows[-1]),'推广效果分天合计不符')
+    return parsed
+
+
 def save_promotion(db,mid,file,start,end):
     try:
         import xlrd
@@ -56,8 +73,10 @@ def save_promotion(db,mid,file,start,end):
     with xlrd.open_workbook(str(file),on_demand=True) as book:
         require(book.nsheets==1,'报表工作表数量不符')
         sh=book.sheet_by_index(0)
-        rows=[sh.row_values(i,0,2) for i in range(sh.nrows)]
+        rows=[sh.row_values(i) for i in range(sh.nrows)]
     parsed=parse_promotion(rows,start,end)
+    try:performance=parse_performance(rows)
+    except (ValueError,IndexError):performance={}
     require(end<dt.datetime.now(TZ).date(),'当日推广尚未结算')
     with db:
         db.execute('begin immediate')
@@ -67,6 +86,8 @@ def save_promotion(db,mid,file,start,end):
             require(parsed[day]==amount,'推广报表修订，保留旧值待复核')
         db.executemany('insert or replace into promotion_report values(?,?,?,?,?)',
                        [(mid,d,amount,stamp(),digest) for d,amount in parsed.items()])
+        db.executemany('insert or replace into ad_performance values(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       [(mid,d,*metrics,stamp(),digest) for d,metrics in performance.items()])
     return len(parsed)
 
 

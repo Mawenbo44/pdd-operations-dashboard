@@ -46,6 +46,56 @@ def day_model(selected, flows, trade, audit, ad):
     return item
 
 
+def ad_tables(folder,mid,report,days):
+    from promotion_goods import valid_days
+    lines=[]
+    verified={}
+    performance={}
+    totals=defaultdict(Counter)
+    with closing(connect(folder,True)) as db:
+        db.execute('begin')
+        if db.execute("select 1 from sqlite_master where name='ad_performance'").fetchone():
+            performance={r['day']:dict(r) for r in db.execute("""select a.*,p.amount from ad_performance a
+                join promotion_report p on a.day=p.day and a.mid=p.mid and a.digest=p.digest
+                where a.mid=? and a.day between ? and ?""",(mid,report['first'],report['last']))}
+        if db.execute("select 1 from sqlite_master where name='campaign_days'").fetchone():
+            verified=valid_days(db,mid)
+            for row in db.execute("""select * from campaign_lines where mid=? and day between ? and ?
+                  order by day desc,spend desc,idx""",(mid,report['first'],report['last'])):
+                d=row['day']
+                if d not in verified:continue
+                for k in ('gmv','net','settled','direct','indirect','orders','netorders','views','clicks'):
+                    totals[d][k]+=row[k]
+                lines.append([d,row['gid'],row['title'],row['scene'],row['spend'],row['gmv'],row['net'],
+                              row['orders'],row['netorders'],row['views'],row['clicks'],row['settled'],
+                              row['direct'],row['indirect'],row['directorders'],row['indirectorders'],
+                              row['settledorders'],row['campaign'],row['removed'] or None])
+    report['coverage']['ad_products']=sum(report['first']<=d<report['last'] for d in verified)
+    report['stamps']['ad_products']=max((v['checked'] for v in verified.values()),default=None)
+    report['coverage']['ad_performance']=len(performance)
+    report['stamps']['ad_performance']=max((v['checked'] for v in performance.values()),default=None)
+    for item in days:
+        d=item['day']
+        info=verified.get(d)
+        sales=performance.get(d)
+        if not info and not sales:continue
+        amount=(sales or info)['amount']
+        if item['adReport']!=amount or item['adDelta']!=0:
+            item['adStatus']='总额待核'
+            continue
+        if sales:
+            item.update(adRevenue=sales['gmv'],adNet=sales['net'],adOrders=sales['orders'],adNetOrders=sales['netorders'],
+                        adSettled=sales['settled'],views=sales['views'],clicks=sales['clicks'])
+        if info:
+            item.update(adAssigned=info['allocated'],unassigned=amount-info['allocated'])
+        if not sales:item['adStatus']='推广效果待补'
+        elif not info:item['adStatus']='商品明细待补'
+        elif any(totals[d][k]!=sales[k] for k in ('gmv','net','settled','orders','netorders','views','clicks')):
+            item['adStatus']='商品汇总有差异'
+        else:item['adStatus']='部分费用未分商品' if amount!=info['allocated'] else '金额相符'
+    return dict(fields='日期 商品ID 商品名称 推广场景 花费¥ 归因交易额¥ 净交易额¥ 成交笔数 净成交笔数 曝光量 点击量 结算交易额¥ 直接交易额¥ 间接交易额¥ 直接成交笔数 间接成交笔数 结算成交笔数 推广名称 是否已删除'.split(),rows=lines)
+
+
 def build(folder,mid,label):
     report=collection_report.report(folder,mid,label)
     data=profit_store.data(folder,mid)
@@ -54,6 +104,7 @@ def build(folder,mid,label):
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
     days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
+    tables['adproducts']=ad_tables(folder,mid,report,days)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
         if report['first']<=r[0]<=report['last']])
@@ -200,6 +251,6 @@ def fetch(folder,mid,label,section):
         if section=='summary':return info
         if section=='items':
             if not extra:extra.update(item_tables(folder,int(mid),tables,data))
-            return {**extra,'returns':tables['returns'],'traffic':tables['traffic'],'goods':tables['goods']}
+            return {**extra,'returns':tables['returns'],'traffic':tables['traffic'],'goods':tables['goods'],'adproducts':tables['adproducts']}
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')

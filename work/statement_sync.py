@@ -87,13 +87,15 @@ def intervals(missing,maximum=30):
 def collect_reports(folder,cdp,mid,port,first,last):
     with closing(connect(folder)) as db:
         init(db)
-        done={day for (day,) in db.execute('select day from promotion_report where mid=?',(mid,))}
+        done={day for (day,) in db.execute("""select p.day from promotion_report p join ad_performance a
+               on p.mid=a.mid and p.day=a.day and p.digest=a.digest where p.mid=?""",(mid,))}
         missing=set(dates(first,last))-done
         if not missing:return
         with portal(cdp,mid,port,'推广报表','yingxiao.pinduoduo.com') as page:
             for n,(start,end) in enumerate(intervals(missing)):
                 if n>=3:break
                 if n:time.sleep(2)
+                if end==last and (end-start).days<6:start=max(first,end-dt.timedelta(days=6))
                 count=fetch_promotion(page,db,folder,cdp,mid,start,end)
                 print('推广分天',start,end,count,flush=True)
 
