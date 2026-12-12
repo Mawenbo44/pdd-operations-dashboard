@@ -99,8 +99,15 @@ function href(page,tab='',patch={}){
  if(v.ids.length<state.shops.length||v.ids.length===1)for(const k of v.ids)q.append('shop',k);
  return '/desk?'+q
 }
+function revealReport(){
+ const anchor=document.querySelector('#view .tabs');
+ if(anchor)anchor.scrollIntoView({block:'start'})
+}
 function go(page,tab='',patch={}){
- $('dialog').close();hideMenus();history.pushState({},'',href(page,tab,patch));params();render();window.scrollTo(0,0)
+ const jump=!!patch.view||!!tab&&((page===state.page&&state.tab!==tab)||$('dialog').open||!!patch.ids);
+ $('dialog').close();hideMenus();history.pushState({},'',href(page,tab,patch)+(jump?'#report':''));
+ params();const ticket=seq+1,done=render();
+ if(jump)done.then(()=>{if(seq===ticket)revealReport()});else window.scrollTo(0,0)
 }
 function hideMenus(){
  $('shopmenu').hidden=$('datemenu').hidden=$('shade').hidden=true;
@@ -133,11 +140,12 @@ function metrics(keys,cur,prev){
   const [label,ic,type,page,unit]=measures[k],v=cur[k],prior=prev[k],[fg,bg]=palettes[i%5];
   let change='上期暂无数据',direction='';
   if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
+  else if(state.hi>=today())change='当日尚未结账';
   else if(prior===0)change=v===0?'上期同为零':'上期为零';
   else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
   let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):k==='profit'?'待核算':'待补齐';
   if(type==='money')value=value.replace('¥','<span class="unit">¥</span>');
-  return `<button class="kpi" data-go="${page}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile" style="background:${bg};color:${fg}">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
+  return `<button class="kpi" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile" style="background:${bg};color:${fg}">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
  }).join('')+'</div>'
 }
 
@@ -539,7 +547,7 @@ function healthIssues(expand=false){
  const list=expand?rows:rows.slice(0,4);
  const entries=list.map(x=>{
   const dest=href(x.page,x.tab,{view:x.query,lo:x.lo||shift(today(),-89),hi:x.hi||today(),ids:[x.shop.id]});
-  return `<a class="issue ${x.severity}" href="${esc(dest)}"><span class="marker"></span><div><b>${esc(x.title)}</b><small>${esc(x.shop.label)} · ${esc(x.why)}</small></div>${icon('right')}</a>`
+  return `<a class="issue ${x.severity}" href="${esc(dest)}#report"><span class="marker"></span><div><b>${esc(x.title)}</b><small>${esc(x.shop.label)} · ${esc(x.why)}</small></div>${icon('right')}</a>`
  }).join('');
  const blocked=chosen().filter(s=>byShop.get(s.id)?.onlineDenied);
  const noteText=blocked.length?note(blocked.length+' 家店实时资金明细权限受限。已结日使用官方账单复核，实时入账数据可能延迟。'):'';
@@ -615,6 +623,7 @@ async function load(){
   $('identity').textContent={owner:'管',operator:'运',viewer:'阅'}[me.role]||'店';
   if(tick!==seq)return;
   state.all=rows;state.shops=rows.filter(s=>s.status==='ready');
+  state.loadedDay=today();$('fresh').hidden=true;
   params();cache.clear();byShop.clear();
   const ready=await Promise.allSettled(state.shops.map(s=>detail(s,'summary')));
   if(tick!==seq)return;
@@ -624,7 +633,28 @@ async function load(){
   $('asof').textContent='等待刷新';$('view').innerHTML=empty('暂时无法打开工作台',e.message);console.error(e)
  }
 }
-let polling=false;
+// A dashboard left open overnight should show the newly completed run without disturbing a review.
+let checking=false;
+const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy]));
+async function checkUpdates(){
+ if(checking||document.hidden||!state.loadedDay||state.busy||$('dialog').open||!$('fresh').hidden)return;
+ const initial=seq;checking=true;
+ try{
+  const rows=await request('/accounts/data');
+  if(seq!==initial||!Array.isArray(rows))return;
+  if(state.loadedDay===today()&&runVersion(state.all)===runVersion(rows))return;
+  if(rows.some(s=>s.syncBusy))return;
+  const editing=$('dialog').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
+   state.busy||document.activeElement?.closest('input,select,button')||window.scrollY>60||$('query')?.value;
+  if(editing||!['home','tasks','health'].includes(state.page)){$('fresh').hidden=false;return}
+  await load()
+ }catch(e){/* Keep the last visible snapshot on a transient connection failure. */}
+ finally{checking=false}
+}
+document.addEventListener('visibilitychange',checkUpdates);
+window.addEventListener('pageshow',e=>{if(e.persisted)checkUpdates()});
+setInterval(checkUpdates,120000);
+$('applyUpdate').onclick=()=>load();
 async function syncDialog(){
  const shops=chosen();
  if(!shops.length)return;
@@ -707,5 +737,5 @@ $('datemenu').onsubmit=e=>{
  if(lo>hi){$('datewarn').textContent='开始日期不能晚于结束日期';return}
  $('datewarn').textContent='';go(state.page,state.tab,{lo,hi})
 };
-window.onpopstate=()=>{params();render()};
-load()
+window.onpopstate=()=>{params();render().then(()=>{if(location.hash==='#report')revealReport()})};
+load().then(()=>{if(location.hash==='#report')revealReport()})

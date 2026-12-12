@@ -134,6 +134,13 @@ class Gateway(BaseHTTPRequestHandler):
             rows=accounts.listing(workspace)
             for row in rows:
                 if row['status']=='ready' and re.fullmatch('[a-f0-9]{32}',row['id']):
+                    folder=accounts.BASE/row['id']
+                    try:
+                        state=json.loads((folder/'sync-status.json').read_text(encoding='utf8'))
+                        if isinstance(state,dict):
+                            row['lastRun']=state.get('finished')
+                            row['syncBusy']=bool(state.get('busy'))
+                    except (ValueError,OSError):pass
                     try:
                         with closing(business_ledger.connect(accounts.BASE/row['id'],True)) as db:
                             row['alert']=' '.join(v[0] for v in db.execute(

@@ -104,3 +104,4 @@ dialog::backdrop,#shade{background:#14263b52}
 .crosslinks{flex-wrap:wrap;gap:6px 16px;margin-top:12px}
 .tabs{position:relative;scroll-padding-inline:12px}.tabs button{padding-inline:10px}.tabs button:focus-visible{outline-offset:-2px}
 .legend.shops span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tip{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+#fresh{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--greenlight);color:var(--green);border-radius:9px;margin-bottom:14px;padding:8px 14px;font-size:13px}.tabs{scroll-margin-top:76px}
