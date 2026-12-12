@@ -47,13 +47,13 @@ def derive(main,db,mid):
     bills=closed('bills')
     orders=closed('orders')
     refunds=closed('refunds')
-    display={d:v for d,v in db.execute("select day,markers from trade_display where mid=? and substr(checked,1,10)>day",(mid,))}
+    display={d:v for d,v in db.execute("select day,markers from trade_display where mid=? and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')",(mid,))}
     if not display:return {}
     required={'p_sale','p_loaded','p_ref','detail_daily','detail_coverage'}
     schema='mainshop' if db is main else 'main'
     if not required<={r[0] for r in main.execute(f"select name from {schema}.sqlite_master where type='table'")}:return {}
     uv=dict(db.execute("""select t.day,t.uv from traffic t join source_days s on t.mid=s.mid and t.day=s.day
-        where t.mid=? and t.gid='' and t.pv>=t.uv and t.uv>=0 and s.source='traffic' and s.status='complete'""",(mid,)))
+        where t.mid=? and t.gid='' and t.pv>=t.uv and t.uv>=0 and s.source='traffic' and s.status='complete' and datetime(s.stamp,'+8 hours')>=datetime(t.day,'+27 hours')""",(mid,)))
     loaded=list(main.execute("select kind,lo,hi from p_loaded where mid=? and rows>=0",(mid,)))
     def covered(kind,d):
         return any(k==kind and a<=d<=b for k,a,b in loaded)
@@ -72,7 +72,7 @@ def derive(main,db,mid):
     for day,payload in main.execute("""select d.state_date,d.payload from detail_daily d
         join detail_coverage c on d.mall_id=c.mall_id and d.state_date=c.day and c.kind='daily'
         where d.mall_id=? and d.state_date>=? and d.state_date<? and c.row_count=1
-        and c.status='partial' and date(c.updated_at,'+8 hours')>c.day""",(mid,lo,hi)):
+        and c.status='partial' and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",(mid,lo,hi)):
         if day not in display or day not in bills:continue
         raw=json.loads(payload)
         if raw.get('stateDate')!=day:continue

@@ -145,7 +145,7 @@ def _coupon_matches(cache, db, records):
             continue
         if has_table(db, 'detail_coverage') and not db.execute("""
                 select 1 from detail_coverage where mall_id=? and kind='daily' and day=?
-                and status='complete' and row_count=1 and date(updated_at,'+8 hours')>day""",
+                and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""",
                 (mid, day)).fetchone():
             rejected.add(day)
             continue
@@ -344,7 +344,7 @@ def summarize(cache, db):
     if has_table(db, 'detail_coverage'):
         partial = {day for day, in db.execute("""select day from detail_coverage
                     where mall_id=? and kind='daily' and
-                    (status!='complete' or row_count is not 1 or date(updated_at,'+8 hours')<=day)""", (mid,))}
+                    (status!='complete' or row_count is not 1 or datetime(updated_at,'+8 hours')<datetime(day,'+27 hours'))""", (mid,))}
     for day,info in cache.get('trade_proof',{}).items():
         if info['complete']:
             daily[day]=json.dumps(info['payload'])

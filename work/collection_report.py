@@ -267,12 +267,12 @@ def build(db,mid,label,official):
         values=[sum(x[i] for x in lines) if all(x[i] is not None for x in lines) else None for i in (3,4,5)]
         products.append([d,gid,*values,'当日有未匹配售后' if d in uncertain else '部分数据待核' if None in values else '已匹配记录汇总'])
     shopflow={}
-    good_traffic={d for (d,) in query("select day from source_days where mid=? and source='traffic' and status='complete'")}
+    good_traffic={d for (d,) in query("select day from source_days where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')")}
     for r in rows('traffic'):
         d,gid=r['day'],r['gid']
         if d<lo:continue
         if not gid:
-            if d==awaiting and r['uv']==0:
+            if d not in good_traffic or (d==awaiting and r['uv']==0):
                 good_traffic.discard(d)
             elif order_count[d] and r['uv']==0:
                 missing[d].append('已成交但访客数为零，流量待核')
@@ -284,8 +284,12 @@ def build(db,mid,label,official):
             diff=sold-r['sold'] if sold is not None and r['sold'] is not None else None
             traffic.append([d,gid,r['uv'],r['pv'],r['sold'],sold,diff])
             if diff:missing[d].append('商品销量有差异')
+    # The 03:00 publication window applies to the acquisition timestamp.
+    # An early placeholder must not become a final value merely as time passes.
+    premature={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
+        and datetime(updated_at,'+8 hours')<datetime(day,'+27 hours')""")}
     day_ok={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
-        and status='complete' and row_count=1 and date(updated_at,'+8 hours')>day""")}
+        and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""")}
     for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
     day_ok.update(d for d,v in proof.items() if v['complete'])
     raw=raw_ref
@@ -307,7 +311,7 @@ def build(db,mid,label,official):
         ads.append([d,debit,a['cash'] if final else None,a['credit'] if final else None,promo,diff,note,listing,debit-listing if debit is not None and listing is not None else None])
         flow=shopflow.get(d,(None,None))
         if None in flow or d not in good_traffic:missing[d].append('店铺流量待补')
-        day=raw.get(d,{})
+        day={} if d in premature and d<hi else raw.get(d,{})
         paid=count(day.get('payOrdrCnt'))
         rf=yuan(day.get('sucRfOrdrAmt1d'))
         rc=count(day.get('sucRfOrdrCnt1d'))
@@ -319,7 +323,7 @@ def build(db,mid,label,official):
         known_debits=[x[2] for x in refunds[d] if x[2] is not None]
         unlinked=len(refunds[d])-len(known_debits)
         detail=[source['reason']] if source else []
-        if d==awaiting and d not in day_ok:
+        if (d==awaiting or (d in premature and d<hi)) and d not in day_ok:
             notice='昨日日报 03:00 后更新，05:00 开始采集'
             detail.append(notice)
             missing[d].append(notice)

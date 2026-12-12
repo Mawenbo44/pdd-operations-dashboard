@@ -104,9 +104,9 @@ def needs_trade_refresh(folder,today):
         mid=int(account_manager.get(Path(folder).name)['mall'])
         path=(Path(folder)/'pdd.db').resolve()
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-            row=db.execute("""select status,row_count,date(updated_at,'+8 hours') from detail_coverage
+            row=db.execute("""select status,row_count,datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours') from detail_coverage
                 where mall_id=? and day=? and kind='daily'""",(mid,yesterday)).fetchone()
-            if not row or row[1]!=1 or not row[2] or row[2]<=yesterday:return True
+            if not row or row[1]!=1 or not row[2]:return True
             if row[0]=='complete':return False
             return not trade_proof.lookup(db,Path(folder),mid).get(yesterday,{}).get('complete')
     except (ValueError,KeyError,OSError,sqlite3.Error):

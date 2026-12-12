@@ -58,7 +58,7 @@ def collect(folder,cdp,mid,port,first,last):
             (folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as main:
         init(db)
         needed=set()
-        prior=dict(db.execute('select day,markers from trade_display where mid=?',(mid,)))
+        prior=dict(db.execute("select day,markers from trade_display where mid=? and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')",(mid,)))
         for day,payload in main.execute('select state_date,payload from detail_daily where mall_id=? and state_date between ? and ?',
                                         (mid,str(first),str(last))):
             raw=json.loads(payload)

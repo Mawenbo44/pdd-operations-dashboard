@@ -64,7 +64,7 @@ def collect(directory,cdp,mid,*,retry=False):
     today=now.date()
     with closing(connect(directory)) as db:
         init(db)
-        ready={d for d, in db.execute("select day from source_days where mid=? and source='traffic' and status='complete'",(mid,))}
+        ready={d for d, in db.execute("select day from source_days where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')",(mid,))}
         for offset in (1,31,61):
             last=today-dt.timedelta(days=offset)
             first=max(today-dt.timedelta(days=89),last-dt.timedelta(days=29))

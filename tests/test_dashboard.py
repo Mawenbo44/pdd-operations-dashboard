@@ -111,7 +111,11 @@ class DashboardTests(unittest.TestCase):
         self.c.execute("UPDATE detail_coverage SET updated_at=?", (DAY+"T15:59:00+00:00",))
         row, = dashboard.payload(self.c)['checks']
         self.assertEqual(row['daily'], dict(ok=False, label='待日终补采'))
-        self.c.execute("UPDATE detail_coverage SET updated_at=?", (DAY+"T16:00:00+00:00",))
+        for when in ("T16:00:00+00:00","T18:59:59+00:00"):
+            self.c.execute("UPDATE detail_coverage SET updated_at=?", (DAY+when,))
+            row, = dashboard.payload(self.c)['checks']
+            self.assertFalse(row['daily']['ok'])
+        self.c.execute("UPDATE detail_coverage SET updated_at=?", (DAY+"T19:00:00+00:00",))
         row, = dashboard.payload(self.c)['checks']
         self.assertTrue(row['daily']['ok'])
 

@@ -11,6 +11,7 @@ import time
 from business_ledger import TZ, connect
 import collection_report
 import aftercare
+import operations_status
 import profit_store
 from profit_calc import yuan
 
@@ -32,6 +33,9 @@ def day_model(selected, flows, trade, audit, ad):
                 coupon=inc.get('receipt_coupon'),adCash=ad[2],adAccount=ad[1],adReport=ad[4],
                 adDelta=ad[5],adCredit=ad[3],audit=audit[1],billBasis=audit[10],
                 tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
+    # A missing cost does not turn individually verified receipts into estimates.
+    item['incomeEstimated']=bool(row.get('estimated') and not (inc.get('exact')==item.get('orders') and
+        item.get('orders') is not None and audit[2]==item.get('orders') and item['income'] is not None))
     if not row:item['gaps'].append('暂无经营数据')
     if trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']:
         item['gaps'].append('订单数与日报不一致')
@@ -80,7 +84,7 @@ def ad_tables(folder,mid,report,days):
         sales=performance.get(d)
         if not info and not sales:continue
         amount=(sales or info)['amount']
-        if item['adReport']!=amount or item['adDelta']!=0:
+        if item['adReport']!=amount or item['adDelta'] not in (None,0):
             item['adStatus']='总额待核'
             continue
         if sales:
@@ -88,7 +92,8 @@ def ad_tables(folder,mid,report,days):
                         adSettled=sales['settled'],views=sales['views'],clicks=sales['clicks'])
         if info:
             item.update(adAssigned=info['allocated'],unassigned=amount-info['allocated'])
-        if not sales:item['adStatus']='推广效果待补'
+        if item['adAccount'] is None:item['adStatus']='分天报表，待账户复核'
+        elif not sales:item['adStatus']='推广效果待补'
         elif not info:item['adStatus']='商品明细待补'
         elif any(totals[d][k]!=sales[k] for k in ('gmv','net','settled','orders','netorders','views','clicks')):
             item['adStatus']='商品汇总有差异'
@@ -117,16 +122,17 @@ def build(folder,mid,label):
             state={k:info.get(k) for k in ('busy','ok','message','finished','failed','revision')}
         except (ValueError,OSError):pass
     latest=sorted(tables['balance']['rows'],key=lambda x:(x[0],x[1]),reverse=True)
-    pending=[x for x in tables['pending']['rows'] if x[9] is None]
+    backlog,tables['aging']=operations_status.backlog(tables['pending'],report['last'])
     # A review list is not the provider's settlement balance.
     summary=dict(label=label,days=days,first=report['first'],today=report['last'],
                  coverage=report['coverage'],stamps=report['stamps'],warnings=report['warnings'],
                  sync=state,stamp=data['incremental']['stamp'],balance=latest[0] if latest else None,
-                 unposted=dict(orders=len(pending),income=sum(x[2] for x in pending),
-                               partial=len(tables['pending']['rows'])-len(pending)),
+                 unposted=backlog,
                  carePending=sum('待核' in x[9] or '重新核对' in x[9] for x in tables['care']['rows']),
                  missingRefunds=sum(x[10]=='退款成功' and x[6] is None for x in tables['returns']['rows']),
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
+    tables['sources']=operations_status.source_health(folder,mid,summary)
+    summary['signals']=operations_status.signals(summary,tables)
     return summary,tables,data
 
 

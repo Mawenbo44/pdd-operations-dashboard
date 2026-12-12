@@ -1,0 +1,95 @@
+"""Work queues and evidence timestamps for the merchant dashboard."""
+from contextlib import closing
+import datetime as dt
+import sqlite3
+
+from business_ledger import TZ,connect
+
+
+def backlog(table,today):
+    """Only the unmatched portion of non-refunded orders belongs in this queue."""
+    rows=[]
+    for r in table['rows']:
+        if not r[0]:continue
+        age=(dt.date.fromisoformat(today)-dt.date.fromisoformat(r[0])).days
+        if age<0:continue
+        group='15 天及以上' if age>=15 else '8 至 14 天' if age>=8 else '4 至 7 天' if age>=4 else '0 至 3 天'
+        refund=r[9] is not None
+        outstanding=None if refund or type(r[2]) is not int else max(0,r[2]-(r[3] or 0))
+        rows.append([r[0],r[1],age,'单列退款' if refund else group,r[6] or r[5],r[2],r[3],outstanding,r[9],r[10],r[7],r[8],r[11]])
+    rows.sort(key=lambda r:(-r[2],r[1]))
+    ordinary=[r for r in rows if r[8] is None]
+    amount=sum(r[7] for r in ordinary) if all(type(r[7]) is int for r in ordinary) else None
+    summary=dict(orders=len(ordinary),income=amount,partial=len(rows)-len(ordinary),
+                 older=sum(r[2]>=15 for r in ordinary),longest=max((r[2] for r in ordinary),default=0))
+    return summary,dict(fields='成交日 订单号 已过天数 账龄分组 最新订单状态 实收报表¥ 已见回款¥ 待核差额¥ 已退款¥ 退款后参考额¥ 最近复查时间 金额复核 资金核验'.split(),rows=rows)
+
+
+def source_health(folder,mid,summary,now=None):
+    now=now or dt.datetime.now(TZ)
+    stamps=dict(summary['stamps'])
+    with closing(connect(folder,True)) as db:
+        sources={r['source']:r for r in db.execute('select * from source_state where mid=?',(mid,))}
+        stamps['traffic']=db.execute("""select max(stamp) from source_days
+            where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')""",(mid,)).fetchone()[0]
+        if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
+            stamps['ad_report']=db.execute('select max(checked) from promotion_report where mid=?',(mid,)).fetchone()[0]
+    with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        value=db.execute("""select max(datetime(updated_at,'+8 hours')) from detail_coverage
+            where mall_id=? and kind='daily' and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')
+            and status in ('partial','complete')""",(mid,)).fetchone()
+        stamps['trade']=value[0] if value else None
+    summary['stamps']=stamps
+    days=[x for x in summary['days'] if x['day']<summary['today']]
+    expected=len(days)
+    coverage=summary['coverage']
+    coverage['ad_report']=sum(x['adReport'] is not None for x in days)
+    coverage['profit']=sum(x['profit'] is not None for x in days)
+    summary['onlineDenied']='bills' in sources and sources['bills']['status']=='denied'
+    summary['needsLogin']='login' in sources and sources['login']['status']!='ok'
+    rows=[]
+    for k,title in [('orders','订单报表'),('refunds','售后记录'),('bills','历史资金账单'),('trade','交易日报'),
+                    ('traffic','店铺流量'),('ad_account','推广账户'),('ad_report','推广消耗'),
+                    ('ad_performance','推广效果'),('ad_products','推广商品'),('profit','经营利润')]:
+        n=coverage.get(k,0)
+        state='已覆盖' if n==expected else '需核对'
+        if k=='profit':state='已核算' if n==expected else '待核算'
+        elif n==expected-1 and now.hour<5:state='等待 05:00 同步'
+        elif k=='ad_account' and n==expected-1 and now.hour*60+now.minute<695:state='等待 11:35 复核'
+        stamp=(stamps.get(k) or '')[:19].replace('T',' ') or None
+        rows.append([title,n,expected,n/expected if expected else None,stamp,state])
+    for k,title in [('bills','实时资金明细'),('fund_view','资金概览'),('receivables','待收款复查'),('login','店铺授权')]:
+        source=sources.get(k)
+        result='待采集'
+        if source:
+            result='正常' if source['status']=='ok' else '需核对'
+            if source['status']=='denied':result='实时权限受限，历史使用官方账单'
+        rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
+    return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
+
+
+def signals(summary,tables):
+    items=[]
+    def add(title,why,page,tab,query='',severity='warn'):
+        items.append(dict(title=title,why=why,page=page,tab=tab,query=query,severity=severity))
+    if summary.get('needsLogin'):
+        add('店铺授权需要更新','请管理员在店铺管理重新登录','tasks','history',severity='loss')
+    unresolved=[x for x in tables['returns']['rows'] if x[10]=='退款成功' and x[6] is None]
+    if unresolved:
+        add(f'{len(unresolved)} 笔退款缺少扣账凭证','不使用售后申请额替代实际扣款','returns','exceptions',
+            unresolved[0][2] if len(unresolved)==1 else '',severity='loss')
+    unknown=[x for x in tables['cash']['rows'] if x[3].startswith(('服务消费','未分类'))]
+    if unknown:
+        add(f'{len(unknown)} 笔资金用途待核','核对平台业务描述，未计入确定利润','funds','cash',unknown[0][3] if len(unknown)==1 else '')
+    old=summary['unposted']
+    if old['older']:
+        add(str(old['older'])+' 单满 15 天仍需核对回款',f"最长 {old['longest']} 天，按成交日期计算",'funds','aging','15 天及以上')
+    if summary['carePending']:
+        add(str(summary['carePending'])+' 笔售后成本待确认','核实退回商品价值或补寄开销','returns','care','待核')
+    if summary['missingSku']:
+        add(str(summary['missingSku'])+' 条售后未关联 SKU','仅凭商品名或相近金额不自动分配','returns','returns','待核')
+    mismatches=[x for x in summary['days'] if x['adDelta'] not in (None,0)]
+    if mismatches:add(str(len(mismatches))+' 天推广花费有差异','核对分天报表与账户流水','ads','ads','差异',severity='loss')
+    if summary['balance'] and summary['balance'][6]=='限制中':
+        add('平台显示资金限制','可查看平台列明的原因与限制金额','funds','limits',severity='neutral')
+    return items

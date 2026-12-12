@@ -94,7 +94,7 @@ def data(directory=None, expected_mid=None):
             'daily': (('detail_daily',), 'select state_date day,payload from detail_daily where mall_id=?'),
             'promo': (('detail_promotion',), 'select date day,spend_yuan from detail_promotion where mall_id=?'),
             'coverage': (('detail_coverage',), """
-                select kind,day,status,row_count,date(updated_at,'+8 hours')>day as settled
+                select kind,day,status,row_count,datetime(updated_at,'+8 hours')>=datetime(day,case when kind='daily' then '+27 hours' else '+24 hours' end) as settled
                 from detail_coverage where mall_id=?"""),
         }
         for key, (tables, sql) in optional.items():

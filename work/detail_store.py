@@ -287,7 +287,7 @@ def migrate_coverage(c):
         for day,count,stamp in _legacy_promotions(c,mid):
             c.execute(insert,(mid,'promotion',day,count,stamp))
     daily = c.execute("""SELECT mall_id,state_date,payload,updated_at FROM detail_daily d
-                         WHERE mall_id>0 AND date(updated_at,'+8 hours')>state_date
+                         WHERE mall_id>0 AND datetime(updated_at,'+8 hours')>=datetime(state_date,'+27 hours')
                          AND NOT EXISTS (SELECT 1 FROM detail_coverage v WHERE v.mall_id=d.mall_id
                          AND v.kind='daily' AND v.day=d.state_date)""")
     for mid,day,payload,stamp in daily.fetchall():
@@ -375,7 +375,7 @@ def pending_days(c, mid, kind, start, end, backfill_days, *, gaps_only=False):
                        if day<before.isoformat() and dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat()>day}
     known = c.execute('''SELECT day FROM detail_coverage v
                        WHERE mall_id=? AND kind='daily' AND day>=? AND day<?
-                       AND status='complete' AND date(updated_at,'+8 hours')>day
+                       AND status='complete' AND datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')
                        AND v.row_count=1 AND EXISTS (SELECT 1 FROM detail_daily d
                        WHERE d.mall_id=v.mall_id AND d.state_date=v.day)''',
                        (mid,oldest.isoformat(),before.isoformat()))

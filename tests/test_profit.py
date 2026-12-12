@@ -106,6 +106,12 @@ class ProfitTests(unittest.TestCase):
         self.assertIsNone(self.result()['profit'])
         with self.db:
             self.db.execute("update detail_coverage set updated_at='2024-03-18T16:00:00+00:00'")
+        self.assertIsNone(self.result()['profit'])
+        with self.db:
+            self.db.execute("update detail_coverage set updated_at='2024-03-18T18:59:59+00:00' where kind='daily'")
+        self.assertIsNone(self.result()['profit'])
+        with self.db:
+            self.db.execute("update detail_coverage set updated_at='2024-03-18T19:00:00+00:00' where kind='daily'")
         self.assertEqual(self.result()['profit'], 300)
 
     def test_each_missing_input_blocks_final_profit(self):
