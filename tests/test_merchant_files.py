@@ -1,0 +1,116 @@
+import datetime as dt
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
+import business_ledger as ledger
+from merchant_exports import init,save_statement,parse_promotion
+from refund_links import reconcile
+from statement_sync import intervals
+
+
+class OfficialFiles(unittest.TestCase):
+    def setUp(self):
+        root=tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root=Path(root.name)
+        self.db=ledger.connect(self.root)
+        self.addCleanup(self.db.close)
+        init(self.db)
+        self.date=dt.date(2026,9,14)
+
+    def statement(self,lines='',out='0笔0.00',income='0笔0.00',net='0.00'):
+        text=f"""拼多多店铺账务明细查询
+
+起始时间：2026-09-14 00:00:00  终止时间：2026-09-14 23:59:59
+----------交易记录明细列表---------
+商户订单号,发生时间,收入金额（+元）,支出金额（-元）,账务类型,备注,业务描述
+{lines}
+#支出合计：{out}元
+#收入合计：{income}元
+#总计：{net}元
+#导出时间：2026-09-15 08:00:00"""
+        path=self.root/'official.zip'
+        with zipfile.ZipFile(path,'w') as z:z.writestr('official.csv',text.encode('gb18030'))
+        return path
+
+    def put(self,*args):
+        return save_statement(self.db,1,self.statement(*args),self.date,self.date)
+
+    def test_checked_zero(self):
+        self.assertEqual(self.put(),(0,0))
+        self.assertIn(str(self.date),ledger.verified_days(self.db,1,'bills'))
+        self.assertFalse(ledger.verified_days(self.db,2,'bills'))
+
+    def test_missing_or_changed_lines(self):
+        row='a,2026-09-14 08:09:10,0,-1.00,退款,-,100|交易退款-订单退款\n'
+        self.assertEqual(self.put(row,'1笔-1.00','0笔0.00','-1.00'),(1,0))
+        self.assertEqual(self.put(row,'1笔-1.00','0笔0.00','-1.00'),(0,1))
+        for args in ((),(row,'2笔-1.00'),(row,'1笔-1.00','0笔0.00','-0.99'),
+                     (row.replace('09-14','09-13'),'1笔-1.00','0笔0.00','-1.00')):
+            with self.assertRaises(ValueError):self.put(*args)
+        self.assertEqual(tuple(self.db.execute('select count(*),sum(amount) from bills').fetchone()),(1,-100))
+
+    def test_same_second_preserves_multiplicity(self):
+        row='a,2026-09-14 07:00:00,1.00,0,交易收入,-,110|交易收入-订单收入\n'
+        data=(row*2,'0笔0.00','2笔2.00','2.00')
+        self.assertEqual(self.put(*data),(2,0))
+        self.assertEqual(self.put(*data),(0,2))
+
+    def test_daily_report(self):
+        rows=[['日期','花费(元)'],[str(self.date),'2.34'],['总计','2.34']]
+        self.assertEqual(parse_promotion(rows,self.date,self.date),{str(self.date):234})
+        for r in (rows[:-1],rows[:2]+rows[1:],rows[:2]+[['总计','2.33']]):
+            with self.assertRaises(ValueError):parse_promotion(r,self.date,self.date)
+
+    def test_historical_order_with_current_receipt(self):
+        import sqlite3
+        import collect_phase,collection_report
+        collect_phase.initialize(self.root)
+        d=dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=5)
+        with self.db:
+            self.db.execute("insert into bills values(1,'bid',?,'sn',500,'交易收入','交易收入','','{}')",(str(d),))
+            self.db.execute("""insert into cases(mid,ref,sn,opened,day,amount,qty,spec,status)
+                values(1,'case','sn',?,?,500,1,'蓝','退款成功')""",(str(d),str(d)))
+        db=sqlite3.connect(self.root/'pdd.db')
+        db.executescript("""create table detail_daily(mall_id,state_date,payload);
+          insert into detail_daily values(1,'2025-01-01','{}');
+          create table detail_promotion(mall_id,date,spend_yuan);
+          create table detail_coverage(mall_id,kind,day,status,row_count,updated_at);
+          create table p_sale(mid,sn,goods_id,sku,spec,qty,day,goods);
+          insert into p_sale values(1,'sn','35','21','蓝',1,'2020-01-01','商品');""")
+        db.close()
+        report=collection_report.report(self.root,1,'test')
+        refund=report['tables']['returns']['rows'][0]
+        self.assertEqual(refund[3],'21')
+        self.assertEqual(refund[18],'历史订单')
+        self.assertIsNone(refund[8])
+        self.assertIsNone(refund[-2])
+
+    def test_missing_windows(self):
+        days=ledger.dates(self.date,self.date+dt.timedelta(days=88))
+        jobs=list(intervals(set(days)-{days[15]}))
+        self.assertTrue(all((b-a).days<30 for a,b in jobs))
+        self.assertEqual(sorted(d for a,b in jobs for d in ledger.dates(a,b)),days[:15]+days[16:])
+
+
+class RefundLinks(unittest.TestCase):
+    def run_link(self,amounts,debits,coupon=0,covered=True):
+        cases=[dict(day='2026-09-14',amount=x,sn='order',ref=i,coupon=coupon,status='退款成功') for i,x in enumerate(amounts)]
+        txs=[dict(day='2026-09-18',amount=-n,sn='order',bid=i,kind='退款',detail='退款') for i,n in enumerate(debits)]
+        if coupon:txs.append(dict(txs[0],amount=-coupon,bid=80,detail='退款退优惠券',kind='优惠券结算'))
+        return reconcile(cases,txs,{'2026-09-18'} if covered else set())
+
+    def test_combined_and_split(self):
+        self.assertEqual(self.run_link([130],[100],30)[0][:2],(100,30))
+        self.assertEqual(self.run_link([130],[70,60])[0][0],130)
+        self.assertIsNone(self.run_link([130],[110])[0][0])
+        self.assertIsNone(self.run_link([130],[130],covered=False)[0][0])
+
+    def test_repeated_order_never_reuses_a_debit(self):
+        self.assertEqual([r[0] for r in self.run_link([100,200],[200,100]).values()],[100,200])
+        self.assertTrue(all(not r[0] for r in self.run_link([100,100],[100,100]).values()))
+        self.assertTrue(all(not r[0] for r in self.run_link([100,100],[100]).values()))

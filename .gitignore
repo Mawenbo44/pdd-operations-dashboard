@@ -12,3 +12,4 @@ work/accounts/
 work/live-data/
 outputs/live-cockpit.html
 outputs/sync-status.json
+work/vendor/

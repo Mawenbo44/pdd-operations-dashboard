@@ -9,11 +9,14 @@ import ad_ledger
 import business_ledger as ledger
 import order_evidence
 import traffic
+import fund_view
+import merchant_exports
+import statement_sync
 
 
 def initialize(folder):
     with closing(ledger.connect(folder)) as db:
-        for module in (order_evidence,ad_ledger,traffic):
+        for module in (order_evidence,ad_ledger,traffic,fund_view,merchant_exports):
             module.init(db)
 
 
@@ -41,9 +44,12 @@ def run():
             return 1
         ledger.mark(folder,mid,'login','ok','')
         for source,label,collect in (
+            ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
+            ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            ('fund_view','资金概览与保证金',lambda:fund_view.collect(folder,cdp,mid,port,first)),
             ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
             ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
-            ('bills','资金流水',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last))):
+            ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,last-dt.timedelta(days=1)))):
             try:
                 resolve_mall_id(cdp,[],mid)
                 collect()

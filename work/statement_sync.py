@@ -1,0 +1,157 @@
+"""Read the portal's built-in store reports. Only requested merchant data goes to SQLite."""
+import datetime as dt
+from contextlib import closing,contextmanager
+from pathlib import Path
+import tempfile
+from urllib.parse import urlsplit
+import time
+
+from business_ledger import TZ,connect,dates,verified_days,stamp
+from merchant_exports import init,require,save_promotion,save_statement
+
+
+@contextmanager
+def download(page,button,suffix,folder):
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        session=page.context.new_cdp_session(page)
+        session.send('Browser.setDownloadBehavior',{'behavior':'allow','downloadPath':tmp})
+        try:
+            button.click(timeout=6500)
+            for _ in range(46):
+                page.wait_for_timeout(500)
+                found=list(Path(tmp).glob('*'+suffix))
+                if len(found)==1 and not list(Path(tmp).glob('*.crdownload')):
+                    yield found[0]
+                    return
+            raise ValueError('官方文件未返回，请检查商家后台导出权限')
+        finally:
+            session.send('Browser.setDownloadBehavior',{'behavior':'default'})
+            session.detach()
+
+
+@contextmanager
+def portal(cdp,mid,port,label,host):
+    from playwright.sync_api import sync_playwright
+    from collect_details import resolve_mall_id
+    with sync_playwright() as pw:
+        ctx=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}',timeout=16000).contexts[0]
+        home=next(p for p in ctx.pages if urlsplit(p.url).hostname=='mms.pinduoduo.com')
+        resolve_mall_id(cdp,[],mid)
+        link=home.get_by_text(label,exact=True).first.evaluate("e=>e.closest('a').href")
+        require(urlsplit(link).hostname in ('mms.pinduoduo.com',host),'商家后台入口发生变化')
+        page=ctx.new_page()
+        try:
+            page.goto(link,wait_until='domcontentloaded',timeout=24000)
+            page.wait_for_timeout(3300)
+            require(urlsplit(page.url).hostname==host,'请在商家后台核实登录和权限')
+            resolve_mall_id(cdp,[],mid)
+            yield page
+        finally:
+            page.close()
+
+
+def fetch_promotion(page,db,folder,cdp,mid,start,end):
+    from ad_ledger import choose
+    from collect_details import resolve_mall_id
+    target='yingxiao.pinduoduo.com'
+    require(urlsplit(page.url).hostname==target,'推广报表未授权')
+    begin=page.get_by_placeholder('开始日期',exact=True).first
+    finish=page.get_by_placeholder('结束日期',exact=True).first
+    begin.click(timeout=5500)
+    choose(page,start)
+    choose(page,end)
+    page.wait_for_timeout(750)
+    period=(start.strftime('%Y/%m/%d'),end.strftime('%Y/%m/%d'))
+    require((begin.input_value(),finish.input_value())==period,'分天报表日期不符')
+    query=page.get_by_text('查询',exact=True)
+    if query.count() and query.last.is_visible():
+        query.last.click(timeout=5200)
+    page.wait_for_timeout(2600)
+    button=page.get_by_text('下载分天数据',exact=True).first
+    with download(page,button,'.xls',folder) as path:
+        require(urlsplit(page.url).hostname==target,'报表页面已跳转')
+        resolve_mall_id(cdp,[],mid)
+        return save_promotion(db,mid,path,start,end)
+
+
+def intervals(missing,maximum=30):
+    todo=set(missing)
+    while todo:
+        end=start=dt.date.fromisoformat(max(todo))
+        while (end-start).days<maximum-1 and str(start-dt.timedelta(days=1)) in todo:
+            start-=dt.timedelta(days=1)
+        todo-=set(dates(start,end))
+        yield start,end
+
+
+def collect_reports(folder,cdp,mid,port,first,last):
+    with closing(connect(folder)) as db:
+        init(db)
+        done={day for (day,) in db.execute('select day from promotion_report where mid=?',(mid,))}
+        missing=set(dates(first,last))-done
+        if not missing:return
+        with portal(cdp,mid,port,'推广报表','yingxiao.pinduoduo.com') as page:
+            for n,(start,end) in enumerate(intervals(missing)):
+                if n>=3:break
+                if n:time.sleep(2)
+                count=fetch_promotion(page,db,folder,cdp,mid,start,end)
+                print('推广分天',start,end,count,flush=True)
+
+
+def repair_closed_days(folder,cdp,mid,port,first,last):
+    """Only request a missing range from the separate merchant export service."""
+    from collect_details import resolve_mall_id
+    from incremental_collect import select_day
+    with closing(connect(folder)) as db:
+        init(db)
+        verified={d for d,when in verified_days(db,mid,'bills').items() if when[:10]>d}
+        missing=set(dates(first,last))-verified
+        if not missing:return
+        start,end=next(intervals(missing,30))
+        now=dt.datetime.now(TZ)
+        status=db.execute("select stamp from source_state where mid=? and source='export_request'",(mid,)).fetchone()
+        if status and now-dt.datetime.fromisoformat(status[0])<dt.timedelta(hours=4):
+            raise ValueError('等待账单生成，稍后再查')
+        host='cashier.pinduoduo.com'
+        with portal(cdp,mid,port,'对账中心',host) as page:
+            page.get_by_text('货款明细导出',exact=True).click(timeout=7000)
+            field=page.get_by_placeholder('开始日期-结束日期')
+            field.click(timeout=5500)
+            select_day(page,start)
+            select_day(page,end)
+            page.get_by_role('button',name='确认',exact=True).click(timeout=5000)
+            require(field.input_value()==f'{start} 00:00:00 ~ {end} 23:59:59','货款导出日期未选中')
+            resolve_mall_id(cdp,[],mid)
+            with db:
+                db.execute('insert or replace into source_state values(?,?,?,?,?)',
+                    (mid,'export_request','ok',stamp(),''))
+            with page.context.expect_page(timeout=12000) as popup:
+                page.get_by_role('button',name='导出',exact=True).click(timeout=5000)
+            history=popup.value
+            try:
+                history.wait_for_url('https://cashier.pinduoduo.com/main/bills/export-history*',timeout=9000)
+                for n in range(3):
+                    history.wait_for_timeout(4000)
+                    buttons=history.get_by_text('下载账单',exact=True)
+                    if buttons.count():
+                        link=buttons.first
+                        # Require the dates and all four unfiltered criteria on this card, not elsewhere on the page.
+                        text=link.evaluate("""(e)=>{for(let n=0;n<12;n++,e=e.parentElement){
+                          if(!e)break;
+                          const s=e.innerText||'';
+                          if(s.includes('入账时间')&&s.includes('商户订单号')) return s;
+                        }return ''}""")
+                        if (text.count('入账时间')==1 and f'{start} 00:00:00' in text and f'{end} 23:59:59' in text
+                                and all(''.join(text.split()).find(k+'：全部')>=0 for k in ('资金流向','账务类型','金额','商户订单号'))):
+                            with download(history,link,'.zip',folder) as path:
+                                resolve_mall_id(cdp,[],mid)
+                                new,seen=save_statement(db,mid,path,start,end)
+                                print('官方货款账单',start,end,'新增',new,'核对',seen,flush=True)
+                            if len(missing)>len(dates(start,end)):raise ValueError('还有其他区间待补')
+                            return
+                    if '生成中' not in history.locator('body').inner_text() or n==2:break
+                    history.wait_for_timeout(7000)
+                    history.reload(wait_until='domcontentloaded')
+                raise ValueError('未收到与导出范围相符的账单')
+            finally:
+                history.close()

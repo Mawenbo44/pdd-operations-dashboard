@@ -257,6 +257,10 @@ def summarize(cache, db):
         elif (kind,detail,desc) == ('转账','转账支出','转账-广告账户') and amount < 0:
             # Funding a promotion balance is not consumption. Only spend reduces profit.
             d['ad_transfer'] = d.get('ad_transfer',0) - amount
+        elif desc=='转账-店铺保证金' and kind in ('转账','其他'):
+            continue
+        elif desc=='售后费用-小额打款' and kind=='其他' and amount<0:
+            d['other']-=amount
         elif kind != '提现':
             d['unclassified'] = True
 
@@ -337,6 +341,11 @@ def summarize(cache, db):
             d['income']=None
             gaps.append('多商品金额分摊待核')
         account=cache.get('account_days',{}).get(date)
+        report_spend=cache.get('daily_ads',{}).get(date)
+        if report_spend is not None:
+            d['spend']=report_spend
+            d['spend_source']='官方分天报表'
+            if not account or not account['settled']:gaps.append('推广账户待核')
         if account and account['settled']:
             if account['unknown']:
                 gaps.append('推广流水有待分类项目')

@@ -80,7 +80,7 @@ function daily() {
         notes.push('扣商品成本前余额 ¥'+money(inc.before_cost));
     }
     const feeLabel = r?.fee_source==='manual' ? '手填' : r?.fee_source==='bill' ? '账单' : '';
-    rows.push([day,money(r?.income),money(r?.cost),money(r?.refund),money(r?.spend)+(r?.spend_source==='推广账户'?'（账户）':''),
+    rows.push([day,money(r?.income),money(r?.cost),money(r?.refund),money(r?.spend)+(r?.spend_source==='推广账户'?'（账户）':r?.spend_source==='官方分天报表'?'（分天）':''),
       money(r?.fee)+(feeLabel?' · '+feeLabel:''),money(r?.other),
       r?.profit == null ? '待核算' : money(r.profit)+(r.estimated?'（估算）':''),
       notes.join('；') || '已核算']);

@@ -89,6 +89,13 @@ def day_checks(c, tables, daily, promotion, coverage, cache=None):
         return {'ok': ok, 'label': label}
 
     def collected(kind, n, valid):
+        if kind=='promotion' and cache and cache['mid']==mid and day in cache.get('daily_ads',{}):
+            account=cache.get('account_days',{}).get(day)
+            if not account or not account['settled'] or account['unknown']:
+                return result(False,'账户待核')
+            if account['spend']!=cache['daily_ads'][day]:
+                return result(False,'分天报表与账户不符')
+            return result(True,'分天报表与账户一致')
         run = checks.get((mid, day, kind))
         if not run:
             return result(False, '旧数据待复核' if n else '缺采集记录')
@@ -172,7 +179,9 @@ def payload(c):
     if os.getenv('PDD_ACCOUNT_DIR') and len(shops)==1:
         from incremental_profit import read_cache
         mid = next(iter(shops))
-        cache = read_cache(Path(os.environ['PDD_ACCOUNT_DIR']), mid)
+        from business_ledger import enrich
+        folder=Path(os.environ['PDD_ACCOUNT_DIR'])
+        cache = enrich(read_cache(folder,mid),folder,mid)
         if cache:
             if 'quick' in cache:
                 quick = [dict(r, mall_id=mid) for r in cache['quick']]

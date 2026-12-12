@@ -143,14 +143,16 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         refund = None
 
     spend = known_sum(yuan(row['spend_yuan']) for row in promos)
-    if not valid_coverage(coverage.get(('promotion', day)), len(promos)) or spend is None:
+    if inc and inc.get('spend_source')=='官方分天报表':
+        spend=inc['spend']
+    elif not valid_coverage(coverage.get(('promotion', day)), len(promos)) or spend is None:
         if inc and inc.get('spend_source')=='推广账户':
             spend=inc['spend']
         else:
             spend=None
             gaps.append('推广消耗待补采')
     if inc:
-        gaps.extend(g for g in inc.get('gaps',[]) if g.startswith(('账户与推广','推广流水有待','多商品金额')))
+        gaps.extend(g for g in inc.get('gaps',[]) if g.startswith(('账户与推广','推广流水有待','推广账户待核','多商品金额')))
     fee, fee_source = manual, 'manual' if manual is not None else None
     other = None
     if inc:

@@ -1,0 +1,148 @@
+"""Validate merchant-generated reports before publishing a complete range."""
+from collections import Counter, defaultdict
+import csv
+import datetime as dt
+import hashlib
+import json
+import re
+from pathlib import Path
+import zipfile
+
+from business_ledger import dates, TZ, stamp, record
+from profit_store import cash
+
+
+def require(condition,msg):
+    if not condition:
+        raise ValueError(msg)
+
+
+def init(db):
+    db.executescript("""
+    create table if not exists verified_files(
+        mid integer,kind text,lo text,hi text,digest text,checked text,n integer,
+        primary key(mid,kind,lo,hi,digest));
+    create table if not exists promotion_report(
+        mid integer,day text,amount integer,checked text,digest text,primary key(mid,day));
+    """)
+
+
+def provenance(db,mid,kind,start,end,file,n):
+    digest=hashlib.sha256(Path(file).read_bytes()).hexdigest()
+    require(mid and not db.execute('select 1 from verified_files where digest=? and mid!=?',(digest,mid)).fetchone(),
+            '报表店铺身份错误')
+    db.execute('insert or ignore into verified_files values(?,?,?,?,?,?,?)',
+               (mid,kind,str(start),str(end),digest,stamp(),n))
+    return digest
+
+
+def parse_promotion(rows,start,end):
+    require(len(rows)>2 and rows[0][:2]==['日期','花费(元)'] and rows[-1][0]=='总计','推广报表表头或总计不符')
+    parsed={}
+    for row in rows[1:-1]:
+        day=str(dt.date.fromisoformat(row[0]))
+        require(day not in parsed,'推广报表日期重复')
+        parsed[day]=cash(str(row[1]).replace(',',''))
+    require(set(parsed)==set(dates(start,end)),'推广分天报表不完整')
+    require(sum(parsed.values())==cash(str(rows[-1][1]).replace(',','')),'推广分天合计与总额不符')
+    return parsed
+
+
+def save_promotion(db,mid,file,start,end):
+    try:
+        import xlrd
+    except ModuleNotFoundError:
+        from vendor import xlrd
+    with xlrd.open_workbook(str(file),on_demand=True) as book:
+        require(book.nsheets==1,'报表工作表数量不符')
+        sh=book.sheet_by_index(0)
+        rows=[sh.row_values(i,0,2) for i in range(sh.nrows)]
+    parsed=parse_promotion(rows,start,end)
+    require(end<dt.datetime.now(TZ).date(),'当日推广尚未结算')
+    with db:
+        db.execute('begin immediate')
+        digest=provenance(db,mid,'promotion',start,end,file,len(parsed))
+        for day,amount in db.execute('select day,amount from promotion_report where mid=? and day between ? and ?',
+                                     (mid,str(start),str(end))):
+            require(parsed[day]==amount,'推广报表修订，保留旧值待复核')
+        db.executemany('insert or replace into promotion_report values(?,?,?,?,?)',
+                       [(mid,d,amount,stamp(),digest) for d,amount in parsed.items()])
+    return len(parsed)
+
+
+def classify(kind,note,desc,amount):
+    if kind=='优惠券结算':
+        if desc=='交易退款-优惠券结算' and amount<0:return '退款退优惠券'
+        if desc=='交易收入-优惠券结算' and amount>0:return '优惠券补贴'
+    if kind=='技术服务费' and amount>0 and '返还' in note:return '技术服务费返还'
+    if kind=='转账':return '转账支出' if amount<0 else '转账收入'
+    if kind=='其他' and desc.startswith('其他收入-'):return '其他收入'
+    return kind
+
+
+def read_statement(file,start,end):
+    with zipfile.ZipFile(file) as z:
+        infos=z.infolist()
+        require(len(infos)==1 and infos[0].filename.lower().endswith('.csv') and
+                infos[0].file_size<50000000,'货款账单文件无效')
+        b=z.read(infos[0])
+    try:text=b.decode('utf-8-sig')
+    except UnicodeError:text=b.decode('gb18030')
+    lines=text.strip().splitlines()
+    require(lines[0].strip()=='拼多多店铺账务明细查询','账单类型有误')
+    require(lines[2].split()==[f'起始时间：{start}','00:00:00',f'终止时间：{end}','23:59:59'],'账单日期不一致')
+    require(lines[4]=='商户订单号,发生时间,收入金额（+元）,支出金额（-元）,账务类型,备注,业务描述','账单字段变化')
+    require(lines[-1].startswith('#导出时间：') and not lines[-5].strip(),'账单末尾缺失')
+    require(dt.datetime.fromisoformat(lines[-1].split('：',1)[1]).date()>end,'只导入已结束的自然日')
+    grouped={d:[] for d in dates(start,end)}
+    amounts=[]
+    for row in csv.reader(lines[5:-5],strict=True):
+        require(len(row)==7,'账单列数异常')
+        sn,when,incoming,outgoing,kind,note,description=[v.strip() for v in row]
+        if sn=='-':sn=''
+        at=dt.datetime.strptime(when,'%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ)
+        day=when[:10]
+        a,b=cash(incoming),cash(outgoing,True)
+        require(day in grouped and b<=0 and bool(a)!=bool(b) and kind,'账单行异常')
+        code,sep,desc=description.partition('|')
+        require(sep and code.isdigit() and desc,'缺少账务类型')
+        amount=a+b
+        detail=classify(kind,note,desc,amount)
+        grouped[day].append((int(at.timestamp()),sn,amount,kind,detail,desc,code))
+        amounts.append(amount)
+    for sign,line,name in ((-1,lines[-4],'支出'),(1,lines[-3],'收入')):
+        m=re.fullmatch('#'+name+'合计：([0-9]+)笔(-?[0-9.]+)元',line)
+        vals=[v for v in amounts if sign*v>0]
+        require(m and int(m[1])==len(vals) and cash(m[2],True)==sum(vals),'收支合计不符')
+    total=re.fullmatch('#总计：(-?[0-9.]+)元',lines[-2])
+    require(total and cash(total[1],True)==sum(amounts),'账单总额不符')
+    return grouped
+
+
+def save_statement(db,mid,file,start,end):
+    grouped=read_statement(file,start,end)
+    existing=defaultdict(list)
+    with db:
+        db.execute('begin immediate')
+        digest=provenance(db,mid,'bills',start,end,file,sum(map(len,grouped.values())))
+        for r in db.execute('select day,bid,sn,amount,kind,detail,description,meta from bills where mid=? and day between ? and ?',
+                            (mid,str(start),str(end))):
+            day,bid,sn,amount,kind,detail,desc,meta=r
+            when=json.loads(meta)['createdAt']
+            existing[day].append((when//1000 if when>10**12 else when,sn,amount,kind,detail,desc))
+        added=0
+        for day,rows in grouped.items():
+            observed=Counter(existing[day])
+            require(not (observed-Counter(x[:6] for x in rows)),'导出与已入库流水不一致')
+            for idx,row in enumerate(rows):
+                if observed[row[:6]]:
+                    observed[row[:6]]-=1
+                    continue
+                at,sn,amount,kind,detail,desc,code=row
+                # Export lacks a platform bill ID. Store a local reference, never claim it is an official ID.
+                ref=f'导出-{day}-{digest[:10]}-{idx+1}'
+                db.execute('insert into bills values(?,?,?,?,?,?,?,?,?)',
+                    (mid,ref,day,sn,amount,kind,detail,desc,json.dumps(dict(createdAt=at,source='export',code=code))))
+                added+=1
+        record(db,mid,'bills',{d:len(v) for d,v in grouped.items()})
+    return added,sum(map(len,existing.values()))

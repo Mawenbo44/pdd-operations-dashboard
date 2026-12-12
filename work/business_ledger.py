@@ -178,20 +178,35 @@ def enrich(cache,folder,mid):
             covered=set(old.get(key,old_dates))
             accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}
             if source=='bills':
-                incoming={r[0] for r in db.execute('select bid from bills where mid=?',(mid,))}
+                from collections import Counter
+                # Match historical downloads with live IDs without ever double counting them.
+                evidence=list(db.execute('select bid,day,sn,amount,kind,detail,description from bills where mid=?',(mid,)))
+                incoming={r[0] for r in evidence}
+                local_days={r[1] for r in evidence if str(r[0]).startswith('导出-') and r[1] in accepted}
+                if local_days:
+                    exported=Counter(tuple(r[1:]) for r in evidence if r[1] in local_days)
+                    for bid,v in old['bills'].items():
+                        if v[0] in local_days and exported[tuple(v)]>0:
+                            exported[tuple(v)]-=1
+                            incoming.add(bid)
+                            out['bills'].pop(bid,None)
                 conflicts={values[0] for bid,values in old['bills'].items() if values[0] in accepted and bid not in incoming}
                 accepted-=conflicts
                 covered-=conflicts
-                for row in db.execute('select bid,day,sn,amount,kind,detail,description from bills where mid=?',(mid,)):
+                for row in evidence:
                     if row[1] not in accepted:continue
                     if row[0] in out['bills'] and list(row[1:4])!=out['bills'][row[0]][:3]:
                         accepted.discard(row[1]);covered.discard(row[1]);continue
                     out['bills'][row[0]]=list(row[1:])
             out[key]=sorted(covered|accepted)
         out['account_days']=ad_days(db,mid)
-        out['unmatched_refunds']={d for d, in db.execute("""select distinct c.day from cases c
-            where c.mid=? and c.day>=? and c.day<? and not exists (
-              select 1 from bills b where b.mid=c.mid and b.sn=c.sn and b.kind='退款')""",(mid,start,str(today)))}
-        out['unmatched_refunds'] &= set(verified_days(db,mid,'bills'))
+        if 'promotion_report' in tables:
+            out['daily_ads']={d:v for d,v in db.execute(
+                'select day,amount from promotion_report where mid=? and day<?',(mid,str(today)) ) if type(v) is int and v>=0}
+        from refund_links import reconcile
+        complete={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
+        cases=list(db.execute('select * from cases where mid=? and day is not null',(mid,)))
+        matched=reconcile(cases,db.execute('select * from bills where mid=?',(mid,)),complete)
+        out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and matched[r['ref']][0] is None}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
         return out
