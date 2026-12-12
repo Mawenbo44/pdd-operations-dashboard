@@ -54,8 +54,13 @@ def source_health(folder,mid,summary,now=None):
         n=coverage.get(k,0)
         state='已覆盖' if n==expected else '需核对'
         if k=='profit':state='已核算' if n==expected else '待核算'
-        elif n==expected-1 and now.hour<5:state='等待 05:00 同步'
-        elif k=='ad_account' and n==expected-1 and now.hour*60+now.minute<695:state='等待 11:35 复核'
+        elif n==expected-1 and days:
+            yesterday=max(days,key=lambda x:x['day'])
+            metric={'orders':'orders','refunds':'refund','bills':'cash','trade':'gmv','traffic':'uv',
+                    'ad_account':'adAccount','ad_report':'adReport','ad_performance':'adNet','ad_products':'adAssigned'}[k]
+            if yesterday.get(metric) is None:
+                if now.hour<5:state='等待 05:00 同步'
+                elif k=='ad_account' and now.hour*60+now.minute<695:state='等待 11:35 复核'
         stamp=(stamps.get(k) or '')[:19].replace('T',' ') or None
         rows.append([title,n,expected,n/expected if expected else None,stamp,state])
     for k,title in [('bills','实时资金明细'),('fund_view','资金概览'),('receivables','待收款复查'),('login','店铺授权')]:
@@ -66,6 +71,17 @@ def source_health(folder,mid,summary,now=None):
             if source['status']=='denied':result='实时权限受限，历史使用官方账单'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
+
+
+def quiet_ad_days(days,today):
+    week=str(dt.date.fromisoformat(today)-dt.timedelta(days=7))
+    recently=[]
+    for d in days:
+        d['spentWithoutNet']=bool(d['day']<today and d.get('adStatus') in ('金额相符','部分费用未分商品')
+            and (d.get('spend') or 0)>0 and d.get('adAccount')==d['spend']==d.get('adReport')
+            and d.get('adNet')==0)
+        if d['spentWithoutNet'] and d['day']>=week:recently.append(d)
+    return recently
 
 
 def signals(summary,tables):
@@ -92,4 +108,14 @@ def signals(summary,tables):
     if mismatches:add(str(len(mismatches))+' 天推广花费有差异','核对分天报表与账户流水','ads','ads','差异',severity='loss')
     if summary['balance'] and summary['balance'][6]=='限制中':
         add('平台显示资金限制','可查看平台列明的原因与限制金额','funds','limits',severity='neutral')
+    gaps=[x[0] for x in tables.get('sources',{}).get('rows',[]) if x[-1]=='需核对' and x[0]!='店铺授权']
+    if gaps and not summary.get('sync',{}).get('busy'):
+        add(f'{len(gaps)} 项数据来源待检查','、'.join(gaps[:4]),'health','sources','需核对')
+    if summary.get('today'):
+        recent=quiet_ad_days(summary['days'],summary['today'])
+        if recent:
+            spend=sum(r['spend'] for r in recent)
+            add(f'近 7 天有 {len(recent)} 天推广净成交为零',f'这些日期共消耗 ¥{spend/100:.2f}，已核推广账户','compare','quietAds',severity='neutral')
+            end=dt.date.fromisoformat(summary['today'])
+            items[-1].update(lo=str(end-dt.timedelta(days=7)),hi=str(end-dt.timedelta(days=1)))
     return items

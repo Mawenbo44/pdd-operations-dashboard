@@ -88,6 +88,11 @@ class Desk(unittest.TestCase):
         ad=[d,967,967,0,967,0]
         a=desk.day_model({d:row},inc,trade,audit,ad)
         self.assertEqual((a['gmv'],a['cash'],a['beforeCost'],a['profit']),(0,20460,-1089,-1089))
+        self.assertEqual((a['success'],a['debited'],a['refundPending']),(0,0,0))
+        missing=dict(row,refund=None,gaps=['账单与售后待核'])
+        unresolved=[d,0,0,0,0,700,1,58,75,700,1,None,1,None]
+        b=desk.day_model({d:missing},inc,unresolved,audit,ad)
+        self.assertEqual((b['success'],b['debited'],b['refund'],b['profit']),(700,None,None,None))
         trade[2]=1
         a=desk.day_model({d:row},inc,trade,audit,ad)
         self.assertIsNone(a['profit'])

@@ -12,8 +12,8 @@ SHEETS=(
     ('cash','资金流水'),('receipts','订单回款'),('subsidies','优惠对账'),('aging','回款账龄'),
     ('expenses','费用日报'),('balance','余额快照'),('limits','资金限制'),('fundchanges','限制变化'),
     ('moves','提现与划转'),('deposits','保证金'),('daily','逐日核验'),('sources','数据来源'))
-DAILY='日期 成交金额¥ 订单实收¥ 成交单数 成功退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 核算状态'.split()
-KEYS='day gmv income orders refund spend adNet fee other cost profit cash'.split()
+DAILY='日期 成交金额¥ 订单实收¥ 成交单数 成功退款¥ 核算退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 核算状态'.split()
+KEYS='day gmv income orders success refund spend adNet fee other cost profit cash'.split()
 
 
 def cell(key,v):

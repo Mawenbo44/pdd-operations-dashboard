@@ -16,6 +16,15 @@ class OperationsStatus(unittest.TestCase):
         self.assertEqual(y['rows'][1][3],'15 天及以上')
         self.assertEqual(y['rows'][2][7],1050)
 
+    def test_only_reconciled_positive_spend_without_net_is_flagged(self):
+        row=dict(day='2026-12-11',spend=967,adAccount=967,adReport=967,adNet=0,adStatus='金额相符')
+        old=dict(row,day='2026-12-05')
+        changed=[dict(row,**v) for v in [dict(spend=0),dict(adAccount=None),dict(adReport=968),dict(adNet=None),
+                   dict(adNet=1),dict(day='2026-12-13'),dict(adStatus='总额待核')]]
+        self.assertEqual(ops.quiet_ad_days([row,old,*changed],'2026-12-13'),[row])
+        self.assertTrue(old['spentWithoutNet'])
+        self.assertFalse(any(x['spentWithoutNet'] for x in changed))
+
     def test_no_double_charge_and_action_links(self):
         row=['2026-12-05','r','sale',None,1,700,None,0,None,'退款','退款成功']
         tables={'returns':{'rows':[row]},'cash':{'rows':[]}}

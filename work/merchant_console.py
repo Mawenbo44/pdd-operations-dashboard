@@ -34,6 +34,10 @@ def day_model(selected, flows, trade, audit, ad):
                 adDelta=ad[5],adCredit=ad[3],audit=audit[1],billBasis=audit[10],
                 tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
     # A missing cost does not turn individually verified receipts into estimates.
+    # Platform success and verified expense are separate, including for a missing debit.
+    item['success']=trade[5] if trade[5] is not None else row.get('refund')
+    if trade[5]==0 and trade[6]==0 and trade[9]==0 and trade[10]==0:
+        item.update(debited=0,refundPending=0)
     item['incomeEstimated']=bool(row.get('estimated') and not (inc.get('exact')==item.get('orders') and
         item.get('orders') is not None and audit[2]==item.get('orders') and item['income'] is not None))
     if not row:item['gaps'].append('暂无经营数据')
