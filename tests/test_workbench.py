@@ -35,6 +35,19 @@ class Operations(unittest.TestCase):
         db.executescript(sql)
         db.close()
 
+    def test_concurrent_update_restarts_inconsistent_read(self):
+        versions=[('first',),('second',),('second',),('second',)]
+        with patch.object(desk,'fingerprint',side_effect=versions),patch.object(desk.time,'sleep'),patch.object(
+                desk,'build',side_effect=[({'amount':10},{},{}),({'amount':20},{},{})]) as reader:
+            self.assertEqual(desk.fetch(self.folder,123,'a','summary'),{'amount':20})
+            self.assertEqual(reader.call_count,2)
+
+    def test_never_publish_unstable_totals(self):
+        with patch.object(desk,'fingerprint',side_effect=list(range(6))),patch.object(desk.time,'sleep'),patch.object(
+                desk,'build',return_value=({'amount':50},{},{})):
+            with self.assertRaises(ValueError):desk.fetch(self.folder,123,'b','summary')
+            self.assertNotIn((str(self.folder.resolve()),123,'b'),desk._cache)
+
     def test_backup_restore_and_scope(self):
         dest=self.root/'snapshots'
         (self.folder/'browser.txt').write_text('not business data')

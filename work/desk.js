@@ -72,7 +72,11 @@ function toast(t){clearTimeout(toastTimer);$('toast').textContent=t;$('toast').h
 function dialog(title,content){$('dialogtitle').textContent=title;$('details').innerHTML=content;if(!$('dialog').open)$('dialog').showModal();$('dialog').scrollTop=0}
 async function request(path,body){
  const opt=body?{method:'POST',headers:{'X-Dashboard':'sync','Content-Type':'application/json'},body:JSON.stringify(body)}:{};
- const res=await fetch(path,{...opt,cache:'no-store'});
+ let res=await fetch(path,{...opt,cache:'no-store'});
+ if(!body&&res.status===503&&path.includes('/desk/')){
+  await new Promise(done=>setTimeout(done,800));
+  res=await fetch(path,{cache:'no-store'})
+ }
  if(res.redirected&&new URL(res.url).pathname==='/login'){location.assign('/login');throw Error('请重新登录')}
  if(res.status===400){const bad=await res.json().catch(()=>({}));throw Error(bad.error||'请检查输入内容')}
  if(!res.ok)throw Error(res.status===409?'正在同步，请稍后刷新':res.status===403?'当前账号无权操作':'数据暂不可用，请刷新或检查店铺状态');
@@ -463,7 +467,7 @@ const messages={
  aging:'固定核对最近 90 天。仅列未见全额回款的订单，按成交日至今天计算账龄。退款订单另列，未确认的资金扣账不作实收冲减。',sources:'按近 89 个已结束经营日计算覆盖，记录时间为北京时间。历史资金与实时资金权限分别显示，成本暂缺会影响利润核算。',
  attribution:'推广交易额与净交易额取自官方推广分天报表，平台归因可能随退款变化。列表快照仅反映采集时可见的计划。',adproducts:'官方报表按日期和推广商品列示。全店托管不提供逐件分摊的花费，相关花费和单品投产比保留为空。',economics:'按成交日归集商品实收，扣同单退款、退券、售后净成本和商品成本，得到可承受推广费上限。保本实收投产倍数按实收除以上限，未分摊店铺级费用。',
  care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'前十项按实际资金方向列出，支出为负，收入为正。最后两列是利润表的扣减额。其他经营净扣款已冲抵申诉补回及回收价值，并包含售后额外成本。',
- top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。退款按原单归集，与按退款日统计的经营利润不同。',profits:'扣成本前余额已冲抵申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日期汇总成功退款。只要有一笔扣账待确认，该组扣账总额就留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
+ top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。退款按原单归集，与按退款日统计的经营利润不同。',profits:'扣成本前余额已冲抵申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日期汇总成功退款。只要有一笔扣账待确认，该组扣账总额就留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
 };
 function dayBanner(a){
  const list=chosen(),bad=list.filter(s=>!byShop.has(s.id));
@@ -471,7 +475,8 @@ function dayBanner(a){
  const cn=new Date(Date.now()+8*3600000),minutes=cn.getUTCHours()*60+cn.getUTCMinutes();
  const hasY=between(shift(today(),-1)),early=minutes<300&&hasY;
  const adPending=hasY&&minutes<695&&list.some(s=>byShop.get(s.id)?.map.get(shift(today(),-1))?.adStatus==='分天报表，待账户复核');
- const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+' 个店铺日待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
+ const syncing=list.filter(s=>byShop.get(s.id)?.sync?.busy).length;
+ const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+' 个店铺日待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
  $('info').innerHTML=alert?`<div class="banner">${icon('alert')}<span>${esc(alert)}</span>${drill('查看详情','health')}</div>`:'';
  $('notice').classList.toggle('dot',!!alert||list.some(s=>byShop.get(s.id)?.signals.length))
 }
@@ -648,7 +653,7 @@ async function checkUpdates(){
  try{
   const rows=await request('/accounts/data');
   if(seq!==initial||!Array.isArray(rows))return;
-  if(state.loadedDay===today()&&runVersion(state.all)===runVersion(rows))return;
+  if(state.loadedDay===today()&&byShop.size===state.shops.length&&runVersion(state.all)===runVersion(rows))return;
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
    state.busy||document.activeElement?.closest('input,select,button')||window.scrollY>60||$('query')?.value;
@@ -664,7 +669,7 @@ $('applyUpdate').onclick=()=>load();
 async function syncDialog(){
  const shops=chosen();
  if(!shops.length)return;
- dialog('同步店铺数据',`<p>范围为当前选中的 ${shops.length} 家店铺。快速更新近期订单与交易，全量对账会重新核对官方报表，补采用于检查资金、推广和流量缺口。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
+ dialog('同步店铺数据',`<p>范围为当前选中的 ${shops.length} 家店铺。快速更新近期订单与交易，全量对账会重新核对官方报表，补采用于检查资金、推广和流量缺口。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
  const jobs=$('jobs'),controls=$('jobcontrols');
  const status=new Map();
  const paint=()=>{jobs.innerHTML=shops.map(s=>line(s.label,status.get(s.id)||'等待读取')).join('')};

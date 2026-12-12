@@ -249,19 +249,28 @@ def fetch(folder,mid,label,section):
     key=(str(folder),int(mid),label)
     with _lock:gate=_gates[key]
     with gate:
-        sig=fingerprint(folder)
-        with _lock:hit=_cache.get(key)
-        if not hit or hit[0]!=sig or time.monotonic()-hit[1]>45:
-            info,tables,data=build(folder,int(mid),label)
-            hit=(sig,time.monotonic(),info,tables,data,{})
-            if fingerprint(folder)!=sig:raise ValueError('采集正在更新，稍后刷新')
+        # A collector may commit between reading the two stores. Retry only the read,
+        # checking the lazy order breakdown against the same generation as the totals.
+        for attempt in range(3):
+            sig=fingerprint(folder)
+            with _lock:hit=_cache.get(key)
+            if not hit or hit[0]!=sig or time.monotonic()-hit[1]>45:
+                info,tables,data=build(folder,int(mid),label)
+                hit=(sig,time.monotonic(),info,tables,data,{})
+            _,created,info,tables,data,extra=hit
+            if section in ('items','export') and not extra:
+                extra=item_tables(folder,int(mid),tables,data)
+                hit=(sig,created,info,tables,data,extra)
+            if fingerprint(folder)!=sig:
+                if attempt<2:time.sleep(.12*(attempt+1))
+                continue
             with _lock:
-                if len(_cache)>=12:_cache.pop(next(iter(_cache)))
+                if key not in _cache and len(_cache)>=12:_cache.pop(next(iter(_cache)))
                 _cache[key]=hit
-        _,_,info,tables,data,extra=hit
+            break
+        else:raise ValueError('采集正在更新，稍后刷新')
         if section=='summary':return info
         if section in ('items','export'):
-            if not extra:extra.update(item_tables(folder,int(mid),tables,data))
             if section=='export':
                 from merchant_archive import package
                 return package(info,{**tables,'items':extra['items']})

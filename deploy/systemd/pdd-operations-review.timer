@@ -3,6 +3,7 @@ Description=Check delayed merchant daily data after the first morning pass
 
 [Timer]
 OnCalendar=*-*-* 05:30:00 Asia/Shanghai
+OnCalendar=*-*-* 06:45:00 Asia/Shanghai
 AccuracySec=1s
 Persistent=false
 
