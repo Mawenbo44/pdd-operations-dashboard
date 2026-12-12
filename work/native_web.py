@@ -181,7 +181,7 @@ class Gateway(BaseHTTPRequestHandler):
         key, endpoint = match.groups()
         post = self.command == "POST"
         scheduled = (not public and self.headers.get('X-Pdd-Schedule')=='1'
-                     and endpoint in ('/status','/sync/full','/sync/repair'))
+                     and endpoint in ('/status','/sync/full','/sync/repair','/sync/review'))
         if not scheduled and not accounts.belongs(key,workspace):
             return self.send_error(404)
         if post and (role=='viewer' or (endpoint=='/profit/save' and role!='owner')):
@@ -228,7 +228,7 @@ class Gateway(BaseHTTPRequestHandler):
                 return self.send(200,json.dumps(data,allow_nan=False,ensure_ascii=False,separators=(',',':')),'application/json; charset=utf-8')
             except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
                 return self.send(503,'{}','application/json')
-        if endpoint not in (WRITE if post else READ):
+        if endpoint not in (WRITE if post else READ) and not (post and scheduled and endpoint=='/sync/review'):
             return self.send_error(404)
         if post and (self.headers.get("Origin") != ORIGIN or self.headers.get("X-Dashboard") != "sync"):
             return self.send_error(403)

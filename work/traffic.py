@@ -4,7 +4,7 @@ import datetime as dt
 import sqlite3
 import time
 
-from business_ledger import connect,dates,stamp,TZ,record,failure
+from business_ledger import connect,dates,stamp,TZ,record,failure,mark
 
 MALL = '/sydney/api/mallFlow/queryMallFlowOverViewList'
 GOODS = '/sydney/api/goodsDataShow/queryGoodsStat'
@@ -58,7 +58,17 @@ def catalog(directory,mid):
             (mid,mid,str(dt.datetime.now(TZ).date()-dt.timedelta(days=89)))) if str(r[0]).isdigit()]
 
 
-def collect(directory,cdp,mid,*,retry=False):
+def matches_latest(items,last):
+    """The platform publishes fixed 30-day windows. Keep the dates it actually returned."""
+    days=[dt.date.fromisoformat(r['statDate']) for r in items]
+    if not days or len(days)!=len(set(days)) or len(days)>30 or max(days)>last:
+        raise ValueError('商品流量日期异常')
+    if max(days)<last:return False
+    if min(days)<last-dt.timedelta(days=29):raise ValueError('商品流量超出 30 天')
+    return True
+
+
+def collect(directory,cdp,mid,*,retry=False,only_shop=False):
     from collect_details import resolve_mall_id,post,R,_mms_call
     now=dt.datetime.now(TZ)
     today=now.date()
@@ -97,7 +107,7 @@ def collect(directory,cdp,mid,*,retry=False):
                     day=dt.date.fromisoformat(d)
                     failure(db,mid,'traffic',day,day)
                 raise
-        if now.hour<3:return
+        if now.hour<3 or only_shop:return
         ids=catalog(directory,mid)
         checks={r['gid']:r['checked'] for r in db.execute("select * from product_checks where mid=? and status!='failed'",(mid,))}
         for gid in sorted(ids,key=lambda k:checks.get(k,'')):
@@ -107,10 +117,17 @@ def collect(directory,cdp,mid,*,retry=False):
                           lambda x:isinstance(x,dict) and isinstance(x.get('dayGoodsDetailList'),list))
                 resolve_mall_id(cdp,[],mid)
                 if data.get('goodsId') and str(data['goodsId'])!=gid:raise ValueError('商品不符')
-                save(db,mid,gid,data['dayGoodsDetailList'],today-dt.timedelta(days=30),today-dt.timedelta(days=1))
+                items=data['dayGoodsDetailList']
+                if not matches_latest(items,today-dt.timedelta(days=1)):
+                    mark(directory,mid,'product_traffic','waiting','商品流量尚未更新至昨日，保留上次结果，待补采。')
+                    return
+                save(db,mid,gid,items,today-dt.timedelta(days=30),today-dt.timedelta(days=1))
                 time.sleep(.65)
             except Exception:
                 with db:
                     db.execute('insert or replace into product_checks values(?,?,?,?)',(mid,gid,stamp(),'failed'))
+                mark(directory,mid,'product_traffic','error','商品流量未采全，已保留原始数据。')
                 raise
+
+        mark(directory,mid,'product_traffic','ok','')
         print('商品流量核验',len(ids),flush=True)

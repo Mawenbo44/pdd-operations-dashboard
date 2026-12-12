@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 import re
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -37,7 +38,7 @@ def refresh(key, repair=False):
     if initial['busy']:
         return 'busy'
     try:
-        request(key,'/sync/repair' if repair else '/sync/full')
+        request(key,'/sync/review' if repair=='review' else '/sync/repair' if repair else '/sync/full')
     except HTTPError as e:
         if e.code==409:
             return 'busy'
@@ -54,12 +55,17 @@ def refresh(key, repair=False):
 
 
 def main():
-    repair=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).hour==11
+    now=dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    repair='review' if '--review' in sys.argv else now.hour==11
     failed=False
     skipped=[]
     for index,row in enumerate(account_manager.listing(),1):
         if row['status']!='ready':
             continue
+        if repair=='review':
+            from morning_review import due
+            if not any(due(account_manager.BASE/row['id'],int(row['mall']),now.date()-dt.timedelta(days=1))):
+                continue
         try:
             status=refresh(row['id'],repair)
         except (ValueError,KeyError,OSError):

@@ -63,12 +63,16 @@ def source_health(folder,mid,summary,now=None):
                 elif k=='ad_account' and now.hour*60+now.minute<695:state='等待 11:35 复核'
         stamp=(stamps.get(k) or '')[:19].replace('T',' ') or None
         rows.append([title,n,expected,n/expected if expected else None,stamp,state])
-    for k,title in [('bills','实时资金明细'),('fund_view','资金概览'),('receivables','待收款复查'),('login','店铺授权')]:
+    for k,title in [('bills','实时资金明细'),('fund_view','资金概览'),('receivables','待收款复查'),
+                    ('product_traffic','商品流量'),('login','店铺授权')]:
         source=sources.get(k)
         result='待采集'
         if source:
             result='正常' if source['status']=='ok' else '需核对'
             if source['status']=='denied':result='实时权限受限，历史使用官方账单'
+            if k=='product_traffic':
+                if source['status']=='waiting':result='昨日尚未发布，等待补采'
+                if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
 

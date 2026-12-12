@@ -57,6 +57,8 @@ def update(**values):
 
 def run_stage(args):
     command=[sys.executable,'-X','utf8',str(ROOT/'outputs/pdd-local.py'),*args]
+    if args==['review-daily']:
+        command=[sys.executable,'-B','-X','utf8',str(ROOT/'work/morning_review.py')]
     if os.name!='posix':
         subprocess.run(command,cwd=ROOT,check=True,timeout=900)
         return
@@ -81,6 +83,8 @@ def sync(full,only_today=False):
         finish(False,'无法启动同步，请检查店铺绑定和服务状态')
 
 def plan(today,full,only_today):
+    if full=='review':
+        return [('昨日交易与流量复查',['review-daily']),('生成看板',['report'])]
     if full=='repair':
         return [('推广、流量和资金补采',['phase-data']),('生成看板',['report'])]
     if only_today:
@@ -117,7 +121,7 @@ def sync_stages(full,only_today):
     started=time.monotonic()
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     failed=[]
-    mode='补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
+    mode='晨间复查' if full=='review' else '补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
     folder=os.getenv('PDD_ACCOUNT_DIR')
     def journal(fn,*args):
         try:return fn(folder,*args)
@@ -188,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
     def do_POST(self):
         if not self.registered():return self.send_error(410)
-        if self.path not in ('/sync','/sync/full','/sync/repair','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
+        if self.path not in ('/sync','/sync/full','/sync/repair','/sync/review','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
             return self.send_error(403)
         if self.path.startswith('/accounts/'):
             if not PRIMARY:return self.send_error(403)
@@ -213,7 +217,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
             state.update(busy=True,message='正在连接店铺',ok=None,failed=[])
             persist()
-            threading.Thread(target=sync,args=('repair' if self.path=='/sync/repair' else self.path=='/sync/full',self.path=='/sync/today'),daemon=True).start()
+            mode={'/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
+            threading.Thread(target=sync,args=(mode,self.path=='/sync/today'),daemon=True).start()
         self.reply(202,b'{}','application/json')
 
 if __name__=='__main__':

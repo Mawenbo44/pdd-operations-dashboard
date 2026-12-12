@@ -33,8 +33,14 @@ def read(page,lo,hi):
     page.wait_for_timeout(450)
     select_day(page,lo)
     select_day(page,hi)
-    page.get_by_role('button',name='确认',exact=True).last.click(timeout=6000)
+    confirm=page.get_by_role('button',name='确认',exact=True).last
+    require(confirm.is_enabled(),'交易日报日期尚未开放')
+    confirm.click(timeout=6000)
     page.wait_for_timeout(2400)
+    return read_table(page,lo,hi)
+
+
+def read_table(page,lo,hi):
     headers=page.locator('thead').first.inner_text().split()
     require(headers[0]=='统计时间' and all(h in headers for h in LABELS),'交易指标变化')
     indices=[headers.index(h) for h in LABELS]
@@ -66,8 +72,26 @@ def collect(folder,cdp,mid,port,first,last):
             if '-' in expected and prior.get(day)!=expected:needed.add(day)
         if not needed:return
         with portal(cdp,mid,port,'交易数据','mms.pinduoduo.com') as page:
+            # The merchant's seven-day view can be published before the custom calendar opens.
+            recent=now.date()-dt.timedelta(days=7)
+            recent_end=now.date()-dt.timedelta(days=1)
+            use_recent=last==recent_end and any(d>=str(recent) for d in needed)
+            if use_recent:
+                preset=page.get_by_text('7日',exact=True).first
+                preset.wait_for(state='visible',timeout=5500)
+                require(preset.is_enabled(),'七日交易数据尚未开放')
+                preset.evaluate('e=>e.click()')
+                page.wait_for_timeout(2300)
             page.get_by_text('表格',exact=True).first.evaluate('e=>e.click()')
             page.wait_for_timeout(1600)
+            if use_recent:
+                result=read_table(page,recent,recent_end)
+                resolve_mall_id(cdp,[],mid)
+                with db:db.executemany('insert or replace into trade_display values(?,?,?,?)',
+                     [(mid,d,s,stamp()) for d,s in result.items() if d in needed])
+                needed.difference_update(result)
+                last=recent-dt.timedelta(days=1)
+            if not needed:return
             for lo,hi in intervals(dates(first,last)):
                 if not needed.intersection(dates(lo,hi)):continue
                 result=read(page,lo,hi)

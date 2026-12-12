@@ -1,0 +1,10 @@
+[Unit]
+Description=Check delayed merchant daily data after the first morning pass
+
+[Timer]
+OnCalendar=*-*-* 05:30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

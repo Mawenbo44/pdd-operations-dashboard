@@ -81,15 +81,25 @@ def save(db,mid,path,start,end):
         digest=provenance(db,mid,'campaigns',start,end,path,sum(map(len,grouped.values())))
         checked=stamp()
         for day,lines in grouped.items():
-            old=db.execute('select allocated from campaign_days where mid=? and day=?',(mid,day)).fetchone()
+            old=db.execute('select allocated,n,amount from campaign_days where mid=? and day=?',(mid,day)).fetchone()
             allocated=sum(x[5] for x in lines if x[5] is not None)
             require(not old or old[0]<=allocated,'推广明细比已核实记录少，待复核')
+            if old:
+                prior=[tuple(x)[3:] for x in db.execute('select * from campaign_lines where mid=? and day=?',(mid,day))]
+                if old[1]==len(prior) and old[2]==expected[day] and keep_previous(prior,lines):continue
             db.execute('delete from campaign_lines where mid=? and day=?',(mid,day))
             db.executemany('insert into campaign_lines values('+','.join(['?']*21)+')',
                            [(mid,day,j,*x) for j,x in enumerate(lines)])
             db.execute('insert or replace into campaign_days values(?,?,?,?,?,?,?)',
                        (mid,day,len(lines),expected[day],allocated,checked,digest))
     return sum(map(len,grouped.values()))
+
+
+def keep_previous(prior,current):
+    """A shorter export can omit inactive campaigns from the same period."""
+    from collections import Counter
+    before,after=Counter(prior),Counter(current)
+    return bool(before-after) and not (after-before) and all(not any(x[5:]) for x in before-after)
 
 
 def valid_days(db,mid):
