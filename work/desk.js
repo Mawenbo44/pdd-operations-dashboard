@@ -589,7 +589,22 @@ $('identity').onclick=()=>{
  const area=state.primary?'主工作空间':'商家工作空间';
  dialog('我的账号',line('当前身份',role)+line('工作空间',area)+line('已就绪店铺',state.shops.length+' 家')+
   '<div class="row" style="margin-top:20px">'+(state.role==='owner'?'<a class="btn" href="/team">成员与邀请</a>':'<span></span>')+
-  '<form method="post" action="/logout"><button>退出登录</button></form></div>');
+  '<form method="post" action="/logout"><button>退出登录</button></form></div>'+
+  (state.role==='owner'&&state.shops.length?'<div class="review"><h3>导出整店报表</h3><p>包含近 90 天的订单、资金、售后、推广与经营日报。请妥善保存下载文件。</p>'+
+   state.shops.map(s=>`<div class="row"><span>${esc(s.label)}</span><button class="text" data-archive="${s.id}">下载 ZIP</button></div>`).join('')+'<p role="alert" class="loss"></p></div>':''));
+ for(const button of $('details').querySelectorAll('[data-archive]'))button.onclick=async()=>{
+  const shop=state.shops.find(s=>s.id===button.dataset.archive);if(!shop)return;
+  const alert=button.closest('.review').querySelector('[role=alert]');
+  button.disabled=true;button.textContent='整理中…';alert.textContent='';
+  try{
+   const r=await fetch('/shop/'+shop.id+'/desk/export',{cache:'no-store'});
+   if(r.redirected&&new URL(r.url).pathname==='/login'){location.assign('/login');return}
+   if(!r.ok||r.headers.get('content-type')!=='application/zip')throw Error();
+   const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());
+   a.download=shop.label.replace(/[\\/:*?"<>|]/g,'_')+'-近90天经营报表-'+today()+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+  }catch(e){alert.textContent='报表暂时无法生成，请刷新后重试'}
+  finally{button.disabled=false;button.textContent='下载 ZIP'}
+ };
 };
 $('reload').onclick=async()=>{try{$('reload').disabled=true;await load()}finally{$('reload').disabled=false}};
 $('open').onclick=()=>{hideMenus();$('shade').hidden=false;document.body.classList.add('menu')};

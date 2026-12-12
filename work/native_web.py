@@ -92,6 +92,8 @@ class Gateway(BaseHTTPRequestHandler):
             body = body.encode()
         self.send_response(status)
         self.send_header("Content-Type",kind)
+        if kind=='application/zip':
+            self.send_header("Content-Disposition",'attachment; filename="shop-reports.zip"')
         self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
@@ -198,10 +200,12 @@ class Gateway(BaseHTTPRequestHandler):
             except (OSError,sqlite3.Error):
                 return self.send(503,'{}','application/json')
         if not post and re.fullmatch('/desk/[a-z]+',endpoint):
+            if endpoint=='/desk/export' and role!='owner':return self.send_error(403)
             try:
                 row=accounts.get(key)
                 if row['status']!='ready' or not row['mall']:return self.send_error(404)
                 info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
+                if endpoint=='/desk/export':return self.send(200,info,'application/zip')
                 payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
                 return self.send(200,payload,'application/json; charset=utf-8')
             except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):

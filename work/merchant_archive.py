@@ -1,0 +1,68 @@
+"""Single-shop, in-memory export of business reports. No database or browser files."""
+import csv
+import io
+import re
+import zipfile
+
+
+SHEETS=(
+    ('items','成交订单'),('products','商品日报'),('goods','SKU日报'),('trade','交易与流量'),
+    ('traffic','商品流量'),('returns','售后明细'),('care','售后核算'),('exceptions','退款复核'),
+    ('ads','推广消耗'),('adproducts','商品推广'),('adjustments','推广返款'),
+    ('cash','资金流水'),('receipts','订单回款'),('subsidies','优惠对账'),('aging','回款账龄'),
+    ('expenses','费用日报'),('balance','余额快照'),('limits','资金限制'),('fundchanges','限制变化'),
+    ('moves','提现与划转'),('deposits','保证金'),('daily','逐日核验'),('sources','数据来源'))
+DAILY='日期 成交金额¥ 订单实收¥ 成交单数 成功退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 核算状态'.split()
+KEYS='day gmv income orders refund spend adNet fee other cost profit cash'.split()
+
+
+def cell(key,v):
+    if v is None:return ''
+    if key.endswith('¥'):
+        if type(v) is not int:raise ValueError('金额格式有误')
+        return ('-' if v<0 else '')+str(abs(v)//100)+'.'+str(abs(v)%100).zfill(2)
+    if key.endswith('%') and isinstance(v,(int,float)):return f'{100*v:.2f}%'
+    text=str(v)
+    if (isinstance(v,str) and text.lstrip().startswith(('=','+','-','@'))) or re.fullmatch(r'\d{12,}',text):
+        return "'"+text
+    return text
+
+
+def write_csv(archive,name,fields,rows):
+    with archive.open(name+'.csv','w') as file,io.TextIOWrapper(file,encoding='utf-8-sig',newline='') as f:
+        writer=csv.writer(f)
+        writer.writerow([k.replace('¥','（元）') for k in fields])
+        for row in rows:
+            if len(fields)!=len(row):raise ValueError('导出列数有误')
+            writer.writerow([cell(k,v) for k,v in zip(fields,row)])
+
+
+def package(summary,tables):
+    start,end=summary['first'],summary['today']
+    output=io.BytesIO()
+    with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as archive:
+        note=(summary['label']+' 经营报表\n'+start+' 至 '+end+'（北京时间，含当日）\n'
+              '金额单位为元。空值表示未取得或暂不适用。跨店汇总请先检查逐日核验与数据来源。\n'
+              '成交与实收按成交日，货款到账按入账日，成功退款按退款日。售后核算按登记日期。\n'
+              '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n'
+              '此文件含经营数据与业务编号，请妥善保存。长编号前的单引号仅用于防止表格软件改变数值。\n')
+        archive.writestr('00 说明.txt',note.encode('utf-8-sig'))
+        daily=[]
+        for day in summary['days']:
+            state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
+            daily.append([day.get(k) for k in KEYS]+[state])
+        write_csv(archive,'01 经营日报',DAILY,daily)
+        for i,(key,label) in enumerate(SHEETS,2):
+            report=tables[key]
+            fields=report['fields']
+            rows=report['rows']
+            if key=='items':rows=[r for r in rows if r[0] and start<=r[0]<=end]
+            if key=='care':
+                fields=fields[:-1]
+                rows=[r[:-1] for r in rows]
+            if key=='cash':
+                fields=[*fields,'服务消费核对依据']
+                reviews=report.get('serviceReviews',{})
+                rows=[[*r,reviews.get(r[8],{}).get('memo')] for r in rows]
+            write_csv(archive,f'{i:02} '+label,fields,rows)
+    return output.getvalue()

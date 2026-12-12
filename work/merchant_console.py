@@ -256,8 +256,11 @@ def fetch(folder,mid,label,section):
                 _cache[key]=hit
         _,_,info,tables,data,extra=hit
         if section=='summary':return info
-        if section=='items':
+        if section in ('items','export'):
             if not extra:extra.update(item_tables(folder,int(mid),tables,data))
+            if section=='export':
+                from merchant_archive import package
+                return package(info,{**tables,'items':extra['items']})
             return {**extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')}}
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')

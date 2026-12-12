@@ -77,6 +77,8 @@ class Registry(unittest.TestCase):
             self.assertEqual(query(path,self.other,'owner',{'id':self.original})[0],404)
             self.assertEqual(query(path,'primary','operator',{})[0],403)
         for role in ('operator','viewer'):
+            self.assertEqual(query(root+'/desk/export','primary',role)[0],403)
+            self.assertEqual(query(root+'/desk/purpose','primary',role,{})[0],403)
             self.assertEqual(query('/accounts/manage','primary',role)[0],403)
             self.assertEqual(query(root+'/profit/save','primary',role,{})[0],403)
             self.assertEqual(json.loads(query('/accounts/data','primary',role)[1])[0]['id'],self.original)
