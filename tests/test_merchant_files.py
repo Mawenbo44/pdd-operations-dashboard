@@ -112,5 +112,7 @@ class RefundLinks(unittest.TestCase):
 
     def test_repeated_order_never_reuses_a_debit(self):
         self.assertEqual([r[0] for r in self.run_link([100,200],[200,100]).values()],[100,200])
-        self.assertTrue(all(not r[0] for r in self.run_link([100,100],[100,100]).values()))
+        tied=self.run_link([100,100],[100,100])
+        self.assertEqual(sum(x[0] for x in tied.values()),200)
+        self.assertTrue(all(x[4] is None and '未分配' in x[2] for x in tied.values()))
         self.assertTrue(all(not r[0] for r in self.run_link([100,100],[100]).values()))

@@ -68,6 +68,18 @@ def refund_records(cache, db):
     return list(rows.values())
 
 
+def confirmed_principal(cache,records):
+    evidence=cache.get('principal_orders',{})
+    if not evidence:return set()
+    claims=defaultdict(Counter)
+    conflicts=set()
+    for r in records:
+        if r['status']=='退款成功' and r['sn'] in evidence:
+            claims[r['sn']][r['day'],r['cents']]+=1
+            if r.get('conflict'):conflicts.add(r['sn'])
+    return {sn for sn,amounts in evidence.items() if sn not in conflicts and claims[sn]==amounts}
+
+
 def _coupon_matches(cache, db, records):
     """Prove each split by order and date, then reconcile the whole day's principal."""
     coupons, payments, refunds = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -93,7 +105,9 @@ def _coupon_matches(cache, db, records):
         totals[day] += amount
         order_sets[day].add(sn)
     candidates = defaultdict(dict)
+    separate=confirmed_principal(cache,records)
     for (day, sn), coupons_for_order in coupons.items():
+        if sn in separate:continue
         bills, cases = payments[day, sn], refunds[day, sn]
         if not sn or len(coupons_for_order) != 1 or len(bills) != 1 or len(cases) != 1:
             rejected.add(day)
@@ -204,9 +218,11 @@ def summarize(cache, db):
                               refundGap=False, refund_coupon=0, unpriced=[], gaps=[])
         day += dt.timedelta(days=1)
     received, cases = Counter(), Counter()
+    booked, vouchers = defaultdict(Counter), Counter()
     refund_orders = defaultdict(set)
     pending = 0
     records = refund_records(cache, db)
+    confirmed=confirmed_principal(cache,records)
     offsets, rejected = _coupon_matches(cache, db, records)
     for date in rejected:
         if date in days:
@@ -241,12 +257,15 @@ def summarize(cache, db):
             d['other'] -= amount
         elif kind in ('交易收入', '优惠券结算'):
             received[sn] += amount
+            booked[date][sn] += amount
+            if kind == '优惠券结算':
+                vouchers[date] += amount
             d['cash'] += amount
         elif kind == '退款':
             key = (sn, -amount)
             if cases[key] > 0:
                 cases[key] -= 1
-            else:
+            elif sn not in confirmed:
                 d['refundGap'] = True
         elif detail in ('技术服务费', '技术服务费返还') or desc == '技术服务费-技术服务费':
             d['fee'] -= amount
@@ -277,10 +296,20 @@ def summarize(cache, db):
     # official amount cannot fall back to a positive estimate.
     for sn, date, amount, sku, qty in db.execute(
             'select sn,day,income,sku,qty from p_sale where mid=? and day is not null', (mid,)):
-        if date in days or sn in sales:
+        if date in days or sn in sales or sn in received:
             if sn in sales and sales[sn][4] and date in days:
                 days[date]['gaps'].append('订单号重复')
             sales[sn] = date, amount, sku, qty, True
+    # Group receipts on the day money arrived, independently of the sale-day
+    # income below. Split payments and vouchers can share one order.
+    for date, payments in booked.items():
+        origins = {}
+        for sn, amount in payments.items():
+            sold = sales[sn][0] if sn and sn in sales else None
+            origin = origins.setdefault(sold, dict(day=sold, orders=0, amount=0))
+            origin['orders'] += int(bool(sn))
+            origin['amount'] += amount
+        days[date]['receipt_origins'] = list(origins.values())
     for sn, (date, amount, sku, qty, official) in sales.items():
         if date not in days:
             continue
@@ -310,6 +339,10 @@ def summarize(cache, db):
         partial = {day for day, in db.execute("""select day from detail_coverage
                     where mall_id=? and kind='daily' and
                     (status!='complete' or row_count is not 1 or date(updated_at,'+8 hours')<=day)""", (mid,))}
+    for day,info in cache.get('trade_proof',{}).items():
+        if info['complete']:
+            daily[day]=json.dumps(info['payload'])
+            partial.discard(day)
     # Legacy v1 files published all three sources together. Once any day list
     # exists, the absence of an explicit day is a gap, even for a zero-row day.
     scopes = {key:set(cache.get(key, days)) for key in ('order_days', 'refund_days', 'bill_days')}
@@ -357,7 +390,9 @@ def summarize(cache, db):
         if d['spend'] is None:
             gaps.append('推广消耗待补采')
         d['bill_ready'] = date in scopes['bill_days'] and not d['unclassified']
+        d['receipt_coupon'] = vouchers[date] if d['bill_ready'] else None
         if not d['bill_ready']:
+            d['receipt_origins'] = []
             d['other'] = d['fee'] = d['cash'] = d['appeal'] = None
             gaps.append('资金流水有待分类项目' if d['unclassified'] else '资金流水待补采')
         d['fee_source'] = 'bill' if d['bill_ready'] else None
@@ -379,7 +414,7 @@ def summarize(cache, db):
     return days
 
 
-def financials(db,mid,directory,cache=None):
+def financials(db,mid,directory,cache=None,proof=None):
     state=directory/'incremental-status.json'
     status=json.loads(state.read_text(encoding='utf8')) if state.exists() else {}
     if cache is None:cache=read_cache(directory,mid)
@@ -387,5 +422,6 @@ def financials(db,mid,directory,cache=None):
         raise ValueError('店铺缓存身份不符')
     from business_ledger import enrich
     augmented=enrich(cache,directory,mid)
+    if augmented and proof:augmented=dict(augmented,trade_proof=proof)
     return dict(days=summarize(augmented,db) if augmented else {},stamp=cache['stamp'] if cache else '',
                 error=status.get('error','') if status.get('mid')==mid else '')

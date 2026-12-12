@@ -112,6 +112,10 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):traffic.save(self.db,1,'',[dict(datum,uv=1)],self.d,self.d)
 
     def test_maintenance_plan(self):
+        timer=Path(__file__).resolve().parents[1]/'deploy/systemd/pdd-operations-daily.timer'
+        schedule=timer.read_text(encoding='utf-8').splitlines()
+        self.assertEqual([line for line in schedule if line.startswith('OnCalendar=')],
+                         ['OnCalendar=*-*-* 05:00:00 Asia/Shanghai'])
         plan=serve_dashboard.plan(self.d,'repair',False)
         self.assertEqual([args[0] for _,args in plan],['phase-data','report'])
         answers=[dict(busy=False,revision=1),{},dict(busy=False,revision=2,ok=True)]

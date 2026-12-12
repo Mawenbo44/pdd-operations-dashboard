@@ -1,8 +1,9 @@
 [Unit]
-Description=Daily store reconciliation at 07:20 China time
+Description=Daily store reconciliation at 05:00 China time
 
 [Timer]
-OnCalendar=*-*-* 07:20:00 Asia/Shanghai
+OnCalendar=*-*-* 05:00:00 Asia/Shanghai
+AccuracySec=1s
 Persistent=true
 
 [Install]

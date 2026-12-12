@@ -71,6 +71,7 @@ function daily() {
       if (r.fee_source==='manual' && r.other==null) manualOnly++;
     }
     const notes = r ? [...r.gaps] : ['无记录，请全量对账'];
+    if (r?.basis) notes.push('明细核验 · '+r.basis);
     if (r?.estimated) notes.push('增量估算');
     if (r?.refund_coupon) notes.push('退券 ¥'+money(r.refund_coupon)+' 已计入其他扣款，成功退款仅列实际退款');
     if (inc) {

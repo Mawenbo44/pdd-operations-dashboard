@@ -200,6 +200,21 @@ class ProfitTests(unittest.TestCase):
         incremental_profit.save_cache(profit_store.DB.parent, data)
         return data
 
+    def test_old_order_and_voucher_do_not_inflate_receipt_day_sales(self):
+        paid='2024-03-19'
+        self.cache(paid,sales={},refunds={},bills={
+            'settlement':[paid,'a',940,'交易收入','',''],
+            'coupon':[paid,'a',60,'优惠券结算','优惠券补贴',''],
+            'fee':[paid,'a',-6,'扣款','技术服务费','']})
+        row=profit_store.data()['incremental']['days'][paid]
+        self.assertEqual((row['orders'],row['income'],row['cash'],row['fee']),(0,0,1000,6))
+        self.assertEqual(row['receipt_coupon'],60)
+        self.assertEqual(row['receipt_origins'],[dict(day=self.day,orders=1,amount=1000)])
+        self.cache(paid,sales={},refunds={},bill_days=[])
+        row=profit_store.data()['incremental']['days'][paid]
+        self.assertIsNone(row['cash'])
+        self.assertFalse(row['receipt_origins'])
+
     def test_historical_source_priority_and_bill_fee(self):
         self.cache()
         data = profit_store.data()

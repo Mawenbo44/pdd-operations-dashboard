@@ -10,7 +10,7 @@ h1,h2,p{margin:0}h1{font-size:clamp(26px,3.2vw,38px);letter-spacing:-1.5px}h2{fo
 button,input{font:inherit;color:inherit;background:white;border:1px solid #c8cfe0;border-radius:6px;padding:7px 12px;min-height:38px;max-width:100%}
 button{cursor:pointer;font-weight:550}button:disabled{opacity:.45;cursor:default}button:hover:enabled{border-color:var(--blue);color:var(--blue)}
 button.primary,button.primary:hover{background:var(--blue);border-color:var(--blue);color:white}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #a1b3fe;outline-offset:2px}
-#cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:12px 0 18px}
+#cards{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin:12px 0 18px}
 #cards button{padding:15px 18px;text-align:left;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px}
 #cards b{font-size:29px;letter-spacing:-1px}#cards small{font-weight:400;margin-left:6px;letter-spacing:0}
 meter{width:100%;height:10px;accent-color:var(--blue)}meter::-webkit-meter-bar{background:#eaedfa;border:0}meter::-webkit-meter-optimum-value{background:var(--blue)}
@@ -24,7 +24,8 @@ table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;whit
 td{background:white}tr:hover td{background:#f6f8ff}td:first-child,th:first-child{position:sticky;left:0;text-align:left;border-right:1px solid var(--line);z-index:1}th:first-child{z-index:3}
 .wrap{white-space:normal;min-width:225px;max-width:390px;text-align:left}.bad{color:#9f4216}.good{color:#05754d}.empty{color:#8994ad}
 #foot{margin-top:14px}.push{margin-left:auto}[hidden]{display:none!important}
-@media(max-width:760px){#cards{grid-template-columns:repeat(2,1fr);gap:6px}#cards button{padding:10px 12px}#cards button:last-child{grid-column:span 2}#cards b{font-size:22px}nav{gap:12px}nav b{width:100%}header{margin-top:14px}.top,footer{padding:12px}#tabs{flex-wrap:nowrap;overflow:auto}#tabs button{flex:none}.tools label,#query{width:100%}input[type=date]{flex:1}td,th{padding:10px 9px}td:first-child{font-size:12px}.wrap{min-width:175px}.push{margin-left:0}}
+@media(min-width:761px) and (max-width:1040px){#cards{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:760px){#cards{grid-template-columns:repeat(2,1fr);gap:6px}#cards button{padding:10px 12px}#cards b{font-size:22px}nav{gap:12px}nav b{width:100%}header{margin-top:14px}.top,footer{padding:12px}#tabs{flex-wrap:nowrap;overflow:auto}#tabs button{flex:none}.tools label,#query{width:100%}input[type=date]{flex:1}td,th{padding:10px 9px}td:first-child{font-size:12px}.wrap{min-width:175px}.push{margin-left:0}}
 </style></head><body><main>
 <nav><b>店账</b><a href="/accounts">店铺管理</a><a href="./">经营看板</a><a href="profit">账务</a><strong>采集核验</strong></nav>
 <header><div><p id="shop"></p><h1>采集核验</h1></div><button onclick="location.reload()">刷新已采数据</button></header>
@@ -55,15 +56,17 @@ balance:'按采集时间留存官方货款余额、可用余额与两类保证�
 limits:'按采集时间显示平台当时列出的限制项目。金额未单列时请查看官方限制说明。此表没有推算冻结时间或解除时间。',
 deposits:'资金中心保证金页面可见的交易明细。充值、提现和划转不直接计入经营利润。',
 moves:'显示货款账户的提现及转账。以已入账流水为准，银行实际到账状态需在官方后台核实。',
-pending:'筛选已成交、未显示退款且窗口内回款不足的订单。平台未单独确认待结算金额，未见回款不代表确有欠款。',
+pending:'逐笔重查订单状态，并与商家实收和入账流水对照。未见回款不代表平台欠款。部分退款单独显示，扣退款后参考额未扣费用，不能作为平台确认的待结算金额。',
+exceptions:'只列尚未分配流水号或未完成核验的成功退款。多笔等额扣账仅在所有匹配结果的金额和日期一致时确认金额。当天暂见的扣账须等结算后复核。',
+evidence:'左侧为核验结果，右侧保留官方原值。只有平台表格也为空、明细覆盖齐全且没有冲突时才补零。访客为零时，转化率不适用。',
 daily:'每行是一个经营日。按订单成交日、售后完成日和资金入账日分别核对。相差的单数为明细减日报，推广差额为账户支出减官方分天报表。',
 cash:'按平台原始项目分类，正数为收入，负数为支出。划转和提现另表显示。以“导出”开头的编号为本地核对编号，原文件未提供官方流水号。申诉补回只列同单、同额且唯一的较早扣款候选，需核实后才能认定。',
 orders:'保留官方订单报表的原始金额。多行订单不重复汇总订单金额。无成交日的记录只在未缩小日期范围时显示。',
 receipts:'一笔回款一行。累计回款包括窗口内该订单的优惠券补贴。累计值会在同一订单的多行重复，请勿重复相加。',
-returns:'按退款成功日归档，其余按申请日。SKU 只按原单和规格唯一匹配。候选 SKU 仅作线索，不参与汇总。同一订单按金额与入账日期关联资金扣账，只有唯一可对应的记录才列出。退券单列，多个退款共用优惠券时不分摊。平台未单列承担额，留空。售后商品件数不代表实际退回件数。',
+returns:'按退款成功日归档，其余按申请日。SKU 只按原单和规格唯一匹配。候选 SKU 仅作线索，不参与汇总。同一订单按金额与入账日期关联资金扣账，同单等额退款可能只确认金额和日期，不指定流水号。退券单列，多个退款共用优惠券时不分摊。平台未单列承担额，留空。售后商品件数不代表实际退回件数。',
 ads:'推广账户按次日 11 点后采集的记录核验。现金已包含在总消耗中。优先比对官方分天花费。商品列表可能遗漏历史推广，列表差额另列。',
 adjustments:'展示账户中可识别的活动返款、退款、冲正及待分类记录。没有明细时，请结合推广核验中的账户覆盖判断。',
-trade:'支付和退款指标来自平台交易日报，UV 为访客数，PV 为浏览量。按退款完成日汇总已匹配扣账。日报空白时另列已采到的成交和退款单数，原值保持为空。',
+trade:'平台原值与明细核验值按日展示，UV 为访客数，PV 为浏览量。退款按成功日期归档，跨日资金扣款不会重复算作新退款。查看「日报补核」可对照原值。',
 products:'按商品分别汇总成交件数和退款成功当日的售后记录。未能匹配的 SKU 可在退款与售后中查看。',
 goods:'销售按成交日统计，售后按退款成功日统计。仅汇总能唯一关联原订单规格的售后，件数以售后记录为准。',
 traffic:'商品趋势首次可取近 30 个完整日。无数据的日期保留空白。件数差异为订单成交件数减平台支付件数，两种时间口径可能不同。',
@@ -76,6 +79,11 @@ function switchTo(key){
  const t=data.tables[key]
  $('title').textContent=t.title
  $('hint').textContent=help[key]
+ if(key==='pending'){
+  const normal=t.rows.filter(x=>x[9]==null)
+  const sum=normal.reduce((v,x)=>v+x[2],0)
+  $('hint').textContent='全期未见完整回款的非退款订单 '+normal.length+' 笔，报表实收合计 ¥'+(sum/100).toFixed(2)+'。另列部分退款 '+(t.rows.length-normal.length)+' 笔。'+help[key]
+ }
  $('only').hidden=key!='daily'
  $('query').value=''
  for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.dataset.key===key))
@@ -116,9 +124,9 @@ function draw(){
 function setup(d){
  data=d
  $('shop').textContent=d.shop
- $('period').textContent=d.first+' 至 '+d.last+' · 近 90 天，含今天。下方统计已采齐的完整经营日，今天单列待结。'
+ $('period').textContent=d.first+' 至 '+d.last+' · 近 90 天，含今天。下方统计已采齐或经明细核实的完整经营日，今天单列待结。'
  $('warn').textContent=d.warnings.join(' ')
- for(const [key,name,tab] of [['orders','订单报表','orders'],['refunds','售后申请','returns'],['bills','资金流水','cash'],['ad_account','推广账户','ads'],['traffic','店铺流量','trade']]){
+ for(const [key,name,tab] of [['trade','交易日报','trade'],['orders','订单报表','orders'],['refunds','售后申请','returns'],['bills','资金流水','cash'],['ad_account','推广账户','ads'],['traffic','店铺流量','trade']]){
   const b=add($('cards'),'button',name)
   add(add(b,'b',d.coverage[key]),'small','/ 89 天')
   const meter=add(b,'meter');meter.max=89;meter.value=d.coverage[key];meter.setAttribute('aria-label',name+'完整天数')
@@ -132,7 +140,13 @@ function setup(d){
  for(const id of ['lo','hi','query','issues'])$(id).oninput=filter
  $('prev').onclick=()=>{page--;draw()};$('next').onclick=()=>{page++;draw()}
  $('clear').onclick=()=>{$('lo').value=d.first;$('hi').value=d.last;$('issues').checked=false;$('query').value='';filter()}
- $('clear').onclick();switchTo('daily')
+ $('clear').onclick()
+ const params=new URLSearchParams(location.search)
+ for(const key of ['lo','hi']){
+  const date=params.get(key)
+  if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&date>=d.first&&date<=d.last)$(key).value=date
+ }
+ switchTo(params.get('tab')==='receipts'?'receipts':'daily')
  $('content').hidden=false;$('status').hidden=true
 }
 $('csv').onclick=()=>{

@@ -39,7 +39,9 @@ def report(folder,mid,label):
 
 
 def build(db,mid,label,official):
-    today=dt.datetime.now(TZ).date()
+    now=dt.datetime.now(TZ)
+    today=now.date()
+    awaiting=str(today-dt.timedelta(days=1)) if now.hour<3 else None
     start=today-dt.timedelta(days=89)
     span=dates(start,today)
     lo,hi=span[0],span[-1]
@@ -51,13 +53,15 @@ def build(db,mid,label,official):
     def table(key,title,fields):
         result['tables'][key]=dict(title=title,fields=fields.split(),rows=[])
         return result['tables'][key]['rows']
-    daily=table('daily','逐日核验','日期 核验结果 订单行数 退款单数 资金笔数 推广账户支出¥ 推广报表¥ 支出差额¥ 店铺UV 店铺PV 资金依据')
+    daily=table('daily','逐日核验','日期 核验结果 订单行数 退款单数 资金笔数 推广账户支出¥ 推广报表¥ 支出差额¥ 店铺UV 店铺PV 资金依据 日报依据')
     cash=table('cash','资金流水','入账日期 时间 订单号 分类 金额¥ 原始类型 业务项目 业务描述 对账编号 核验 原扣款候选编号')
     balance=table('balance','资金概览','采集日期 采集时间 货款余额¥ 可用余额¥ 店铺保证金¥ 活动保证金¥ 资金限制')
     limits=table('limits','资金限制','采集日期 采集时间 限制原因 限制金额¥ 核验')
     deposits=table('deposits','保证金变动','日期 入账时间 保证金类型 账务类型 金额¥')
     moves=table('moves','提现与划转','入账日 时间 账务类型 金额¥ 业务描述 对账编号')
-    pending=table('pending','待核回款','成交日 订单号 商家实收¥ 已见回款¥ 待核差额¥ 订单状态')
+    pending=table('pending','待核回款','成交日 订单号 订单报表实收¥ 已见回款¥ 部分回款差额¥ 订单状态 最新状态 复查时间 成交金额复核 退款成功金额¥ 扣退款后参考额¥ 资金核验')
+    exceptions=table('exceptions','退款复核','退款完成日 订单号 售后编号 售后金额¥ 已核商家扣账¥ 当日待结扣账¥ 扣账日 扣账编号 说明')
+    evidence=table('evidence','日报补核','日期 明细核验 成交额¥ 成交单数 成交买家数 转化率 成功退款¥ 退款单数 访客数 原始成交额¥ 原始成交单数 原始买家数 原始转化率 原始退款额¥ 原始退款单数')
     orders=table('orders','订单与结算','成交日 订单号 商品ID SKU 件数 商品总价¥ 用户实付¥ 平台优惠¥ 商家实收¥ 订单状态 结算核对')
     receipts=table('receipts','分笔回款','入账日 订单号 成交日 项目 金额¥ 对账编号 本单累计回款¥ 官方实收¥ 差额¥')
     returns=table('returns','退款与售后','归档日 售后编号 订单号 SKU 商品件数 售后金额¥ 商家退款扣账¥ 退券扣账¥ 平台承担¥ 类型 状态 售后原因 同单售后数 部分退款 核验 申请日 完成日 售后退券原值¥ SKU依据 实际扣账日 扣账对账编号 候选SKU 候选依据')
@@ -85,6 +89,9 @@ def build(db,mid,label,official):
         for r in rows('verified_files'):
             if r['kind']=='bills':
                 exported.update(dates(dt.date.fromisoformat(r['lo']),dt.date.fromisoformat(r['hi'])))
+    from trade_proof import derive
+    proof=derive(db,db,mid)
+    checked={r['sn']:r for r in rows('order_recheck')} if 'order_recheck' in tables else {}
     scopes=coverage(db,mid)
     def complete(k,d):
         return d in scopes[k] and scopes[k][d][:10]>d
@@ -143,6 +150,14 @@ def build(db,mid,label,official):
                 entry[9]='同单等额扣款，关联待确认'
             else:entry[9]='未唯一对应原扣款'
         entry.append(linked)
+    cases=list(rows('cases'))
+    refunded_sn=Counter()
+    for item in cases:
+        if item['day'] and item['status']=='退款成功':
+            refunded_sn[item['sn']]+=item['amount']
+    principal=defaultdict(list)
+    for b in all_bills:
+        if b['kind']=='退款' and b['amount']<0:principal[b['sn']].append(b)
     for sn,lines in parts.items():
         r=lines[0];d=r['day']
         if d and lo<=d<=hi:
@@ -151,8 +166,18 @@ def build(db,mid,label,official):
         paid=sum(x[2] for x in by_sn[sn]) if by_sn[sn] else None
         note='待回款核对' if paid is None else '一致' if paid==r['received'] else '入账差异'
         if len(lines)>1:note='多行原值，勿重复汇总'
-        if d and d>=lo and len(lines)==1 and r['received'] and (paid is None or paid<r['received']) and '退款' not in r['status']:
-            pending.append([d,sn,r['received'],paid,r['received']-paid if paid is not None else None,r['status']])
+        successful=refunded_sn.get(sn)
+        partial_refund=successful and 0<successful<r['received'] and not principal[sn] if r['received'] else False
+        if d and d>=lo and len(lines)==1 and r['received'] and (paid is None or paid<r['received']) and ('退款' not in r['status'] or partial_refund):
+            fresh=checked.get(sn)
+            state=fresh['status'] if fresh else None
+            stamp=fresh['checked'][:19].replace('T',' ') if fresh else None
+            verification='金额待核' if not fresh or fresh['received'] is None else '一致' if fresh['received']==r['received'] else '金额有变化'
+            reason='成交当日未结' if d==hi else '截至昨日未见入账' if paid is None else '部分回款待核'
+            if partial_refund:reason='部分退款，回款及扣账均待核'
+            if state and state!=r['status']:reason+='，订单状态变化'
+            pending.append([d,sn,r['received'],paid,r['received']-paid if paid is not None else None,r['status'],
+                            state,stamp,verification,successful,r['received']-successful if partial_refund else None,reason])
         for x in lines:
             if (d and d<lo) or (not d and x['checked'][:10]<lo):continue
             orders.append([d,sn,x['gid'],x['sku'],x['qty'],x['total'],x['paid'],x['platform'],x['received'],x['status'],note])
@@ -166,7 +191,6 @@ def build(db,mid,label,official):
             receipts.append([d,sn,r['day'] if r else None,cat,amount,bid,total,received,total-received if received is not None else None])
     for r in rows('changes'):
         if r['checked'][:10]>=lo:changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
-    cases=list(rows('cases'))
     history=defaultdict(list)
     hints=defaultdict(set)
     for item in query('select sn,goods_id as gid,sku,spec,qty,day,goods from mainshop.p_sale where mid=? and day is not null'):
@@ -196,6 +220,13 @@ def build(db,mid,label,official):
             elif not candidates and len(by_title)==1:
                 hint,basis=next(iter(by_title)),'同店商品名与规格唯一对应，缺原单'
         debit,v,reason,booking,refid=links[r['ref']]
+        if d and (debit is None or not refid):
+            provisional=[b for b in principal[sn] if b['day']==hi and b['day']>=d and -b['amount']==r['amount']]
+            seen=provisional[0] if len(provisional)==1 and refs[sn]==1 and not debit else None
+            if seen:reason='已见当日扣账，待日终确认'
+            elif not principal[sn]:reason='已确认退款成功，未见资金扣账'
+            exceptions.append([d,sn,r['ref'],r['amount'],debit,-seen['amount'] if seen else None,
+                               seen['day'] if seen else booking,seen['bid'] if seen else refid,reason])
         partial='待核'
         if line and len(parts.get(sn,()))==1 and line['paid'] and r['amount'] is not None and d:
             partial='低于实付，待核' if r['amount']<line['paid'] else '与实付相同' if r['amount']==line['paid'] else '高于实付，待核'
@@ -211,6 +242,15 @@ def build(db,mid,label,official):
                 else:unknown_qty.add(key)
         returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],'待核' if not line else '历史订单' if sn in history else '本期订单',booking,refid,hint,basis])
     raw_ref={d:json.loads(v) for d,v in query('select state_date,payload from detail_daily where mall_id=?')}
+    for day,item in proof.items():
+        rawday=raw_ref[day]
+        raw_ref[day]=item['payload']
+        info=item['payload']
+        current=info.get('payUvRto') if not item['na'] else '不适用'
+        evidence.append([day,item['reason'],yuan(info.get('payOrdrAmt')),info.get('payOrdrCnt'),info.get('payOrdrUsrCnt'),
+                         current,yuan(info.get('sucRfOrdrAmt1d')),info.get('sucRfOrdrCnt1d'),None,
+                         yuan(rawday.get('payOrdrAmt')),rawday.get('payOrdrCnt'),rawday.get('payOrdrUsrCnt'),
+                         rawday.get('payUvRto'),yuan(rawday.get('sucRfOrdrAmt1d')),rawday.get('sucRfOrdrCnt1d')])
     summary=defaultdict(list)
     for d,gid,sku in sorted(set(q)|set(refund_amount)):
         s=(d,gid,sku)
@@ -232,7 +272,13 @@ def build(db,mid,label,official):
         d,gid=r['day'],r['gid']
         if d<lo:continue
         if not gid:
-            shopflow[d]=(r['uv'],r['pv'])
+            if d==awaiting and r['uv']==0:
+                good_traffic.discard(d)
+            elif order_count[d] and r['uv']==0:
+                missing[d].append('已成交但访客数为零，流量待核')
+                good_traffic.discard(d)
+            else:
+                shopflow[d]=(r['uv'],r['pv'])
         else:
             sold=saleqty.get((d,gid),0 if complete('orders',d) else None)
             diff=sold-r['sold'] if sold is not None and r['sold'] is not None else None
@@ -240,6 +286,8 @@ def build(db,mid,label,official):
             if diff:missing[d].append('商品销量有差异')
     day_ok={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
         and status='complete' and row_count=1 and date(updated_at,'+8 hours')>day""")}
+    for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
+    day_ok.update(d for d,v in proof.items() if v['complete'])
     raw=raw_ref
     for d in reversed(span):
         a=account.get(d)
@@ -264,11 +312,17 @@ def build(db,mid,label,official):
         rf=yuan(day.get('sucRfOrdrAmt1d'))
         rc=count(day.get('sucRfOrdrCnt1d'))
         values=[yuan(day.get('payOrdrAmt')),paid,count(day.get('payOrdrUsrCnt')),day.get('payUvRto'),rf,rc]
+        source=proof.get(d)
+        if source and source['na']:values[3]='不适用'
         seen=len({x[0] for x in refunds[d]})
         amount=sum(x[1] for x in refunds[d]) if seen else (0 if rc==0 and rf==0 and complete('refunds',d) else None)
         known_debits=[x[2] for x in refunds[d] if x[2] is not None]
         unlinked=len(refunds[d])-len(known_debits)
-        detail=[]
+        detail=[source['reason']] if source else []
+        if d==awaiting and d not in day_ok:
+            notice='昨日日报 03:00 后更新，05:00 开始采集'
+            detail.append(notice)
+            missing[d].append(notice)
         if paid is None and complete('orders',d):detail.append(f'已采到 {order_count[d]} 笔成交')
         if rc is None and complete('refunds',d):detail.append(f'已采到 {seen} 单成功退款')
         trade.append([d,*values,*flow,amount,seen if amount is not None else None,
@@ -288,6 +342,8 @@ def build(db,mid,label,official):
                       order_lines[d] if complete('orders',d) or order_lines[d] else None,
                       refcount if amount is not None else None,
                       bill_count[d] if complete('bills',d) else None,debit,promo,diff,*flow,
-                      ('官方导出' if d in exported else '线上明细') if complete('bills',d) else '当日未结' if d==hi else '待补'])
+                      ('官方导出' if d in exported else '线上明细') if complete('bills',d) else '当日未结' if d==hi else '待补',
+                      '明细核验' if source and source['complete'] else '平台完整' if d in day_ok else '待补'])
+    result['coverage']['trade']=sum(day in day_ok for day in span if day<hi)
     result['coverage']['traffic']=sum(d in good_traffic and None not in shopflow.get(d,(None,None)) for d in span)
     return result

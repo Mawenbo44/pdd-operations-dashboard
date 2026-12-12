@@ -60,14 +60,22 @@ def catalog(directory,mid):
 
 def collect(directory,cdp,mid,*,retry=False):
     from collect_details import resolve_mall_id,post,R,_mms_call
-    today=dt.datetime.now(TZ).date()
+    now=dt.datetime.now(TZ)
+    today=now.date()
     with closing(connect(directory)) as db:
         init(db)
         ready={d for d, in db.execute("select day from source_days where mid=? and source='traffic' and status='complete'",(mid,))}
         for offset in (1,31,61):
             last=today-dt.timedelta(days=offset)
             first=max(today-dt.timedelta(days=89),last-dt.timedelta(days=29))
-            if (retry or offset>1) and set(dates(first,last))<=ready:continue
+            # Yesterday may be a placeholder zero during the first overnight
+            # refresh. Revisit it on the normal morning and midday runs.
+            due=set(dates(first,last))
+            if retry or offset>1:
+                due-=ready
+                if offset==1:due.add(str(last))
+            if offset==1 and now.hour<3:due.discard(str(last))
+            if not due:continue
             try:
                 def request():
                     data=_mms_call(cdp,MALL,dict(beginDate=str(first),endDate=str(last)))
@@ -75,16 +83,23 @@ def collect(directory,cdp,mid,*,retry=False):
                 ok,data,err=R.run(MALL,request,validate=lambda x:isinstance(x.get('rows'),list) and bool(x['rows']),shop='新店铺')
                 if not ok:raise RuntimeError(err['kind']+': 店铺流量不可用')
                 # The dashboard returns a fixed 30-day series even for a shorter edge window.
-                items=[r for r in data['rows'] if str(first)<=r['statDate']<=str(last)]
+                items=[r for r in data['rows'] if r['statDate'] in due]
                 if not items:raise ValueError('未返回指定日期')
                 time.sleep(1)
                 resolve_mall_id(cdp,[],mid)
-                print('店铺流量',first,last,save(db,mid,'',items,first,last),flush=True)
+                seen=0
+                for d in sorted(due):
+                    day=dt.date.fromisoformat(d)
+                    seen+=save(db,mid,'',[r for r in items if r['statDate']==d],day,day)
+                print('店铺流量',first,last,seen,flush=True)
             except Exception:
-                failure(db,mid,'traffic',first,last)
+                for d in due-ready:
+                    day=dt.date.fromisoformat(d)
+                    failure(db,mid,'traffic',day,day)
                 raise
+        if now.hour<3:return
         ids=catalog(directory,mid)
-        checks={r['gid']:r['checked'] for r in db.execute('select * from product_checks where mid=?',(mid,))}
+        checks={r['gid']:r['checked'] for r in db.execute("select * from product_checks where mid=? and status!='failed'",(mid,))}
         for gid in sorted(ids,key=lambda k:checks.get(k,'')):
             if checks.get(gid,'')[:10]==str(today):continue
             try:

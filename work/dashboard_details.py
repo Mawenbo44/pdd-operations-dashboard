@@ -99,6 +99,8 @@ def day_checks(c, tables, daily, promotion, coverage, cache=None):
         run = checks.get((mid, day, kind))
         if not run:
             return result(False, '旧数据待复核' if n else '缺采集记录')
+        if kind=='daily' and valid and run['status']=='partial' and run['settled'] and raw.get('reconciled'):
+            return result(True,'明细交叉核验')
         if run['status'] != 'complete':
             return result(False, {'failed': '采集失败', 'partial': '部分采集',
                                   'imported': '导入待核'}.get(run['status'], '待核'))
@@ -182,6 +184,11 @@ def payload(c):
         from business_ledger import enrich
         folder=Path(os.environ['PDD_ACCOUNT_DIR'])
         cache = enrich(read_cache(folder,mid),folder,mid)
+        from trade_proof import lookup
+        for d,info in lookup(c,folder,mid).items():
+            if (mid,d) in daily:
+                daily[mid,d].update({k:info['payload'].get(v) for k,v in mapping.items()})
+                daily[mid,d].update(reconciled=info['complete'],basis='明细核验 · '+info['reason'])
         if cache:
             if 'quick' in cache:
                 quick = [dict(r, mall_id=mid) for r in cache['quick']]

@@ -207,6 +207,25 @@ def enrich(cache,folder,mid):
         complete={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
         cases=list(db.execute('select * from cases where mid=? and day is not null',(mid,)))
         matched=reconcile(cases,db.execute('select * from bills where mid=?',(mid,)),complete)
+        # A coupon booking can post later than the refund it accompanies.
+        # Carry a proof only when every claim is fully explained by principal
+        # alone, and the merged cache still contains exactly the official debits.
+        from collections import defaultdict,Counter
+        grouped=defaultdict(list)
+        official=defaultdict(Counter)
+        cached=defaultdict(Counter)
+        for row in cases:grouped[row['sn']].append(row)
+        for d,sn,v,k,t in db.execute("select day,sn,amount,kind,detail from bills where mid=?",(mid,)):
+            if k=='退款' or t=='退款退优惠券':official[sn][d,v,k,t]+=1
+        for d,sn,v,k,t,_ in out['bills'].values():
+            if k=='退款' or t=='退款退优惠券':cached[sn][d,v,k,t]+=1
+        out['principal_orders']={}
+        for sn,rs in grouped.items():
+            if not sn or not official[sn] or official[sn]!=cached[sn]:continue
+            if not all(r['day'] in complete and r['amount']==matched[r['ref']][0] for r in rs):continue
+            if not all(d in complete and v<0 and (k,t) in (('退款','退款'),('优惠券结算','退款退优惠券'))
+                       for d,v,k,t in official[sn]):continue
+            out['principal_orders'][sn]=Counter((r['day'],r['amount']) for r in rs)
         out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and matched[r['ref']][0] is None}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
         return out

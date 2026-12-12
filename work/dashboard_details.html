@@ -78,6 +78,15 @@ body,body.ledger-on{background:#faf9f6;color:#191b25;--pine:#253fe9;--rule:#d4d5
 #ledger dialog{color:#242738;background:#fff;border-radius:4px;border-top:4px solid #253fe9}
 @media(max-width:720px){.ledger-side{gap:19px;justify-content:flex-start}.ledger-brand{gap:6px}.diamond{width:14px;height:14px}#ledger .ledger-brand{font-size:18px}#ledger .ledger-side a{font-size:14px}.ledger-pair{grid-template-columns:1fr;gap:0}.ledger-hero{min-height:200px}.ledger-top{gap:7px}.ledger-body{padding-top:0}.ledger-heading{margin-bottom:10px}.ledger-card{margin-bottom:13px}.ledger-break{font-size:14px}}
 
+#ledger-receipt-panel[hidden]{display:none}
+#ledger .cash-title{display:flex;align-items:baseline;gap:6px 18px;flex-wrap:wrap}
+#ledger .cash-title h2{margin:0}
+#ledger-cash-total{font:650 clamp(21px,2vw,28px)/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#ledger-cash-link{margin-left:auto;font-size:14px;color:#253fe9}
+#ledger #ledger-cash-note{margin:7px 0;color:#4d5872;font:14px/1.55 system-ui,sans-serif}
+#ledger-cash-origin{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:12px;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#ledger-cash-origin span{padding-left:10px;border-left:3px solid #9daaff}
+#ledger #ledger-turnover{margin:0 0 10px;font-size:17px;font-weight:550;color:white}
 </style></head><body>
 <!-- Lucide icons: ISC License
 
@@ -127,8 +136,12 @@ SOFTWARE.
 <nav class="ledger-side" aria-label="主导航"><div class="ledger-brand"><i class="diamond" aria-hidden="true"></i>店账</div><a id="ledger-overview-link" href="#overview">经营</a><a id="ledger-profit-link" href="/profit">账务</a><a id="ledger-trade-link" href="#daily">交易</a><a id="ledger-detail-link" href="#catalog">商品</a><a id="ledger-promo-link" href="#promotion">推广</a><a href="checks" id="ledger-checks-link" hidden>核验</a><a id="ledger-sync-link" href="#sync">同步</a><a id="ledger-shops-link" href="/accounts">店铺</a></nav>
 <div class="ledger-top"><select id="ledger-switch" aria-label="切换店铺"></select><div class="ledger-dates"><input type="date" id="ledger-from" aria-label="开始日期">至<input type="date" id="ledger-to" aria-label="结束日期"></div><button class="ledger-primary" id="ledger-sync"><svg class="ledger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>更新数据</button></div>
 <div class="ledger-body" id="ledger-overview"><div class="ledger-heading"><h1>经营总览</h1><span class="ledger-stamp" id="ledger-note" role="status"></span></div>
-<div class="ledger-pair"><section class="ledger-card ledger-hero"><h2>经营利润</h2><strong class="ledger-total" id="ledger-total">读取中</strong><p id="ledger-reason"></p><a class="ledger-primary" id="ledger-action" href="/profit">查看对账</a></section>
+<div class="ledger-pair"><section class="ledger-card ledger-hero"><h2>经营利润</h2><strong class="ledger-total" id="ledger-total">读取中</strong><div id="ledger-turnover" hidden></div><p id="ledger-reason"></p><a class="ledger-primary" id="ledger-action" href="/profit">查看对账</a></section>
 <section class="ledger-card"><h2>利润拆解</h2><div id="ledger-bridge" class="blue-bridge" hidden aria-hidden="true"></div><dl class="ledger-break" id="ledger-break"></dl></section></div>
+<section class="ledger-card" id="ledger-receipt-panel" hidden>
+ <div class="cash-title"><h2>货款到账（按入账日）</h2><strong id="ledger-cash-total"></strong><a id="ledger-cash-link" hidden>查看分笔回款 →</a></div>
+ <p id="ledger-cash-note"></p><div id="ledger-cash-origin"></div>
+</section>
 <section class="ledger-card"><h2>商家实收趋势</h2><canvas id="ledger-chart" class="ledger-graph" role="img" aria-label="所选期间每日商家实收趋势"></canvas><p id="ledger-chart-note" class="ledger-chart-hint"></p></section>
 <section id="ledger-costs" class="ledger-card"><h2>待补成本的 SKU</h2><div class="ledger-table"><table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>成本</th><th></th></tr></thead><tbody id="ledger-rows"></tbody></table></div></section></div>
 <dialog id="ledger-dialog"><form id="ledger-form"><h2>补录 SKU 成本</h2><p id="ledger-item"></p><label>生效日期<input id="ledger-since" type="date" required></label><label>每件综合成本（元）<input id="ledger-price" type="number" min="0" step=".01" required></label><p id="ledger-save-note" role="status"></p><div class="ledger-buttons"><button type="button" id="ledger-cancel">取消</button><button class="ledger-primary" id="ledger-save">保存成本</button></div></form></dialog></section><main class="wrap"><h1 class="blue-section-title" id="blue-title" hidden></h1>
@@ -166,7 +179,7 @@ const num=v=>v==null?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigi
 const sum=(rows,key)=>rows.reduce((n,r)=>n+(Number.isFinite(Number(r[key]))&&r[key]!=null?Number(r[key]):0),0);
 const total=(rows,key)=>rows.some(r=>r[key]!=null)?sum(rows,key):null;
 const cols={
-daily:[['state_date','日期'],['mall_id','店铺','shop'],['pay_amt','成交金额','money'],['pay_cnt','支付订单','num'],['pay_usr_cnt','支付买家','num'],['rf_amt','退款金额','money'],['rf_cnt','退款笔数','num'],['uv_rto','支付转化率（平台原值）','num'],['fav_cnt','收藏数','num']],
+daily:[['state_date','日期'],['mall_id','店铺','shop'],['pay_amt','成交金额','money'],['pay_cnt','支付订单','num'],['pay_usr_cnt','支付买家','num'],['rf_amt','退款金额','money'],['rf_cnt','退款笔数','num'],['uv_rto','支付转化率（平台原值）','num'],['fav_cnt','收藏数','num'],['basis','明细核验依据']],
 goods:[['mall_id','店铺','shop'],['goods_id','商品 ID'],['goods_name','商品名称'],['is_onsale','状态','sale'],['quantity','库存','num'],['price_yuan','单买价','money'],['group_price_yuan','拼单价','money'],['sold_30d','近30天销量','num'],['updated_at','更新时间','time']],
 skus:[['mall_id','店铺','shop'],['goods_id','商品 ID'],['sku_id','SKU ID'],['spec','规格'],['quantity','库存','num'],['price_yuan','单买价','money'],['group_price_yuan','拼单价','money'],['updated_at','更新时间','time']],
 promotion:[['date','日期'],['mall_id','店铺','shop'],['ad_id','推广单元 ID'],['goods_id','商品 ID'],['ad_name','推广名'],['spend_yuan','花费','money'],['gmv_yuan','归因成交','money'],['order_count','归因订单','num'],['roi','平台 ROI','num'],['impressions','曝光','num'],['clicks','点击','num'],['creative_json','创意日报','creative']],
@@ -321,16 +334,18 @@ function ledgerRange(db,lo,hi){
     try{raw=JSON.parse(daily.get(day)||'{}')}catch{raw=null}
     const trade=Number.isFinite(raw?.payOrdrAmt)?Math.round(raw.payOrdrAmt*100):null;
     include('日报成交金额',trade);
+    include('日报成交单数',raw?.payOrdrCnt);
     if(Number.isFinite(raw?.sucRfOrdrAmt1d))include('日报退款金额',Math.round(raw.sucRfOrdrAmt1d*100));
     points.push({day,value:Number.isSafeInteger(row?.income)?row.income:null,trade});
     if(!row){issues.add('缺少经营数据，请在同步页全量对账');missingDays++;continue}
+    include('已采订单数',row.orders);
+    if(Number.isSafeInteger(row.orders)&&Number.isSafeInteger(raw?.payOrdrCnt)&&row.orders!==raw.payOrdrCnt)
+      issues.add('日报与已采订单数不一致');
     for(const [label,key] of components)include(label,row[key]);
     if(row.estimated){
       incrementDays++;
       matched+=row.matched||0;orderCount+=row.orders||0;
       for(const sku of row.unpriced||[])needCost(sku,day);
-      include('货款入账（含券）',row.cash);
-      include('其中已核实入账',row.matchedAmount);
       include('申诉补回（单列）',row.appeal);
     }
     const manualOnly=!row.estimated&&row.fee_source==='manual'&&row.other==null;
@@ -475,7 +490,34 @@ if(location.origin===live){
  new ResizeObserver(draw).observe(el('chart'));
  el('chart').onpointermove=e=>{if(!chart.length)return;const w=el('chart').clientWidth;
   const i=Math.max(0,Math.min(chart.length-1,Math.round((e.offsetX-74)/Math.max(1,w-94)*(chart.length-1))));const r=chart[i];el('chart-note').textContent=r.day+' · '+(r.value===null?'当日暂无已核数据':currency(r.value))};
+ function showReceipts(lo,hi,count){
+  const rows=Object.values(db.incremental?.days||{}).filter(r=>r.day>=lo&&r.day<=hi&&r.bill_ready&&Number.isSafeInteger(r.cash));
+  const panel=el('receipt-panel'),origin=el('cash-origin'),link=el('cash-link');
+  panel.hidden=false;origin.replaceChildren();
+  link.hidden=!location.pathname.startsWith('/shop/')||!rows.length;
+  link.href='checks?tab=receipts&lo='+lo+'&hi='+hi;
+  const total=rows.reduce((s,r)=>s+r.cash,0),coupon=rows.reduce((s,r)=>s+(r.receipt_coupon||0),0);
+  el('cash-total').textContent=rows.length?currency(total):'待核';
+  const notes=[];
+  if(rows.length!==count)notes.push('资金账单已覆盖 '+rows.length+' / '+count+' 天');
+  if(db.today>=lo&&db.today<=hi)notes.push('今日未结账');
+  if(coupon)notes.push('含优惠券结算 '+currency(coupon));
+  notes.push('订单按成交日统计，到账时不重复计入营业额或利润。');
+  el('cash-note').textContent=notes.join(' · ');
+  const groups=new Map();
+  for(const r of rows)for(const item of r.receipt_origins||[]){
+   const key=!item.day?'成交日待核':count===1?item.day+' 成交':item.day<lo?'此前成交':item.day<=hi?'期间成交':'成交日待核';
+   const group=groups.get(key)||{amount:0,orders:0};
+   group.amount+=item.amount;group.orders+=item.orders;groups.set(key,group);
+  }
+  for(const [key,g] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
+   const line=document.createElement('span');
+   line.textContent=key+(count===1&&g.orders?' · '+g.orders+' 单':'')+' · '+currency(g.amount);
+   origin.append(line);
+  }
+ }
  function showRange(){
+  el('receipt-panel').hidden=true;el('turnover').hidden=true;
   const lo=el('from').value,hi=el('to').value,n=(Date.parse(hi)-Date.parse(lo))/DAY;
   const valid=Number.isInteger(n)&&n>=0&&n<=366;
   const profitLink=new URL('profit',location.href);
@@ -486,6 +528,21 @@ if(location.origin===live){
   if(!valid||!db){el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';el('chart-note').textContent='暂无可展示数据';draw();return}
   const {known,issues,points,profit,incrementDays,manualDays,matched,orderCount,missingDays,unpriced,catalog,at}=ledgerRange(db,lo,hi);
   chart=points;
+  const turnover=known.get('日报成交金额'),orders=known.get('日报成交单数');
+  const received=known.get('商家实收'),collected=known.get('已采订单数');
+  const mismatch=issues.has('日报与已采订单数不一致');
+  const yesterday=iso(Date.parse(beijingToday())-DAY);
+  const beforeRelease=lo<=yesterday&&hi>=yesterday&&Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone:'Asia/Shanghai'}).format(new Date()))<3;
+  const waiting=beforeRelease?'昨日日报 03:00 后更新，05:00 开始采集':'日报待补';
+  if(turnover?.days===n+1&&!mismatch){
+   el('turnover').textContent='成交金额（按成交日） '+currency(turnover.sum)+(orders?.days===n+1?' · '+orders.sum+' 单':'');
+  }else if(received?.days===n+1&&collected?.days===n+1&&collected.sum>0){
+   el('turnover').textContent='已采订单实收 '+currency(received.sum)+' · '+collected.sum+' 单 · '+(mismatch?'日报待核':waiting);
+  }else{
+   el('turnover').textContent=mismatch?'成交金额待核':waiting;
+  }
+  el('turnover').hidden=false;
+  showReceipts(lo,hi,n+1);
   el('total').textContent=profit==null?'待核算':currency(profit);
   el('total').closest('section').querySelector('h2').textContent=incrementDays?'预估经营利润':'经营利润';
   if(profit!=null){
@@ -513,18 +570,18 @@ if(location.origin===live){
   if(manualDays)notes.push(manualDays+' 天采用手填平台费用，未计入其他经营扣款');
   if(incrementDays){
    const stamp=db.incremental?.stamp?.slice(0,16).replace('T',' ');
-   notes.push((stamp?'增量数据截至 '+stamp+' · ':'')+incrementDays+' 天为预估，成交 '+orderCount+' 笔，已核实入账 '+matched+' 笔');
+   notes.push((stamp?'增量数据截至 '+stamp+' · ':'')+incrementDays+' 天为预估，按成交日统计 '+orderCount+' 单');
   }
   if(db.incremental?.error)notes.push(db.incremental.error);
   el('reason').textContent=notes.join(' · ')||'所选期间资料齐全';
   const labels=['商家实收','商品成本','成功退款','推广消耗','平台费用'];
   if(incrementDays||known.get('其他经营扣款')?.sum)labels.push('其他经营扣款');
-  if(incrementDays){labels.push('货款入账（含券）','其中已核实入账');if(known.get('申诉补回（单列）')?.sum)labels.push('申诉补回（单列）')}
+  if(known.get('申诉补回（单列）')?.sum)labels.push('申诉补回（单列）');
   if((known.get('商家实收')?.days||0)<n+1&&known.has('日报成交金额'))labels.push('日报成交金额');
   if((known.get('成功退款')?.days||0)<n+1&&known.has('日报退款金额'))labels.push('日报退款金额');
   for(const label of labels){
    const subtotal=known.get(label);
-   const row=document.createElement('div'),t=document.createElement('dt'),v=document.createElement('dd');t.textContent=label==='商家实收'&&incrementDays?'成交实收（含预估）':label;v.textContent=subtotal?currency(subtotal.sum)+(subtotal.days<n+1?'（已覆盖 '+subtotal.days+' 天，共 '+(n+1)+' 天）':''):'待核';if(['商品成本','成功退款','推广消耗','平台费用','其他经营扣款'].includes(label)&&subtotal?.sum>0)row.className='deduction';row.append(t,v);el('break').append(row)}
+   const row=document.createElement('div'),t=document.createElement('dt'),v=document.createElement('dd');t.textContent=label==='商家实收'?(incrementDays?'成交实收（含预估）':'成交实收（按成交日）'):label;v.textContent=subtotal?currency(subtotal.sum)+(subtotal.days<n+1?'（已覆盖 '+subtotal.days+' 天，共 '+(n+1)+' 天）':''):'待核';if(['商品成本','成功退款','推广消耗','平台费用','其他经营扣款'].includes(label)&&subtotal?.sum>0)row.className='deduction';row.append(t,v);el('break').append(row)}
   missing=[...new Set([...unpriced.keys(),...catalog.keys()])].filter(s=>unpriced.has(s)||!at(s,hi));
   if(unpriced.size){el('action').textContent='去补成本 →';el('action').href='#ledger-costs'}
   for(const sku of missing){const r=catalog.get(sku),tr=el('rows').insertRow();

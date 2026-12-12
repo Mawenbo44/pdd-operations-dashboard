@@ -100,12 +100,18 @@ def data(directory=None, expected_mid=None):
         for key, (tables, sql) in optional.items():
             result[key] = query(c, sql, m) if all(has_table(c, t) for t in tables) else []
         cache = read_cache(folder, m)
-        result['incremental'] = financials(c, m, folder, cache=cache)
+        import trade_proof
+        proof=trade_proof.lookup(c,folder,m)
+        trade_proof.overlay(result,proof)
+        result['incremental'] = financials(c, m, folder, cache=cache,proof=proof)
         if cache:
             result['refunds'] = refund_records(cache, c)
             mapping = sku_mapping(c, m)
     # Reconcile the export before adding estimates to the browsable line items.
     result.update(reconcile(result))
+    for day,info in proof.items():
+        if day in result['selected']:
+            result['selected'][day]['basis']=info['reason']
     if cache:
         existing = {r['sn']: r for r in result['sales']}
         names = {r['sku']: r['name'] for r in result['catalog']}

@@ -55,6 +55,11 @@ def reconcile(cases,bills,verified):
         for i,r in enumerate(claims):
             if possible and len({seq[i]['bid'] for seq in possible})==1:
                 save(r,[possible[0][i]],None,'多次售后逐笔匹配')
+            elif (possible and not coupons[sn] and all(c['coupon']==0 for c in claims)
+                  and len({(seq[i]['day'],seq[i]['amount']) for seq in possible})==1):
+                # The debit and day agree under every valid matching, but a specific ID is unknowable.
+                result[r['ref']]=(r['amount'],None,'同单等额扣账，金额已核，流水号未分配',
+                                  possible[0][i]['day'],None)
             elif sum(c['amount'] for c in claims)==-sum(b['amount'] for b in rows):
                 unresolved(r['ref'],'同单汇总一致，分笔未唯一对应')
     return result
