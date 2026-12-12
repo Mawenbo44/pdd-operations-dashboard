@@ -89,15 +89,17 @@ def refresh():
    lo,hi=report_range(card.inner_text(),dt.datetime.now(TZ))
    download(report,button,'.csv')
    orders=read(next(folder.glob('*.csv')))
-   if type(expected) is not int or expected not in (len(orders),len({r['订单号'].strip() for r in orders})):
-    raise ValueError('官方报表行数与全部订单查询不一致，保留上一份完整快照')
    identity()
+   from order_windows import outside_count
+   if outside_count(DATA,int(mid),orders,lo,hi,expected):return
    from order_evidence import persist,parts
    multi=persist(DATA,parts,int(mid),orders,lo,hi)
    if multi:
     # Do not count a repeated order-level amount once per SKU in legacy profit tables.
     raise ValueError('已保留所有商品行。多行订单金额分摊待核，暂停覆盖正式实收')
    save_orders(orders,lo,hi,int(mid))
+   from business_ledger import mark
+   mark(DATA,int(mid),'order_window','ok','')
   finally:
    for p in reversed(pages):
     try:p.close()

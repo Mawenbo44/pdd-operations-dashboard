@@ -74,6 +74,11 @@ def source_health(folder,mid,summary,now=None):
                 if source['status']=='waiting':result='昨日尚未发布，等待补采'
                 if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
+    window=sources.get('order_window')
+    if window and window['status']!='ok':
+        rows.append(['滚动订单导出',None,None,None,window['stamp'][:19].replace('T',' '),
+                     '需核对' if window['status']=='error' else '沿用已核记录'])
+        summary['orderWindow']=window['msg']
     return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
 
 
@@ -94,6 +99,8 @@ def signals(summary,tables):
         items.append(dict(title=title,why=why,page=page,tab=tab,query=query,severity=severity))
     if summary.get('needsLogin'):
         add('店铺授权需要更新','请管理员在店铺管理重新登录','tasks','history',severity='loss')
+    if summary.get('orderWindow'):
+        add('订单报表按日核对',summary['orderWindow'],'health','sources','滚动订单',severity='neutral')
     unresolved=[x for x in tables['returns']['rows'] if x[10]=='退款成功' and x[6] is None]
     if unresolved:
         add(f'{len(unresolved)} 笔退款缺少扣账凭证','不使用售后申请额替代实际扣款','returns','exceptions',
