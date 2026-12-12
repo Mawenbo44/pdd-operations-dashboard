@@ -15,6 +15,7 @@ import profit_store
 from contextlib import closing
 import business_ledger
 import collection_report
+import merchant_console
 import sqlite3
 from urllib.parse import parse_qs
 
@@ -99,6 +100,11 @@ class Gateway(BaseHTTPRequestHandler):
 
     def dispatch(self):
         path = urlsplit(self.path).path
+        if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
+            if path in ('/','/accounts'):path='/desk'
+            asset,mime={'/desk':('desk.html','text/html'),'/desk/app.css':('desk.css','text/css'),
+                        '/desk/app.js':('desk.js','application/javascript')}[path]
+            return self.send(200,Path(__file__).with_name(asset).read_bytes(),mime+'; charset=utf-8')
         if self.command=="GET" and path=="/accounts/overview":
             try:
                 day=datetime.date.fromisoformat(parse_qs(urlsplit(self.path).query)['day'][0])
@@ -138,21 +144,22 @@ class Gateway(BaseHTTPRequestHandler):
                 return self.send(202,json.dumps({"id":key}),"application/json")
             except (ValueError,TypeError) as err:
                 return self.send(400,json.dumps({"error":str(err)}),"application/json")
-        if self.command == "GET" and path == "/accounts":
+        if self.command == "GET" and path in ("/accounts/legacy","/accounts/manage"):
             return self.send(200,entry())
-        if self.command == "GET" and path == "/":
-            shops = accounts.listing()
-            if len(shops) == 1 and shops[0]["status"] == "ready" and re.fullmatch("[a-f0-9]{32}",shops[0]["id"]):
-                self.send_response(303)
-                self.send_header("Location","/shop/"+shops[0]["id"]+"/")
-                self.end_headers()
-                return
-            return self.send(200,entry() if shops else empty_dashboard())
         match = re.fullmatch(r"/shop/([a-f0-9]{32})(/.*)",path)
         if not match:
             return self.send_error(404)
         key, endpoint = match.groups()
         post = self.command == "POST"
+        if not post and re.fullmatch('/desk/[a-z]+',endpoint):
+            try:
+                row=accounts.get(key)
+                if row['status']!='ready' or not row['mall']:return self.send_error(404)
+                info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
+                payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
+                return self.send(200,payload,'application/json; charset=utf-8')
+            except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+                return self.send(503,'{"error":"暂时无法读取数据，请刷新或查看同步情况"}','application/json; charset=utf-8')
         if not post and endpoint in ('/checks','/checks/data'):
             try:
                 row=accounts.get(key)

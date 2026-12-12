@@ -33,7 +33,7 @@ body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-
 @media(max-width:700px){body:has(#shops) main{display:block}.blue-nav{gap:14px}.blue-nav strong{font-size:19px}.blue-nav a{font-size:14px}h1{margin:22px 0 18px}body:has(#shops) article button{margin:6px 2px}section:not(.story,.portal){padding:14px 0}#days,#catalog,#detail{overflow:auto}#total,#result{padding:12px 16px}}
 
 </style>
-<main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a id="home-link" hidden>经营看板</a><span aria-current="page">店铺管理</span></nav><h1>店铺管理</h1>
+<link rel="stylesheet" href="/desk/app.css"><style>body:has(#shops){background:#f4f6f8;color:#172738;font:14px/1.55 system-ui,sans-serif}body:has(#shops) main{display:block;max-width:1060px;margin:auto;padding:22px 18px}body:has(#shops) section{background:white;border:1px solid #e3e8ed;border-radius:14px;padding:20px;margin:14px 0}body:has(#shops) h1{font:650 27px/1.4 system-ui;margin:22px 0}body:has(#shops) h2{font:650 17px/1.4 system-ui;margin:0 0 14px}body:has(#shops) a{color:#067568;font-size:14px}body:has(#shops) .blue-nav{display:flex;flex-wrap:wrap;gap:18px;align-items:center;border:0}body:has(#shops) .blue-nav strong{font:650 22px system-ui}body:has(#shops) .blue-nav strong:before{display:none}body:has(#shops) article{display:flex;gap:12px;align-items:center;padding:18px 0;border-top:1px solid #e3e8ed;flex-wrap:wrap}body:has(#shops) article strong{font:600 16px system-ui;min-width:150px;flex:1}body:has(#shops) article small{flex-basis:100%;font-size:13px;color:#637486}body:has(#shops) button{color:white;background:#067568;border-radius:8px;font-size:14px;border:none;padding:7px 13px}body:has(#shops) .remove{background:#fff1ec;color:#a44333}body:has(#shops) #overview{display:none}body:has(#shops) input{font-size:14px;border-radius:8px}body:has(#shops) #add{display:flex;align-items:center;gap:8px;flex-wrap:wrap}</style><main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a href="/desk">返回工作台</a><a id="home-link" hidden>经营看板</a><span aria-current="page">店铺管理</span></nav><h1>店铺管理</h1>
 <section id="overview" hidden>
 <div class="tools"><h2 style="margin:0 auto 0 0">多店经营日报</h2>
 <label>经营日 <input type="date" id="business-day"></label>
@@ -79,7 +79,7 @@ async function overview(){
  }catch{if(token===lastQuery)$('joint').textContent='日报读取失败，请检查日期后重试'}
 }
 dateBox.onchange=overview;$('view-day').onclick=overview;
-setInterval(()=>{if(!document.hidden&&!$('overview').hidden)overview()},120000);
+
 let watched='', enlarged=true;
 const homeKey='pdd-dashboard.lastShop';
 function rememberShop(id){try{sessionStorage.setItem(homeKey,id)}catch{}}
@@ -97,7 +97,7 @@ function updateHome(rows){
  const shop=ready.find(r=>r.id===returningShop)||ready[0],link=$('home-link');
  link.hidden=!shop;
  if(!shop){link.removeAttribute('href');return}
- link.href='/shop/'+shop.id+'/';
+ link.href='/desk?shop='+shop.id;
  link.textContent='经营看板 · '+shop.label;
  link.onclick=()=>rememberShop(shop.id);
 }
@@ -144,10 +144,10 @@ async function refresh(){
   for(const r of rows){
    const box=document.createElement('article'),label=document.createElement('strong'),hint=document.createElement('small');
    label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+r.message+(r.alert?' · '+r.alert:'');box.append(label);
-   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';a.onclick=()=>rememberShop(r.id);const c=document.createElement('a');c.href=a.href+'checks';c.textContent='采集核验';c.onclick=()=>rememberShop(r.id);box.append(a,c)}
+   if(r.status==='ready'){const a=document.createElement('a');a.href='/desk?shop='+r.id;a.textContent='进入看板';a.onclick=()=>rememberShop(r.id);const c=document.createElement('a');c.href='/desk?page=health&shop='+r.id;c.textContent='采集核验';c.onclick=()=>rememberShop(r.id);box.append(a,c)}
    if(['ready','retry'].includes(r.status)){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent=r.status==='ready'?'重新登录':'继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
    const remove=document.createElement('button');
-   remove.type='button';remove.className='remove';remove.textContent='删除店铺';
+   remove.type='button';remove.className='remove';remove.textContent='移除店铺';
    remove.setAttribute('aria-label','删除店铺：'+r.label);
    remove.disabled=r.status==='binding'||removing.has(r.id);
    if(r.status==='binding')remove.title='绑定结束后可删除';

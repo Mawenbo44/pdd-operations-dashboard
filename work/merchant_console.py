@@ -1,0 +1,156 @@
+"""Shop-scoped read models for the merchant workbench. Amounts are integer fen."""
+import datetime as dt
+from collections import Counter, defaultdict
+from contextlib import closing
+import json
+import sqlite3
+from pathlib import Path
+import threading
+import time
+
+from business_ledger import TZ, connect
+import collection_report
+import profit_store
+from profit_calc import yuan
+
+
+def day_model(selected, flows, trade, audit, ad):
+    """A cash posting never becomes sale-day revenue. Missing evidence stays missing."""
+    d=audit[0]
+    row=selected.get(d,{})
+    inc=flows.get(d,{})
+    item={k:row.get(k) for k in ('income','cost','orders','spend','fee','other','refund','profit',
+                                   'estimated','spend_source','fee_source','basis')}
+    item.update(day=d,gmv=trade[1],buyers=trade[3],uv=trade[7],pv=trade[8],
+                reportedOrders=trade[2],refundOrders=trade[10],debited=trade[11],
+                reportedRefund=trade[5],refundPending=trade[12],
+                cash=inc.get('cash') if inc.get('bill_ready') else None,
+                cashback=inc.get('appeal') if inc.get('bill_ready') else None,
+                coupon=inc.get('receipt_coupon'),adCash=ad[2],adAccount=ad[1],adReport=ad[4],
+                adDelta=ad[5],adCredit=ad[3],audit=audit[1],billBasis=audit[10],
+                tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
+    if not row:item['gaps'].append('暂无经营数据')
+    if trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']:
+        item['gaps'].append('订单数与日报不一致')
+        item['gmv']=None
+    if ad[5] not in (None,0):item['gaps'].append('推广支出差异')
+    if item['gaps']:item['profit']=None
+    item['beforeCost']=None
+    amounts=[item[k] for k in ('income','refund','spend','fee','other')]
+    if all(type(v) is int for v in amounts):
+        item['beforeCost']=amounts[0]-sum(amounts[1:])
+    return item
+
+
+def build(folder,mid,label):
+    report=collection_report.report(folder,mid,label)
+    data=profit_store.data(folder,mid)
+    tables=report['tables']
+    daily=tables['daily']['rows']
+    byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
+    inc=data['incremental']['days']
+    days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
+    state={}
+    fp=folder/'sync-status.json'
+    if fp.is_file():
+        try:
+            info=json.loads(fp.read_text(encoding='utf8'))
+            state={k:info.get(k) for k in ('busy','ok','message','finished','failed','revision')}
+        except (ValueError,OSError):pass
+    latest=sorted(tables['balance']['rows'],key=lambda x:(x[0],x[1]),reverse=True)
+    pending=[x for x in tables['pending']['rows'] if x[9] is None]
+    # A review list is not the provider's settlement balance.
+    summary=dict(label=label,days=days,first=report['first'],today=report['last'],
+                 coverage=report['coverage'],stamps=report['stamps'],warnings=report['warnings'],
+                 sync=state,stamp=data['incremental']['stamp'],balance=latest[0] if latest else None,
+                 unposted=dict(orders=len(pending),income=sum(x[2] for x in pending),
+                               partial=len(tables['pending']['rows'])-len(pending)),
+                 missingRefunds=sum(x[10]=='退款成功' and x[6] is None for x in tables['returns']['rows']),
+                 missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
+    return summary,tables,data
+
+
+def item_tables(folder,mid,tables,data):
+    sales={str(x['sn']):x for x in data['sales'] if x.get('sn')}
+    orders=tables['orders']['rows']
+    checked={x[1] for x in orders}
+    lines=[]
+    names={}
+    with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        available={x[0] for x in db.execute("select name from sqlite_master where type='table'")}
+        if 'detail_goods' in available:
+            names={str(k):v for k,v in db.execute('select goods_id,goods_name from detail_goods where mall_id=?',(mid,))}
+        if 'detail_promotion' in available:
+            for d,gid,ad,title,cost,revenue,count,views,clicks in db.execute(
+                """select date,goods_id,ad_id,ad_name,spend_yuan,gmv_yuan,order_count,impressions,clicks
+                from detail_promotion where mall_id=? order by date desc""",(mid,)):
+                lines.append([d,str(gid or ''),str(ad),title,yuan(cost),yuan(revenue),count,views,clicks])
+    for x in sales.values():
+        if x.get('goods_id') and x.get('goods'):names[str(x['goods_id'])]=x['goods']
+    extra=[]
+    for x in sales.values():
+        if x.get('sn') not in checked and x.get('day') and x.get('status')=='成交估算':
+            extra.append([x['day'],x['sn'],x.get('goods_id'),x.get('sku'),x.get('qty'),None,None,None,
+                          x.get('income'),'成交估算','待官方报表'])
+    purchased=defaultdict(list)
+    for x in orders+extra:
+        purchased[x[1]].append(x)
+    versions=defaultdict(list)
+    for v in data['costs']:
+        if type(v.get('cents')) is int:versions[str(v['sku'])].append((v['since'],v['cents']))
+    for costs in versions.values():costs.sort(reverse=True)
+    orderRows=[]
+    for x in orders+extra:
+        d,sn,gid,sku,qty=x[:5]
+        sale=sales.get(str(sn),{})
+        unit=next((price for start,price in versions[str(sku)] if d and start<=d),None)
+        cost=unit*qty if unit is not None and type(qty) is int and qty>0 else None
+        unique=len(purchased[sn])==1
+        label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
+        orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
+            x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
+            x[8] if unique else None,cost,x[9],x[10]])
+    def table(fields,rows):
+        return dict(fields=fields.split(),rows=rows)
+    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验',orderRows),
+                campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
+                catalog=table('商品ID 商品名称',list(names.items())))
+
+
+# One shop per cache entry. Never reuse a snapshot after a sync or a calendar rollover.
+_cache={}
+_lock=threading.RLock()
+_gates=defaultdict(threading.Lock)
+
+
+def fingerprint(folder):
+    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json')
+    def signature(path):
+        try:
+            stat=path.stat()
+            return stat.st_mtime_ns,stat.st_size
+        except FileNotFoundError:return None
+    return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files))
+
+
+def fetch(folder,mid,label,section):
+    folder=Path(folder).resolve()
+    key=(str(folder),int(mid),label)
+    with _lock:gate=_gates[key]
+    with gate:
+        sig=fingerprint(folder)
+        with _lock:hit=_cache.get(key)
+        if not hit or hit[0]!=sig or time.monotonic()-hit[1]>45:
+            info,tables,data=build(folder,int(mid),label)
+            hit=(sig,time.monotonic(),info,tables,data,{})
+            if fingerprint(folder)!=sig:raise ValueError('采集正在更新，稍后刷新')
+            with _lock:
+                if len(_cache)>=12:_cache.pop(next(iter(_cache)))
+                _cache[key]=hit
+        _,_,info,tables,data,extra=hit
+        if section=='summary':return info
+        if section=='items':
+            if not extra:extra.update(item_tables(folder,int(mid),tables,data))
+            return {**extra,'returns':tables['returns'],'traffic':tables['traffic'],'goods':tables['goods']}
+        if section in tables:return tables[section]
+        raise ValueError('未找到数据表')
