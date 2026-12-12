@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>采集核验 · 店账</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#17213c;background:#f6f7fb;--blue:#253fe9;--line:#dce0eb;--muted:#59647d;font-variant-numeric:tabular-nums}
+main{width:min(1510px,94%);margin:auto;padding-bottom:48px}nav,.tools,header,footer,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+nav{border-bottom:1px solid #cdd3e2;padding:18px 0;gap:24px}nav b{font-size:22px;letter-spacing:-1px}nav b:before{content:"";display:inline-block;background:var(--blue);height:13px;width:13px;transform:rotate(45deg);margin-right:10px}
+a{text-decoration:none;color:var(--blue)}a:hover{text-decoration:underline}header,footer,.row{justify-content:space-between}header{margin:26px 0 20px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,3.2vw,38px);letter-spacing:-1.5px}h2{font-size:22px}small,p,label,#position{color:var(--muted);font-size:14px}
+button,input{font:inherit;color:inherit;background:white;border:1px solid #c8cfe0;border-radius:6px;padding:7px 12px;min-height:38px;max-width:100%}
+button{cursor:pointer;font-weight:550}button:disabled{opacity:.45;cursor:default}button:hover:enabled{border-color:var(--blue);color:var(--blue)}
+button.primary,button.primary:hover{background:var(--blue);border-color:var(--blue);color:white}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #a1b3fe;outline-offset:2px}
+#cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:12px 0 18px}
+#cards button{padding:15px 18px;text-align:left;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px}
+#cards b{font-size:29px;letter-spacing:-1px}#cards small{font-weight:400;margin-left:6px;letter-spacing:0}
+meter{width:100%;height:10px;accent-color:var(--blue)}meter::-webkit-meter-bar{background:#eaedfa;border:0}meter::-webkit-meter-optimum-value{background:var(--blue)}
+#warn:not(:empty){background:#fff3df;color:#834113;border-left:3px solid #ea9030;padding:10px 15px;margin:12px 0}
+#tabs{display:flex;flex-wrap:wrap;gap:4px;padding:10px 0 16px}#tabs button{background:transparent;border:0;color:#485572;font-size:14px}
+#tabs button[aria-pressed=true]{background:#e1e6ff;color:#203bd5}
+section{border:1px solid var(--line);background:white;border-radius:10px;overflow:hidden}
+.top,footer{padding:18px 20px}#hint{margin:5px 0 14px;max-width:95ch}.tools{gap:8px}.tools label{display:flex;align-items:center;gap:6px}input[type=checkbox]{min-height:auto;width:16px;height:16px;accent-color:var(--blue)}
+#query{width:225px}.scroll{overflow:auto;max-height:62vh;border-block:1px solid var(--line)}
+table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;white-space:nowrap;font-size:14px}th,td{padding:12px 15px;border-bottom:1px solid #edf0f6}th{background:#f2f5fc;color:#465573;font-weight:600;position:sticky;top:0;z-index:2}
+td{background:white}tr:hover td{background:#f6f8ff}td:first-child,th:first-child{position:sticky;left:0;text-align:left;border-right:1px solid var(--line);z-index:1}th:first-child{z-index:3}
+.wrap{white-space:normal;min-width:225px;max-width:390px;text-align:left}.bad{color:#9f4216}.good{color:#05754d}.empty{color:#8994ad}
+#foot{margin-top:14px}.push{margin-left:auto}[hidden]{display:none!important}
+@media(max-width:760px){#cards{grid-template-columns:repeat(2,1fr);gap:6px}#cards button{padding:10px 12px}#cards button:last-child{grid-column:span 2}#cards b{font-size:22px}nav{gap:12px}nav b{width:100%}header{margin-top:14px}.top,footer{padding:12px}#tabs{flex-wrap:nowrap;overflow:auto}#tabs button{flex:none}.tools label,#query{width:100%}input[type=date]{flex:1}td,th{padding:10px 9px}td:first-child{font-size:12px}.wrap{min-width:175px}.push{margin-left:0}}
+</style></head><body><main>
+<nav><b>店账</b><a href="/accounts">店铺管理</a><a href="./">经营看板</a><a href="profit">账务</a><strong>采集核验</strong></nav>
+<header><div><p id="shop"></p><h1>采集核验</h1></div><button onclick="location.reload()">刷新已采数据</button></header>
+<p id="status" role="status">正在核对本店近 90 天的数据…</p>
+<div id="content" hidden>
+<p id="period"></p><div id="cards"></div>
+<div id="warn" role="status"></div>
+<div id="tabs" aria-label="核验明细"></div>
+<section>
+<div class="top"><div class="row"><h2 id="title"></h2><button id="csv" class="primary">导出筛选结果</button></div>
+<p id="hint"></p>
+<div class="tools">
+<label>开始<input id="lo" type="date"></label><label>结束<input id="hi" type="date"></label>
+<input id="query" type="search" placeholder="搜订单号、SKU 或核验结果" aria-label="搜索当前表格">
+<label id="only"><input type="checkbox" id="issues">只看待核验</label>
+<button id="clear" class="push">重置筛选</button>
+</div></div>
+<div class="scroll" tabindex="0" role="region" aria-label="核验数据"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<footer><span id="position" aria-live="polite"></span><div><button id="prev">上一页</button> <button id="next">下一页</button></div></footer>
+</section>
+<p id="foot">金额单位为元。横线表示平台未返回、尚未结算或无法确认，0 表示来源明确为零。导出文件含本店经营数据，请妥善保管。</p>
+</div></main>
+<script>
+const $=id=>document.getElementById(id)
+const add=(parent,tag,text)=>{const e=document.createElement(tag);e.textContent=text??'';parent.append(e);return e}
+const help={
+daily:'每行是一个经营日。按订单成交日、售后完成日和资金入账日分别核对。相差的单数为明细减日报，推广差额为账户支出减商品推广报表。',
+cash:'按平台原始项目分类，正数为收入，负数为支出。划转和提现不计入。申诉补回只列同单、同额且唯一的较早扣款候选，需核实后才能认定。',
+orders:'保留官方订单报表的原始金额。多行订单不重复汇总订单金额。无成交日的记录只在未缩小日期范围时显示。',
+receipts:'一笔回款一行。累计回款包括窗口内该订单的优惠券补贴。累计值会在同一订单的多行重复，请勿重复相加。',
+returns:'按退款成功日归档，其余按申请日。SKU 只按原单和规格唯一匹配。退款扣账与退券扣账来自同日资金流水。跨日同单等额扣账仅作候选。平台未单列承担额，留空。售后商品件数不代表实际退回件数。',
+ads:'推广账户按次日 11 点后采集的记录核验。现金已包含在总消耗中。商品推广报表可能只覆盖部分投放，差额需要核查。',
+adjustments:'展示账户中可识别的活动返款、退款、冲正及待分类记录。没有明细时，请结合推广核验中的账户覆盖判断。',
+trade:'支付和退款指标来自平台交易日报，UV 为访客数，PV 为浏览量。保留转化率原值，日报空白不做推算。',
+products:'按商品分别汇总成交件数和退款成功当日的售后记录。未能匹配的 SKU 可在退款与售后中查看。',
+goods:'销售按成交日统计，售后按退款成功日统计。仅汇总能唯一关联原订单规格的售后，件数以售后记录为准。',
+traffic:'商品趋势首次可取近 30 个完整日。无数据的日期保留空白。件数差异为订单成交件数减平台支付件数，两种时间口径可能不同。',
+changes:'同一订单再次采集后，如状态发生变化，按发现日期记录。首次采集作为对照基准。'}
+let data,active='daily',page=0,filtered=[]
+const size=40
+const show=(field,v)=>v==null?'—':field.endsWith('¥')?(v/100).toFixed(2):String(v)
+function switchTo(key){
+ active=key
+ const t=data.tables[key]
+ $('title').textContent=t.title
+ $('hint').textContent=help[key]
+ $('only').hidden=key!='daily'
+ $('query').value=''
+ for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.dataset.key===key))
+ $('head').replaceChildren()
+ const tr=add($('head'),'tr')
+ for(const f of t.fields){const cell=add(tr,'th',f.replace('¥','（元）'));if(f=='核验结果')cell.className='wrap'}
+ filter()
+}
+function filter(){
+ const keyword=$('query').value.trim().toLowerCase()
+ const start=$('lo').value||data.first,end=$('hi').value||data.last
+ filtered=data.tables[active].rows.filter(r=>(r[0]?r[0]>=start&&r[0]<=end:start===data.first&&end===data.last)
+ &&(active!='daily'||!$('issues').checked||r[1]!='核心核验通过')&&(!keyword||r.join(' ').toLowerCase().includes(keyword)))
+ page=0
+ draw()
+}
+function draw(){
+ const total=filtered.length,pages=Math.max(1,Math.ceil(total/size)),fields=data.tables[active].fields
+ const box=$('body')
+ box.replaceChildren()
+ for(const r of filtered.slice(page*size,(page+1)*size)){
+   const tr=add(box,'tr')
+   r.forEach((v,i)=>{
+    const cell=add(tr,'td',show(fields[i],v))
+    if(v==null)cell.className='empty'
+    if(fields[i]==='核验结果')cell.className='wrap '+(v==='核心核验通过'?'good':'bad')
+    if(/差额|差异/.test(fields[i])&&v)cell.className='bad'
+   })
+ }
+ if(!total){
+   const cell=add(add(box,'tr'),'td',$('lo').value&&$('hi').value&&$('lo').value>$('hi').value?'开始日期晚于结束日期':'当前范围没有可展示的记录')
+   cell.colSpan=fields.length
+ }
+ $('position').textContent='共 '+total.toLocaleString('zh-CN')+' 条 · 第 '+(page+1)+' / '+pages+' 页'
+ $('csv').disabled=!total;$('next').disabled=page>=pages-1;$('prev').disabled=!page
+ box.closest('.scroll').scrollTop=0
+}
+function setup(d){
+ data=d
+ $('shop').textContent=d.shop
+ $('period').textContent=d.first+' 至 '+d.last+' · 近 90 天，含今天。下方统计已采齐的完整经营日，今天单列待结。'
+ $('warn').textContent=d.warnings.join(' ')
+ for(const [key,name,tab] of [['orders','订单报表','orders'],['refunds','售后申请','returns'],['bills','资金流水','cash'],['ad_account','推广账户','ads'],['traffic','店铺流量','trade']]){
+  const b=add($('cards'),'button',name)
+  add(add(b,'b',d.coverage[key]),'small','/ 89 天')
+  const meter=add(b,'meter');meter.max=89;meter.value=d.coverage[key];meter.setAttribute('aria-label',name+'完整天数')
+  b.onclick=()=>switchTo(tab)
+ }
+ for(const [key,t] of Object.entries(d.tables)){
+  t.rows.sort((a,b)=>(b[0]||'').localeCompare(a[0]||''))
+  const b=add($('tabs'),'button',t.title);b.dataset.key=key;b.onclick=()=>switchTo(key)
+ }
+ for(const id of ['lo','hi'])Object.assign($(id),{min:d.first,max:d.last})
+ for(const id of ['lo','hi','query','issues'])$(id).oninput=filter
+ $('prev').onclick=()=>{page--;draw()};$('next').onclick=()=>{page++;draw()}
+ $('clear').onclick=()=>{$('lo').value=d.first;$('hi').value=d.last;$('issues').checked=false;$('query').value='';filter()}
+ $('clear').onclick();switchTo('daily')
+ $('content').hidden=false;$('status').hidden=true
+}
+$('csv').onclick=()=>{
+ const t=data.tables[active]
+ const quote=v=>'"'+v.replaceAll('"','""')+'"'
+ const lines=[t.fields.map(quote).join(',')]
+ for(const r of filtered)lines.push(r.map((v,i)=>{
+   if(v==null)return ''
+   const text=show(t.fields[i],v)
+   return quote(typeof v=='string'&&(/^\s*[=+@-]/.test(text)||/^\d{12,}$/.test(text))?"'"+text:text)
+ }).join(','))
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob(['\ufeff',lines.join('\r\n')],{type:'text/csv;charset=utf-8'}))
+ a.download=data.shop+'-'+t.title+'-'+data.last+'.csv'
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)
+}
+fetch('checks/data',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(setup).catch(()=>{
+ $('status').textContent='核验数据暂不可用。请在经营看板完成一次全量同步，并检查当前店铺的登录状态。'
+})
+</script></body></html>

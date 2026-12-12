@@ -40,7 +40,8 @@ def merchant_pages(cdp, endpoint, params, key, total_key, identity, size):
 def select_day(page, day):
     headers = page.locator('[class*="RPR_panelHeader"]')
     wanted = day.year * 12 + day.month
-    for _ in range(120):
+    visited=set()
+    for _ in range(24):
         months = []
         for index in range(headers.count()):
             header = headers.nth(index)
@@ -52,11 +53,19 @@ def select_day(page, day):
             panel = page.locator('[class*="RPR_tableWrapper"]').nth(months.index(wanted))
             panel.locator(f'[title="{day.day}"][class*="cell"]:not([class*="outOfMonth"])').click()
             return
-        direction = 'left' if wanted < min(months) else 'right'
-        page.locator(f'[class*="RPR_panelHeader"] [data-testid="beast-core-icon-{direction}"]').click()
+        require(tuple(months) not in visited,'资金中心日历未切换')
+        visited.add(tuple(months))
+        # The two panels can move independently, leaving a gap between months.
+        index=next((i for i,m in enumerate(months) if wanted<m),len(months)-1)
+        direction='left' if wanted<months[index] else 'right'
+        headers.nth(index).locator(f'[data-testid="beast-core-icon-{direction}"]').click(timeout=5000)
+        page.wait_for_timeout(400)
     raise ValueError('资金中心日历超出可选范围')
 
-def read_bills(port, mid, start, end):
+def read_bills(port, mid, start, end, *, detail=None):
+    from business_ledger import allow_cash,mark,CashDenied
+    folder=os.getenv('PDD_ACCOUNT_DIR')
+    if folder:allow_cash(folder,mid)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         context = pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}').contexts[0]
@@ -88,6 +97,11 @@ def read_bills(port, mid, start, end):
                         page.get_by_role('button', name='查询', exact=True).click()
                     else:
                         page.locator('li[class*="PGT_next_"]').click()
+                if response.value.status in (401,403):
+                    if folder:
+                        mark(folder,mid,'bills','denied',f'资金中心拒绝访问（{response.value.status}），已保留旧数据。暂停 12 小时后随下次同步检查权限。')
+                    raise CashDenied('资金中心拒绝访问')
+                require(response.value.ok,'资金中心响应失败')
                 payload = response.value.request.post_data_json
                 require(payload['pageNum'] == number and payload['inclusiveBeginTime'] == midnight(start)
                         and payload['exclusiveEndTime'] in (midnight(end)+86399,midnight(end)+86400), '资金分页范围不符')
@@ -101,6 +115,9 @@ def read_bills(port, mid, start, end):
                     day = day_of(r['createdAt']); key = str(r['billId'] or '').strip()
                     require(int(r['mallId']) == mid and key and key not in result and
                             str(start) <= day <= str(end) and type(r['amount']) is int, '账单身份、日期或金额不符')
+                    if detail is not None:
+                        # Only official business identifiers and timestamps. Exclude free-text notes.
+                        detail[key] = {k:r.get(k) for k in ('createdAt','type','classId','financeId','billOutBizCode','billBizCode')}
                     result[key] = [day,str(r.get('orderSn') or ''),r['amount'],r['classIdDesc'],
                                    r['financeIdDesc'],r.get('billOutBizDesc') or '']
                 if len(result) == total:

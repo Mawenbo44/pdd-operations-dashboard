@@ -80,13 +80,17 @@ def sync(full,only_today=False):
         finish(False,'无法启动同步，请检查店铺绑定和服务状态')
 
 def plan(today,full,only_today):
+    if full=='repair':
+        return [('推广、流量和资金补采',['phase-data']),('生成看板',['report'])]
     if only_today:
         return [('今日订单、退款和资金流水',['today-sync']),('生成看板',['report'])]
     stages = [('交易日报、商品和推广',['details','--shop','新店铺','--start',str(today-dt.timedelta(days=1)),
               '--end',str(today),'--backfill-days','89' if full else '0'])]
     if full:
         stages.extend([('官方订单报表',['profit-refresh']),('售后分页核对',['refund-refresh'])])
-    stages.extend([('订单、售后和资金增量',['quick-sync']),('生成看板',['report'])])
+    stages.append(('订单、售后和资金增量',['quick-sync']))
+    if full:stages.append(('推广、流量和资金补采',['phase-data']))
+    stages.append(('生成看板',['report']))
     return stages
 
 def sync_stages(full,only_today):
@@ -145,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
     def do_POST(self):
         if not self.registered():return self.send_error(410)
-        if self.path not in ('/sync','/sync/full','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
+        if self.path not in ('/sync','/sync/full','/sync/repair','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
             return self.send_error(403)
         if self.path.startswith('/accounts/'):
             if not PRIMARY:return self.send_error(403)
@@ -170,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
             state.update(busy=True,message='正在连接店铺',ok=None,failed=[])
             persist()
-            threading.Thread(target=sync,args=(self.path=='/sync/full',self.path=='/sync/today'),daemon=True).start()
+            threading.Thread(target=sync,args=('repair' if self.path=='/sync/repair' else self.path=='/sync/full',self.path=='/sync/today'),daemon=True).start()
         self.reply(202,b'{}','application/json')
 
 if __name__=='__main__':

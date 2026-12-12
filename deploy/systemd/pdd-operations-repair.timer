@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh PDD supplemental sources after promotion settlement
+
+[Timer]
+OnCalendar=*-*-* 11:35:00 Asia/Shanghai
+Unit=pdd-operations-daily.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

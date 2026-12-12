@@ -327,10 +327,24 @@ def summarize(cache, db):
         if pending and date == today:
             d['refundGap'] = True
             gaps.append(f'{pending} 笔成功退款待确认完成日')
+        if date in cache.get('unmatched_refunds',()):
+            d['refundGap']=True
         if d['refundGap']:
             d['refund'] = None
             gaps.append('账单与售后待核')
         d['spend'] = spend.get(date)
+        if date in cache.get('multi_days',()):
+            d['income']=None
+            gaps.append('多商品金额分摊待核')
+        account=cache.get('account_days',{}).get(date)
+        if account and account['settled']:
+            if account['unknown']:
+                gaps.append('推广流水有待分类项目')
+            elif d['spend'] is None:
+                d['spend']=account['spend']
+                d['spend_source']='推广账户'
+            elif d['spend']!=account['spend']:
+                gaps.append('账户与推广报表相差 ¥%.2f'%(abs(account['spend']-d['spend'])/100))
         if d['spend'] is None:
             gaps.append('推广消耗待补采')
         d['bill_ready'] = date in scopes['bill_days'] and not d['unclassified']
@@ -362,5 +376,7 @@ def financials(db,mid,directory,cache=None):
     if cache is None:cache=read_cache(directory,mid)
     if cache is not None and cache['mid'] != mid:
         raise ValueError('店铺缓存身份不符')
-    return dict(days=summarize(cache,db) if cache else {},stamp=cache['stamp'] if cache else '',
+    from business_ledger import enrich
+    augmented=enrich(cache,directory,mid)
+    return dict(days=summarize(augmented,db) if augmented else {},stamp=cache['stamp'] if cache else '',
                 error=status.get('error','') if status.get('mid')==mid else '')

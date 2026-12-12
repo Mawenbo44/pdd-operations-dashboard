@@ -13,7 +13,7 @@ os.environ.update(PDD_DATA_DIR=str(DATA), PDD_DB_PATH=str(DATA / 'pdd.db'),
 sync = ROOT / 'work/skills/pdd-sync-shop/scripts'
 report = ROOT / 'work/dashboard_details.py'
 args = sys.argv[1:]
-if not args or args[0] not in ('list', 'add', 'sync', 'details', 'import', 'profit-refresh', 'refund-refresh', 'quick-sync', 'today-sync', 'report'):
+if not args or args[0] not in ('list', 'add', 'sync', 'details', 'import', 'profit-refresh', 'refund-refresh', 'quick-sync', 'phase-data', 'today-sync', 'report'):
     raise SystemExit('Usage: python pdd-local.py list|add NAME|sync|details|report')
 if args[0] in ('list', 'add'):
     command = [str(sync / 'chrome_manager.py'), *args]
@@ -21,6 +21,8 @@ elif args[0] == 'sync':
     command = [str(sync / 'run.py'), '--shop', args[1]] if len(args) == 2 else [str(sync / 'run.py'), '--all']
 elif args[0] == 'today-sync':
     command = [str(ROOT / 'work/quick_sync.py'),'--today']
+elif args[0] == 'phase-data':
+    command = [str(ROOT / 'work/collect_phase.py')]
 elif args[0] == 'quick-sync':
     command = [str(ROOT / 'work/quick_sync.py')]
 elif args[0] == 'refund-refresh':

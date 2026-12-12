@@ -1,4 +1,5 @@
 """Serial daily refresh. Use the existing gateway and per-shop operation locks."""
+import datetime as dt
 import json
 import os
 import re
@@ -20,12 +21,12 @@ def request(key, path):
         return json.load(response)
 
 
-def refresh(key):
+def refresh(key, repair=False):
     initial=request(key,'/status')
     if initial['busy']:
         return 'busy'
     try:
-        request(key,'/sync/full')
+        request(key,'/sync/repair' if repair else '/sync/full')
     except HTTPError as e:
         if e.code==409:
             return 'busy'
@@ -42,12 +43,13 @@ def refresh(key):
 
 
 def main():
+    repair=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).hour==11
     failed=False
     for index,row in enumerate(account_manager.listing(),1):
         if row['status']!='ready':
             continue
         try:
-            status=refresh(row['id'])
+            status=refresh(row['id'],repair)
         except (ValueError,KeyError,OSError):
             status='error'
         print('店铺序号',index,status,flush=True)

@@ -65,7 +65,7 @@ class ReleaseTests(unittest.TestCase):
             if args[0]=='profit-refresh':raise OSError()
         with patch.object(serve_dashboard,'run_stage',simulate),patch.object(serve_dashboard,'persist'),patch.dict(serve_dashboard.state):
             serve_dashboard.sync_stages(True,False)
-            self.assertEqual(seen,['details','profit-refresh','refund-refresh','quick-sync','report'])
+            self.assertEqual(seen,['details','profit-refresh','refund-refresh','quick-sync','phase-data','report'])
             self.assertFalse(serve_dashboard.state['ok'])
 
     def test_timer_avoids_busy_shops(self):

@@ -143,8 +143,8 @@ async function refresh(){
   $('timer').textContent=view?'登录窗口最长开放约 10 分钟':'';
   for(const r of rows){
    const box=document.createElement('article'),label=document.createElement('strong'),hint=document.createElement('small');
-   label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+r.message;box.append(label);
-   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';a.onclick=()=>rememberShop(r.id);box.append(a)}
+   label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+r.message+(r.alert?' · '+r.alert:'');box.append(label);
+   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';a.onclick=()=>rememberShop(r.id);const c=document.createElement('a');c.href=a.href+'checks';c.textContent='采集核验';c.onclick=()=>rememberShop(r.id);box.append(a,c)}
    if(['ready','retry'].includes(r.status)){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent=r.status==='ready'?'重新登录':'继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
    const remove=document.createElement('button');
    remove.type='button';remove.className='remove';remove.textContent='删除店铺';

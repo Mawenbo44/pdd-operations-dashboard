@@ -12,12 +12,15 @@ from urllib.parse import urlsplit
 import account_manager as accounts
 import web_binding
 import profit_store
+from contextlib import closing
+import business_ledger
+import collection_report
 import sqlite3
 from urllib.parse import parse_qs
 
 ORIGIN = os.environ.get("PDD_WEB_ORIGIN", "https://pdd.aitianhui.cn")
 READ = {"/", "/profit", "/profit/data", "/today", "/today/data", "/status"}
-WRITE = {"/sync", "/sync/today", "/sync/full", "/profit/save"}
+WRITE = {"/sync", "/sync/today", "/sync/full", "/sync/repair", "/profit/save"}
 
 
 def web_html(source, prefix, port):
@@ -91,7 +94,8 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:self.wfile.write(body)
+        except (BrokenPipeError,ConnectionResetError):pass
 
     def dispatch(self):
         path = urlsplit(self.path).path
@@ -104,6 +108,13 @@ class Gateway(BaseHTTPRequestHandler):
         if self.command=="GET" and path=="/accounts/data":
             rows=accounts.listing()
             for row in rows:
+                if row['status']=='ready' and re.fullmatch('[a-f0-9]{32}',row['id']):
+                    try:
+                        with closing(business_ledger.connect(accounts.BASE/row['id'],True)) as db:
+                            row['alert']=' '.join(v[0] for v in db.execute(
+                                "select msg from source_state where mid=? and status!='ok' order by source='login' desc",(row['mall'],)))
+                    except (sqlite3.Error,OSError):
+                        row['alert']='等待首次采集核验'
                 row["window"]=row["status"]=="binding" and (web_binding.SOCKET_DIR/(row["id"]+".sock")).is_socket()
             return self.send(200,json.dumps(rows),"application/json")
         if self.command=="POST" and path in ("/accounts/add","/accounts/remove"):
@@ -142,6 +153,17 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(404)
         key, endpoint = match.groups()
         post = self.command == "POST"
+        if not post and endpoint in ('/checks','/checks/data'):
+            try:
+                row=accounts.get(key)
+                if row['status']!='ready' or not row['mall']:
+                    return self.send_error(404)
+                if endpoint=='/checks':
+                    return self.send(200,Path(__file__).with_name('checks.html').read_text(encoding='utf8'))
+                data=collection_report.report(accounts.BASE/key,int(row['mall']),row['label'])
+                return self.send(200,json.dumps(data,allow_nan=False,ensure_ascii=False,separators=(',',':')),'application/json; charset=utf-8')
+            except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+                return self.send(503,'{}','application/json')
         if endpoint not in (WRITE if post else READ):
             return self.send_error(404)
         if post and (self.headers.get("Origin") != ORIGIN or self.headers.get("X-Dashboard") != "sync"):

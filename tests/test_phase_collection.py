@@ -1,0 +1,126 @@
+import datetime as dt
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
+import ad_ledger
+import business_ledger as ledger
+import collect_phase
+import collection_report
+import daily_sync
+import order_evidence
+import serve_dashboard
+import traffic
+from incremental_profit import midnight
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root=Path(folder.name)
+        collect_phase.initialize(self.root)
+        self.db=ledger.connect(self.root)
+        self.addCleanup(self.db.close)
+        self.d=dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=3)
+        self.day=str(self.d)
+        self.row={'订单号':'a','订单成交时间':self.day+' 08:00:00','订单状态':'待发货','商品数量(件)':'1',
+            '商品id':'1','样式ID':'100','商品规格':'蓝','商品总价(元)':'3.02','用户实付金额(元)':'2.00',
+            '平台优惠折扣(元)':'1.02','商家实收金额(元)':'3.02'}
+
+    def test_bills_keep_verified_rows(self):
+        def save(rows):
+            ledger.save_bills(self.db,1,self.d,self.d,rows,{k:{} for k in rows})
+        value={'x':[self.day,'a',302,'交易收入','交易收入','']}
+        save(value)
+        save(value)
+        with self.assertRaises(ValueError):save({})
+        self.assertIn(self.day,ledger.verified_days(self.db,1,'bills'))
+        self.assertEqual(ledger.verified_days(self.db,2,'bills'),{})
+        ledger.failure(self.db,1,'bills',self.d,self.d)
+        self.assertFalse(ledger.verified_days(self.db,1,'bills'))
+        self.assertEqual(self.db.execute('select amount from bills').fetchone()[0],302)
+
+    def test_denied_cooldown_by_store(self):
+        ledger.mark(self.root,1,'bills','denied','资金拒绝访问')
+        with self.assertRaises(ledger.CashDenied):ledger.allow_cash(self.root,1)
+        ledger.allow_cash(self.root,2)
+        with self.db:self.db.execute('update source_state set stamp=?',(self.day+'T10:00:00+08:00',))
+        ledger.allow_cash(self.root,1)
+
+    def test_labels(self):
+        for detail,desc,expected in [('技术服务费返还','','技术服务费返还'),('退款退优惠券','','退款退券'),
+             ('','售后费用-延迟发货','平台扣款·延迟发货'),('','其他收入-申诉补回','申诉补回'),
+             ('','售后费用-运费补偿','平台运费补贴与服务费'),('','售后费用-售后补偿消费者','售后补偿'),
+             ('','活动服务费','平台活动服务费'),('','','未分类')]:
+            self.assertEqual(ledger.category('扣款',detail,desc),expected)
+
+    def test_ad_account_expected_total_and_cutoff(self):
+        tomorrow=str(self.d+dt.timedelta(days=1))
+        self.assertFalse(ad_ledger.settled(self.day,tomorrow+'T10:59:59+08:00'))
+        self.assertTrue(ad_ledger.settled(self.day,tomorrow+'T11:00:00+08:00'))
+        row=[self.day.replace('-','/')+' 14:30:00','123','现金','支出','-3.00','9','推广支出']
+        topup=[row[0],'55','现金','收入','50','59','现金充值']
+        rows=[row,topup]
+        for _ in range(2):ad_ledger.save(self.db,1,self.d,self.d,rows,2)
+        with self.assertRaises(ValueError):ad_ledger.save(self.db,1,self.d,self.d,[],0)
+        self.assertEqual(ledger.ad_days(self.db,1)[self.day]['cash'],300)
+        self.assertIsNone(self.db.execute("select amount from ad_flow where category='充值'").fetchone()[0])
+        ad_ledger.save(self.db,2,self.d,self.d,[],0)
+        self.assertEqual(ledger.ad_days(self.db,2)[self.day]['cash'],0)
+        self.assertEqual(ledger.ad_days(self.db,3),{})
+
+    def test_multiline_and_status(self):
+        def put(*lines):
+            return order_evidence.parts(self.db,1,lines,self.day,self.day)
+        put(self.row)
+        second=dict(self.row,样式ID='101',商品规格='灰')
+        self.assertEqual(put(self.row,second),{'a'})
+        with self.assertRaises(ValueError):put(self.row,self.row)
+        with self.assertRaises(ValueError):put(self.row)
+        put(dict(self.row,订单状态='已发货'),dict(second,订单状态='已发货'))
+        self.assertEqual(self.db.execute('select count(*) from changes').fetchone()[0],1)
+        self.assertEqual(self.db.execute('select count(*) from parts').fetchone()[0],2)
+
+    def test_refund_identity(self):
+        case={'status':'退款成功','amount':250}
+        tx=[('订单退款',-200),('退款退券',-50)]
+        self.assertEqual(collection_report.split_refund(case,tx,True,True)[:2],(200,50))
+        for unique,ok in [(False,True),(True,False)]:
+            self.assertEqual(collection_report.split_refund(case,tx,unique,ok)[:2],(None,None))
+        self.assertIsNone(collection_report.split_refund(case,tx+tx,True,True)[0])
+
+    def test_cross_month(self):
+        earlier=self.d-dt.timedelta(days=40)
+        case=dict(orderSn='a',createdAt=midnight(earlier),afterSalesTitle='退款，处理中',refundAmount=202)
+        order_evidence.cases(self.db,1,{'1':case},earlier,earlier)
+        case.update(afterSalesTitle='退款成功',closeTime=midnight(self.d))
+        order_evidence.cases(self.db,1,{'1':case},earlier,earlier)
+        self.assertEqual(self.db.execute('select day from cases').fetchone()[0],self.day)
+        with self.assertRaises(ValueError):order_evidence.cases(self.db,1,{},earlier,earlier)
+
+    def test_traffic_blank(self):
+        datum=dict(statDate=self.day,uv=0,pv=0)
+        self.assertEqual(traffic.save(self.db,1,'',[datum],self.d,self.d),1)
+        self.assertEqual(traffic.save(self.db,1,'',[dict(datum,uv=None)],self.d,self.d),0)
+        self.assertEqual(self.db.execute('select uv from traffic').fetchone()[0],0)
+        self.assertEqual(self.db.execute('select status from source_days').fetchone()[0],'partial')
+        with self.assertRaises(ValueError):traffic.save(self.db,1,'',[dict(datum,uv=1)],self.d,self.d)
+
+    def test_maintenance_plan(self):
+        plan=serve_dashboard.plan(self.d,'repair',False)
+        self.assertEqual([args[0] for _,args in plan],['phase-data','report'])
+        answers=[dict(busy=False,revision=1),{},dict(busy=False,revision=2,ok=True)]
+        with patch.object(daily_sync,'request',side_effect=answers) as request:
+            self.assertEqual(daily_sync.refresh('a'*32,True),'ok')
+            self.assertEqual(request.call_args_list[1].args[-1],'/sync/repair')
+
+    def test_report_wrong_mall_rejected(self):
+        db=sqlite3.connect(self.root/'pdd.db')
+        db.executescript("create table detail_daily(mall_id integer);insert into detail_daily values(2);")
+        db.close()
+        with self.assertRaises(ValueError):collection_report.report(self.root,1,'wrong')

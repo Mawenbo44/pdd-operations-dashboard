@@ -80,7 +80,7 @@ function daily() {
         notes.push('扣商品成本前余额 ¥'+money(inc.before_cost));
     }
     const feeLabel = r?.fee_source==='manual' ? '手填' : r?.fee_source==='bill' ? '账单' : '';
-    rows.push([day,money(r?.income),money(r?.cost),money(r?.refund),money(r?.spend),
+    rows.push([day,money(r?.income),money(r?.cost),money(r?.refund),money(r?.spend)+(r?.spend_source==='推广账户'?'（账户）':''),
       money(r?.fee)+(feeLabel?' · '+feeLabel:''),money(r?.other),
       r?.profit == null ? '待核算' : money(r.profit)+(r.estimated?'（估算）':''),
       notes.join('；') || '已核算']);
@@ -94,7 +94,7 @@ function daily() {
     estimates ? estimates+' 天使用增量估算。' : '',
     manualOnly ? manualOnly+' 天仅登记了平台净费，未计入其他经营扣款。' : ''
   ].filter(Boolean).join(' · ');
-  $('days').innerHTML = table(['日期','商家实收','SKU 成本','成功退款','商品推广','平台净费','其他扣款','经营利润','核对结果'],rows);
+  $('days').innerHTML = table(['日期','商家实收','SKU 成本','成功退款','推广消耗','平台净费','其他扣款','经营利润','核对结果'],rows);
 }
 function catalog() {
   if (!D) return;

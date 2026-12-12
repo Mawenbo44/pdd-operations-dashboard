@@ -1,0 +1,62 @@
+"""Collect supplementary sources for one bound shop under the gateway operation lock."""
+import datetime as dt
+import os
+from contextlib import closing
+from pathlib import Path
+
+import account_manager
+import ad_ledger
+import business_ledger as ledger
+import order_evidence
+import traffic
+
+
+def initialize(folder):
+    with closing(ledger.connect(folder)) as db:
+        for module in (order_evidence,ad_ledger,traffic):
+            module.init(db)
+
+
+def run():
+    from collect_details import CM,connect_shop,resolve_mall_id
+    folder=Path(os.environ['PDD_ACCOUNT_DIR']).resolve()
+    account=account_manager.get(folder.name)
+    shop=CM.find_shop('新店铺')
+    mid,port=int(account['mall']),int(account['chrome'])
+    if (account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=folder
+            or not mid or mid!=int(shop['mall_id']) or port!=int(shop['cdp_port'])):
+        raise ValueError('绑定店铺身份不符')
+    initialize(folder)
+    last=dt.datetime.now(ledger.TZ).date()
+    first=last-dt.timedelta(days=89)
+    try:
+        cdp,actual=connect_shop(shop)
+    except Exception:
+        ledger.mark(folder,mid,'login','error','无法连接商家后台，请检查这家店的登录状态，失效后请重新登录。')
+        return 1
+    failed=False
+    try:
+        if mid!=int(actual):
+            ledger.mark(folder,mid,'login','error','登录店铺与绑定信息不一致，请在店铺管理中重新登录。')
+            return 1
+        ledger.mark(folder,mid,'login','ok','')
+        for source,label,collect in (
+            ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
+            ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
+            ('bills','资金流水',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last))):
+            try:
+                resolve_mall_id(cdp,[],mid)
+                collect()
+                ledger.mark(folder,mid,source,'ok','')
+            except ledger.CashDenied:
+                failed=True  # Preserve initial timestamp for the cooldown.
+            except Exception:
+                failed=True
+                ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
+    finally:
+        cdp.close()
+    return int(failed)
+
+
+if __name__=='__main__':
+    raise SystemExit(run())

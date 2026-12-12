@@ -1,0 +1,197 @@
+"""Auditable, shop-scoped settlement records. SQLite updates commit per complete interval."""
+from contextlib import closing
+import datetime as dt
+import json
+from pathlib import Path
+import sqlite3
+
+TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+def connect(folder, readonly=False):
+    path = (Path(folder)/'collection.db').resolve()
+    if readonly:
+        db = sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=10)
+    else:
+        db = sqlite3.connect(path,timeout=20)
+        db.executescript("""
+        create table if not exists source_state(mid integer,source text,status text,stamp text,msg text,
+            primary key(mid,source));
+        create table if not exists source_days(
+            mid integer,source text,day text,status text,n integer,stamp text,attempt text,
+            primary key(mid,source,day));
+        create table if not exists bills(
+            mid integer,bid text,day text,sn text,amount integer,kind text,detail text,description text,meta text,
+            primary key(mid,bid));
+        create index if not exists by_trade on bills(mid,sn,day);
+        create index if not exists by_date on bills(mid,day);
+        """)
+    db.row_factory=sqlite3.Row
+    return db
+
+
+def dates(first,last):
+    if not 0 <= (last-first).days < 366:
+        raise ValueError('日期范围无效')
+    return [str(first+dt.timedelta(days=n)) for n in range((last-first).days+1)]
+
+
+def stamp():
+    return dt.datetime.now(TZ).isoformat(timespec='seconds')
+
+
+def record(db,mid,source,counts):
+    now=stamp()
+    db.executemany('insert or replace into source_days values(?,?,?,?,?,?,?)',
+        [(mid,source,k,'complete',n,now,now) for k,n in counts.items()])
+
+
+def failure(db,mid,source,start,end):
+    now=stamp()
+    with db:
+        db.executemany("""insert into source_days values(?,?,?,'failed',NULL,NULL,?)
+            on conflict(mid,source,day) do update set status='failed',attempt=excluded.attempt""",
+            [(mid,source,day,now) for day in dates(start,end)])
+
+
+def save_bills(db,mid,start,end,bills,detail):
+    counts=dict.fromkeys(dates(start,end),0)
+    if not mid or set(detail)!=set(bills):
+        raise ValueError('资金字段不完整')
+    data=[]
+    for key,(day,sn,amount,kind,category,desc) in bills.items():
+        if not key or day not in counts or type(amount) is not int or not kind:
+            raise ValueError('资金范围或字段无效')
+        counts[day]+=1
+        data.append((mid,key,day,sn,amount,kind,category,desc,json.dumps(detail[key],ensure_ascii=False)))
+    with db:
+        db.execute('begin immediate')
+        for key,day,sn,amount in db.execute('select bid,day,sn,amount from bills where mid=? and day between ? and ?',
+                                            (mid,str(start),str(end))):
+            if key not in bills or tuple(bills[key][:3])!=(day,sn,amount):
+                raise ValueError('资金流水缺失或发生变化')
+        db.executemany("""insert into bills values(?,?,?,?,?,?,?,?,?) on conflict(mid,bid) do update set
+            kind=excluded.kind,detail=excluded.detail,description=excluded.description,meta=excluded.meta
+            where bills.day=excluded.day and bills.sn=excluded.sn and bills.amount=excluded.amount""",data)
+        if data and db.execute('select count(*) from bills where mid=? and day between ? and ?',
+                               (mid,str(start),str(end))).fetchone()[0]!=len(data):
+            raise ValueError('账单跨日期冲突')
+        record(db,mid,'bills',counts)
+
+
+def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
+    from incremental_collect import read_bills,windows
+    from collect_details import resolve_mall_id
+    allow_cash(folder,mid)
+    with closing(connect(folder)) as db:
+        done={d for d,n,actual in db.execute("""select s.day,s.n,count(b.bid) from source_days s
+            left join bills b on b.mid=s.mid and b.day=s.day where s.mid=? and s.source='bills'
+            and s.status='complete' and substr(s.stamp,1,10)>s.day group by s.day""",(mid,)) if n==actual}
+        missing=set(dates(first,last))-(set() if force else done)
+        for start,end in windows(missing):
+            detail={}
+            try:
+                resolve_mall_id(cdp,[],mid)
+                rows=read_bills(port,mid,start,end,detail=detail)
+                resolve_mall_id(cdp,[],mid)
+                save_bills(db,mid,start,end,rows,detail)
+                print('资金',start,end,len(rows),flush=True)
+            except Exception:
+                failure(db,mid,'bills',start,end)
+                raise
+
+def mark(folder,mid,source,status,message):
+    with closing(connect(folder)) as db,db:
+        db.execute('insert or replace into source_state values(?,?,?,?,?)',(mid,source,status,stamp(),message))
+
+
+class CashDenied(PermissionError):
+    pass
+
+
+def allow_cash(folder,mid):
+    if not (Path(folder)/'collection.db').is_file():return
+    with closing(connect(folder)) as db:
+        row=db.execute("select status,stamp from source_state where mid=? and source='bills'",(mid,)).fetchone()
+        if row and row[0]=='denied' and dt.datetime.now(TZ)-dt.datetime.fromisoformat(row[1])<dt.timedelta(hours=12):
+            raise CashDenied('资金中心上次拒绝访问，等待下一轮授权检查')
+
+
+def category(kind,detail,text):
+    """Classify only explicit platform labels; no guessed order attribution."""
+    if kind=='交易收入':return '订单回款'
+    if detail=='退款退优惠券':return '退款退券'
+    if kind=='优惠券结算' and detail=='优惠券补贴':return '优惠券补贴'
+    if kind=='退款':return '订单退款'
+    if '申诉补回' in text:return '申诉补回'
+    if detail=='技术服务费返还':return '技术服务费返还'
+    if detail=='技术服务费' or text=='技术服务费-技术服务费':return '技术服务费'
+    if any(x in text for x in ('运费','退货包邮')):return '平台运费补贴与服务费'
+    if any(x in text for x in ('活动服务费','营销服务费','活动技术服务费')):return '平台活动服务费'
+    if any(x in text for x in ('售后补偿','小额打款','赔付消费者')):return '售后补偿'
+    for token in ('延迟发货','缺货','虚假发货','违规','罚款'):
+        if token in text:return '平台扣款·'+token
+    if kind in ('转账','提现') or text.startswith('转账-'):return '非经营划转'
+    return '未分类'
+
+
+def verified_days(db,mid,source):
+    table,key={'bills':('bills','day'),'ad_account':('ad_flow','day'),
+               'orders':('parts','day'),'refunds':('cases','opened')}[source]
+    return {day:ts for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
+        where s.mid=? and s.source=? and s.status='complete' and s.n=(
+        select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))}
+
+
+def ad_days(db,mid):
+    from ad_ledger import settled
+    days={k:dict(cash=0,spend=0,credit=0,unknown=0,settled=settled(k,v))
+          for k,v in verified_days(db,mid,'ad_account').items()}
+    for day,amount,fund,category in db.execute("select day,amount,fund,category from ad_flow where mid=?",(mid,)):
+        if day not in days:continue
+        d=days[day]
+        if category=='推广消耗':
+            d['spend']-=amount
+            if fund=='现金':d['cash']-=amount
+        elif category in ('活动返款','推广退款','账户冲正'):
+            d['credit']+=amount
+        elif category=='待分类':d['unknown']+=1
+    return days
+
+
+def enrich(cache,folder,mid):
+    """Add verified historical days at read time. Never expand the live sync cursor."""
+    if not (Path(folder)/'collection.db').is_file():return cache
+    if cache and cache['mid']!=mid:raise ValueError('店铺不匹配')
+    with closing(connect(folder,True)) as db:
+        tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+        if not {'bills','ad_flow','parts','cases','source_days'}<=tables:return cache
+        db.execute('begin')
+        today=dt.datetime.now(TZ).date()
+        start=str(today-dt.timedelta(days=89))
+        old=cache or dict(mid=mid,stamp=stamp(),since=str(today),through=str(today),
+                          sales={},refunds={},bills={},bill_days=[],order_days=[],refund_days=[])
+        through=max(old['through'],str(today))
+        old_dates=set(dates(dt.date.fromisoformat(old['since']),dt.date.fromisoformat(old['through'])))
+        out=dict(old,since=min(start,old['since']),through=through,bills=dict(old['bills']))
+        for key,source in [('bill_days','bills'),('order_days','orders'),('refund_days','refunds')]:
+            covered=set(old.get(key,old_dates))
+            accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}
+            if source=='bills':
+                incoming={r[0] for r in db.execute('select bid from bills where mid=?',(mid,))}
+                conflicts={values[0] for bid,values in old['bills'].items() if values[0] in accepted and bid not in incoming}
+                accepted-=conflicts
+                covered-=conflicts
+                for row in db.execute('select bid,day,sn,amount,kind,detail,description from bills where mid=?',(mid,)):
+                    if row[1] not in accepted:continue
+                    if row[0] in out['bills'] and list(row[1:4])!=out['bills'][row[0]][:3]:
+                        accepted.discard(row[1]);covered.discard(row[1]);continue
+                    out['bills'][row[0]]=list(row[1:])
+            out[key]=sorted(covered|accepted)
+        out['account_days']=ad_days(db,mid)
+        out['unmatched_refunds']={d for d, in db.execute("""select distinct c.day from cases c
+            where c.mid=? and c.day>=? and c.day<? and not exists (
+              select 1 from bills b where b.mid=c.mid and b.sn=c.sn and b.kind='退款')""",(mid,start,str(today)))}
+        out['unmatched_refunds'] &= set(verified_days(db,mid,'bills'))
+        out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
+        return out
