@@ -15,7 +15,7 @@ def request(key, path):
     if not re.fullmatch('[a-f0-9]{32}',key):
         raise ValueError('无效的店铺编号')
     req = Request('http://127.0.0.1:18767/shop/'+key+path,
-                  headers={'Origin':ORIGIN,'X-Dashboard':'sync'},
+                  headers={'Origin':ORIGIN,'X-Dashboard':'sync','X-Pdd-Schedule':'1'},
                   method='GET' if path=='/status' else 'POST')
     with urlopen(req, timeout=40) as response:
         return json.load(response)

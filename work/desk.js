@@ -113,7 +113,7 @@ function navigation(){
  $('title').textContent=$('crumb').textContent=pages[state.page];document.title=pages[state.page]+' ｜ 店账';
  const sel=chosen();
  $('shop').innerHTML=icon('store')+'<span>'+esc(sel.length===1?sel[0].label:sel.length===state.shops.length?'全部店铺（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
- $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row"><a href="/accounts/manage">管理店铺</a><button id="shopsDone" class="primary">应用</button></div>`;
+ $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row">${state.role==='owner'?'<a href="/accounts/manage">管理店铺</a>':'<span></span>'}<button id="shopsDone" class="primary">应用</button></div>`;
  $('dateBtn').innerHTML=icon('calendar')+esc(state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi);
  const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
  $('shortcuts').innerHTML=choices.slice(0,4).join('');$('moreDates').innerHTML=choices.slice(4).join('');
@@ -367,7 +367,7 @@ async function render(){
  navigation();
  if(!chosen().length||state.noAccess){
   $('info').replaceChildren();
-  v.innerHTML=panel('店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺','请先确认店铺授权与登录状态')+'<a class="btn primary" href="/accounts/manage">管理店铺</a>');
+  v.innerHTML=panel('店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">管理店铺</a>':''));
   return
  }
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
@@ -403,7 +403,11 @@ function help(){
 async function load(){
  const tick=++seq;
  try{
-  const rows=await request('/accounts/data');
+  const [rows,me]=await Promise.all([request('/accounts/data'),request('/me')]);
+  if(tick!==seq)return;
+  state.role=me.role;state.primary=me.primary;
+  $('manage').hidden=me.role!=='owner';$('sync').hidden=me.role==='viewer';
+  $('identity').textContent={owner:'管',operator:'运',viewer:'阅'}[me.role]||'店';
   if(tick!==seq)return;
   state.all=rows;state.shops=rows.filter(s=>s.status==='ready');
   params();cache.clear();byShop.clear();
@@ -451,6 +455,13 @@ $('help').onclick=$('notes').onclick=help;
 $('dismiss').onclick=()=>$('dialog').close();
 $('notice').onclick=()=>dialog('待办事项',healthIssues()+drill('查看逐日核验','health'));
 $('sync').onclick=syncDialog;
+$('identity').onclick=()=>{
+ const role={owner:'管理员',operator:'运营成员',viewer:'只读成员'}[state.role]||'成员';
+ const area=state.primary?'主工作空间':'商家工作空间';
+ dialog('我的账号',line('当前身份',role)+line('工作空间',area)+line('已就绪店铺',state.shops.length+' 家')+
+  '<div class="row" style="margin-top:20px">'+(state.role==='owner'?'<a class="btn" href="/team">成员与邀请</a>':'<span></span>')+
+  '<form method="post" action="/logout"><button>退出登录</button></form></div>');
+};
 $('reload').onclick=async()=>{try{$('reload').disabled=true;await load()}finally{$('reload').disabled=false}};
 $('open').onclick=()=>{hideMenus();$('shade').hidden=false;document.body.classList.add('menu')};
 $('shade').onclick=hideMenus;

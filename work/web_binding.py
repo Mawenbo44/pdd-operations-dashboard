@@ -35,7 +35,10 @@ def login(row,env):
         wrapper.write_text('#!/bin/sh\nexec /usr/bin/google-chrome --start-maximized --window-size=1280,880 "$@"\n')
         wrapper.chmod(0o700)
         rfb=directory/'rfb'
-        x=child(['Xtigervnc',display,'-geometry','1280x880','-depth','24','-nolisten','tcp','-auth',str(auth),'-rfbport','-1','-rfbunixpath',str(rfb),'-rfbunixmode','0600','-SecurityTypes','None'],login_env)
+        # Merchant workspaces only receive a QR display.
+        mode=[] if row.get('workspace')=='primary' else [
+            '-AcceptKeyEvents=0','-AcceptPointerEvents=0','-AcceptCutText=0','-SendCutText=0']
+        x=child(['Xtigervnc',display,*mode,'-geometry','1280x880','-depth','24','-nolisten','tcp','-auth',str(auth),'-rfbport','-1','-rfbunixpath',str(rfb),'-rfbunixmode','0600','-SecurityTypes','None'],login_env)
         for _ in range(60):
             if x.poll() is not None: raise ValueError('登录窗口启动失败，请重试')
             if rfb.exists(): break

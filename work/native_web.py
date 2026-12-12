@@ -60,9 +60,9 @@ def empty_dashboard():
     return template.replace("__DASHBOARD_DATA__", json.dumps(data))
 
 
-def overview(day):
+def overview(day,rows=None):
     items=[]
-    for row in accounts.listing():
+    for row in (accounts.listing() if rows is None else rows):
         if row['status']!='ready' or not re.fullmatch('[a-f0-9]{32}',row['id']):
             continue
         folder=accounts.BASE/row['id']
@@ -100,6 +100,23 @@ class Gateway(BaseHTTPRequestHandler):
 
     def dispatch(self):
         path = urlsplit(self.path).path
+        # Only the loopback service handles system jobs. Nginx always sends the
+        # public marker and replaces workspace and role with auth_request results.
+        public = 'X-Pdd-Gateway' in self.headers
+        workspace = self.headers.get('X-Pdd-Workspace','' if public else 'primary')
+        role = self.headers.get('X-Pdd-Role','' if public else 'owner')
+        if not re.fullmatch('primary|[a-f0-9]{32}',workspace) or role not in ('owner','operator','viewer'):
+            return self.send_error(403)
+        if path=='/me' and self.command=='GET':
+            return self.send(200,json.dumps(dict(role=role,primary=workspace=='primary')),'application/json')
+        if path.startswith('/_binding/'):
+            key=path.removeprefix('/_binding/')
+            if (not public and self.command=='GET' and role=='owner' and
+                    re.fullmatch('[a-f0-9]{32}',key) and accounts.belongs(key,workspace,binding=True)):
+                return self.send(204,'')
+            return self.send_error(403)
+        if role!='owner' and path in ('/accounts/add','/accounts/remove','/accounts/legacy','/accounts/manage'):
+            return self.send_error(403)
         if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
             if path in ('/','/accounts'):path='/desk'
             asset,mime={'/desk':('desk.html','text/html'),'/desk/app.css':('desk.css','text/css'),
@@ -110,9 +127,9 @@ class Gateway(BaseHTTPRequestHandler):
                 day=datetime.date.fromisoformat(parse_qs(urlsplit(self.path).query)['day'][0])
             except (ValueError,KeyError):
                 return self.send_error(400)
-            return self.send(200,json.dumps(overview(str(day)),allow_nan=False),'application/json')
+            return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
         if self.command=="GET" and path=="/accounts/data":
-            rows=accounts.listing()
+            rows=accounts.listing(workspace)
             for row in rows:
                 if row['status']=='ready' and re.fullmatch('[a-f0-9]{32}',row['id']):
                     try:
@@ -121,6 +138,7 @@ class Gateway(BaseHTTPRequestHandler):
                                 "select msg from source_state where mid=? and status!='ok' order by source='login' desc",(row['mall'],)))
                     except (sqlite3.Error,OSError):
                         row['alert']='等待首次采集核验'
+                row["scanOnly"]=workspace!='primary'
                 row["window"]=row["status"]=="binding" and (web_binding.SOCKET_DIR/(row["id"]+".sock")).is_socket()
             return self.send(200,json.dumps(rows),"application/json")
         if self.command=="POST" and path in ("/accounts/add","/accounts/remove"):
@@ -133,14 +151,16 @@ class Gateway(BaseHTTPRequestHandler):
                 if not isinstance(body,dict): raise ValueError("请求无效")
                 key=body.get("id")
                 if key is not None and not re.fullmatch("[0-9a-f]{32}",str(key)): raise ValueError("账号无效")
+                if key is not None and (not isinstance(key,str) or not accounts.belongs(key,workspace)):
+                    return self.send_error(404)
                 if path=="/accounts/remove":
                     if not isinstance(key,str) or not re.fullmatch("[0-9a-f]{32}",key):
                         raise ValueError("账号无效")
-                    accounts.remove_account(key)
+                    accounts.remove_account(key,workspace)
                     return self.send(200,"{}","application/json")
                 with accounts.LOCK:
-                    if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("请先完成当前店铺绑定")
-                    key=accounts.add(body.get("label"),key,worker=web_binding.worker)
+                    if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("登录窗口正在使用，请稍后重试")
+                    key=accounts.add(body.get("label"),key,worker=web_binding.worker,workspace=workspace)
                 return self.send(202,json.dumps({"id":key}),"application/json")
             except (ValueError,TypeError) as err:
                 return self.send(400,json.dumps({"error":str(err)}),"application/json")
@@ -151,6 +171,12 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(404)
         key, endpoint = match.groups()
         post = self.command == "POST"
+        scheduled = (not public and self.headers.get('X-Pdd-Schedule')=='1'
+                     and endpoint in ('/status','/sync/full','/sync/repair'))
+        if not scheduled and not accounts.belongs(key,workspace):
+            return self.send_error(404)
+        if post and (role=='viewer' or (endpoint=='/profit/save' and role!='owner')):
+            return self.send_error(403)
         if not post and re.fullmatch('/desk/[a-z]+',endpoint):
             try:
                 row=accounts.get(key)

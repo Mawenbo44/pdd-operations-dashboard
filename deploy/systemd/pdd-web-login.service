@@ -3,6 +3,9 @@ Description=PDD dashboard web login
 After=network.target
 [Service]
 DynamicUser=true
+StateDirectory=pdd-web-login
+StateDirectoryMode=0700
+UMask=0077
 LoadCredential=users:/etc/nginx/pdd.htpasswd
 ExecStart=/usr/bin/python3 /usr/local/lib/pdd-login/auth.py
 Restart=on-failure

@@ -1,5 +1,5 @@
 """Local account registry. Business data and browser profiles live in separate directories."""
-import json,os,socket,sqlite3,subprocess,sys,threading,time,uuid
+import json,os,re,socket,sqlite3,subprocess,sys,threading,time,uuid
 from contextlib import closing,contextmanager
 from pathlib import Path
 from urllib.request import urlopen
@@ -8,20 +8,53 @@ ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'work/accounts'
 MAIN='http://127.0.0.1:18764'
 LOCK=threading.RLock()
+SCHEMA="""create table if not exists accounts(
+    id text primary key,label text,port integer unique,chrome integer unique,
+    status text,message text,mall text,workspace text not null,
+    unique(workspace,label))"""
+
+def migrate(c):
+    # Atomic first-run migration. Never assign later registrations by fallback.
+    c.execute('BEGIN IMMEDIATE')
+    c.execute(SCHEMA)
+    cols=[r[1] for r in c.execute('pragma table_info(accounts)')]
+    if 'workspace' not in cols:
+        if cols!=['id','label','port','chrome','status','message','mall']:
+            raise ValueError('账号表结构不符，迁移已停止')
+        c.execute('alter table accounts rename to accounts_before_workspaces')
+        c.execute(SCHEMA)
+        c.execute("insert into accounts select *,'primary' from accounts_before_workspaces order by rowid")
+        c.execute("drop table accounts_before_workspaces")
+    removed=[r[1] for r in c.execute('pragma table_info(removed_accounts)')]
+    if removed and 'workspace' not in removed:
+        c.execute("alter table removed_accounts add column workspace text not null default 'primary'")
+
 def db():
     BASE.mkdir(exist_ok=True)
     c=sqlite3.connect(BASE/'registry.db',timeout=8)
     c.row_factory=sqlite3.Row
-    c.execute('create table if not exists accounts(id text primary key,label text unique,port integer unique,chrome integer unique,status text,message text,mall text)')
+    if not any(r[1]=='workspace' for r in c.execute('pragma table_info(accounts)')):
+        try:
+            with c:migrate(c)
+        except Exception:
+            c.close()
+            raise
     return c
 
 def init():
     with closing(db()) as c,c:
         c.execute("update accounts set status='retry',message='服务重启，请继续绑定' where status='binding'")
 
-def listing():
+def listing(workspace=None):
     with closing(db()) as c:
-        return [dict(r) for r in c.execute('select id,label,status,message,mall from accounts order by rowid')]
+        where,params=('',()) if workspace is None else (' where workspace=?',(workspace,))
+        return [dict(r) for r in c.execute('select id,label,status,message,mall from accounts'+where+' order by rowid',params)]
+
+def belongs(key,workspace,binding=False):
+    with closing(db()) as c:
+        row=c.execute('select status from accounts where id=? and workspace=?',(key,workspace)).fetchone()
+        return bool(row and (not binding or row['status']=='binding'))
+
 def get(key):
     with closing(db()) as c:r=c.execute('select * from accounts where id=?',(key,)).fetchone()
     if not r:raise ValueError('账号不存在')
@@ -88,10 +121,10 @@ def bind_account(row,login):
         update(key,'ready','已绑定，可进入看板执行全量对账',mall)
     except Exception as e:
         update(key,'retry',str(e) if isinstance(e,ValueError) and not isinstance(e,json.JSONDecodeError) else '绑定未完成，请检查商家登录窗口并重试')
-def remove_account(key):
+def remove_account(key,workspace='primary'):
     with LOCK, closing(db()) as c, c:
         c.execute('BEGIN IMMEDIATE')
-        row=c.execute('SELECT * FROM accounts WHERE id=?',(key,)).fetchone()
+        row=c.execute('SELECT * FROM accounts WHERE id=? AND workspace=?',(key,workspace)).fetchone()
         if row is None:
             return
         if row['status'] not in ('ready','retry'):
@@ -103,10 +136,13 @@ def remove_account(key):
             c.execute('DELETE FROM accounts WHERE id=?',(key,))
             c.commit()
 
-def add(label,key=None,worker=None):
+def add(label,key=None,worker=None,workspace='primary'):
+    if not re.fullmatch('primary|[a-f0-9]{32}',workspace):
+        raise ValueError('工作空间无效')
     with LOCK:
         if key:
             r=get(key)
+            if r['workspace']!=workspace:raise ValueError('账号不存在')
             if r['status'] not in ('ready','retry'):raise ValueError('当前状态无需重新绑定')
             with closing(db()) as c,c:
                 if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status IN ('ready','retry')",(key,)).rowcount:
@@ -115,11 +151,12 @@ def add(label,key=None,worker=None):
             if not isinstance(label,str) or not 1<=len(label.strip())<=40 or any(ord(c)<32 for c in label):raise ValueError('请输入 1 至 40 字的账号名称')
             label=label.strip();key=uuid.uuid4().hex
             with closing(db()) as c,c:
+                c.execute('BEGIN IMMEDIATE')
                 used={p for row in c.execute('select port,chrome from accounts') for p in row}
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_accounts'").fetchone():
                     used.update(p for row in c.execute('SELECT port,chrome FROM removed_accounts') for p in row)
-                if c.execute('select 1 from accounts where label=?',(label,)).fetchone():raise ValueError('账号名称已存在')
-                c.execute('insert into accounts values(?,?,?,?,?,?,?)',(key,label,available(18800,used),available(19230,used),'binding','请在专用浏览器中登录',None))
+                if c.execute('select 1 from accounts where label=? and workspace=?',(label,workspace)).fetchone():raise ValueError('账号名称已存在')
+                c.execute('insert into accounts values(?,?,?,?,?,?,?,?)',(key,label,available(18800,used),available(19230,used),'binding','请在专用浏览器中登录',None,workspace))
         threading.Thread(target=worker or bind,args=(get(key),),daemon=True).start()
     return key
 def open_account(key):
