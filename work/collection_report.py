@@ -193,10 +193,16 @@ def build(db,mid,label,official):
         if r['checked'][:10]>=lo:changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
     history=defaultdict(list)
     hints=defaultdict(set)
+    originals=defaultdict(list)
+    if 'archive_lines' in tables:
+        for item in rows('archive_lines'):
+            if not parts.get(item['sn']) and item['day']<lo:history[item['sn']].append(item)
     for item in query('select sn,goods_id as gid,sku,spec,qty,day,goods from mainshop.p_sale where mid=? and day is not null'):
+        if item['sku'] and item['gid']:originals[item['sn']].append(item)
         if item['sku'] and item['goods'] and item['spec']:
             hints[item['goods'],item['spec']].add(item['sku'])
         if not parts.get(item['sn']) and item['sku'] and item['gid'] and item['day']<lo:
+            if len(originals[item['sn']])==1:history[item['sn']].clear()
             history[item['sn']].append(item)
     titles={}
     if db.execute("select 1 from mainshop.sqlite_master where type='table' and name='profit_source'").fetchone():
@@ -212,7 +218,18 @@ def build(db,mid,label,official):
         candidates=parts.get(sn) or history[sn]
         matches=[p for p in candidates if p['spec']==r['spec'] and p['sku'] and r['spec']]
         line=matches[0] if len(matches)==1 else None
-        hint=basis=None
+        hint=basis=exact=None
+        if not line and len(candidates)==1 and len(originals.get(sn,()))==1:
+            single=candidates[0];source=originals[sn][0]
+            # No specification exists on either source. Require the order's own
+            # explicit SKU, matching quantities and an exact after-sale title.
+            if (not r['spec'] and not single['spec'] and not (source['spec'] or '').strip() and single['sku']
+                    and str(single['sku']).isdigit() and int(single['sku'])>0
+                    and single['qty']==r['qty']==source['qty'] and type(r['qty']) is int and r['qty']>0
+                    and str(source['sku'])==str(single['sku']) and str(source['gid'])==str(single['gid'])
+                    and source['goods'] and titles.get(r['ref'])==source['goods']):
+                line=single
+                exact='同单唯一 SKU，商品名与件数一致'
         if not line:
             by_title=hints.get((titles.get(r['ref']),r['spec']),set())
             if len(candidates)==1 and not r['spec'] and not candidates[0]['spec'] and candidates[0]['qty']==r['qty']:
@@ -240,7 +257,7 @@ def build(db,mid,label,official):
                 refund_amount[key]+=r['amount']
                 if type(r['qty']) is int and 0<r['qty']<=line['qty']:refqty[key]+=r['qty']
                 else:unknown_qty.add(key)
-        returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],'待核' if not line else '历史订单' if sn in history else '本期订单',booking,refid,hint,basis])
+        returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],'待核' if not line else exact or ('历史订单' if sn in history else '本期订单'),booking,refid,hint,basis])
     raw_ref={d:json.loads(v) for d,v in query('select state_date,payload from detail_daily where mall_id=?')}
     for day,item in proof.items():
         rawday=raw_ref[day]

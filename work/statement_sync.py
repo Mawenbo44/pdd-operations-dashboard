@@ -11,12 +11,13 @@ from merchant_exports import init,require,save_promotion,save_statement
 
 
 @contextmanager
-def download(page,button,suffix,folder):
+def download(page,button,suffix,folder,*,keyboard=False):
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         session=page.context.new_cdp_session(page)
         session.send('Browser.setDownloadBehavior',{'behavior':'allow','downloadPath':tmp})
         try:
-            button.click(timeout=6500)
+            if keyboard:button.press('Enter',timeout=6500)
+            else:button.click(timeout=6500)
             for _ in range(46):
                 page.wait_for_timeout(500)
                 found=list(Path(tmp).glob('*'+suffix))
