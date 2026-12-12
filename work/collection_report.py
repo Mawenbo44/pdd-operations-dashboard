@@ -83,6 +83,10 @@ def build(db,mid,label,official):
         for r in rows('deposit_rows'):
             if r['happened'][:10]>=lo:
                 deposits.append([r['happened'][:10],r['happened'][11:],r['account'],r['kind'],r['amount']])
+    from cash_review import restriction_changes,subsidies
+    empty={(r['checked'][:10],r['checked'][11:19]) for r in rows('fund_limit_checks')
+           if r['rows_seen']==0} if 'fund_limit_checks' in tables else set()
+    result['tables']['fundchanges']=dict(title='限制变化',**restriction_changes(balance,limits,empty))
     reports={r['day']:r['amount'] for r in rows('promotion_report')} if 'promotion_report' in tables else {}
     exported=set()
     if 'verified_files' in tables:
@@ -189,6 +193,7 @@ def build(db,mid,label,official):
         total=sum(x[2] for x in entries)
         for d,cat,amount,bid in entries:
             receipts.append([d,sn,r['day'] if r else None,cat,amount,bid,total,received,total-received if received is not None else None])
+    result['tables']['subsidies']=dict(title='优惠对账',**subsidies(orders,receipts))
     for r in rows('changes'):
         if r['checked'][:10]>=lo:changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
     history=defaultdict(list)

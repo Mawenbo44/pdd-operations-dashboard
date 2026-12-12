@@ -257,6 +257,6 @@ def fetch(folder,mid,label,section):
         if section=='summary':return info
         if section=='items':
             if not extra:extra.update(item_tables(folder,int(mid),tables,data))
-            return {**extra,'returns':tables['returns'],'traffic':tables['traffic'],'goods':tables['goods'],'adproducts':tables['adproducts']}
+            return {**extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')}}
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')

@@ -15,6 +15,8 @@ def init(db):
         store_deposit integer,activity_deposit integer,limited integer,primary key(mid,checked));
       create table if not exists fund_limits(mid integer,checked text,idx integer,reason text,amount integer,
         primary key(mid,checked,idx));
+      create table if not exists fund_limit_checks(mid integer,checked text,rows_seen integer,
+        primary key(mid,checked));
       create table if not exists deposit_rows(mid integer,happened text,account text,kind text,amount integer,
         seq integer,primary key(mid,happened,account,kind,amount,seq));
     """)
@@ -56,11 +58,12 @@ def collect(folder,cdp,mid,port,first):
             data=snapshot(page)
             resolve_mall_id(cdp,[],mid)
             checked=stamp()
-            with db:db.execute('insert into fund_view values(?,?,?,?,?,?,?)',(mid,checked,*data))
         with portal(cdp,mid,port,'资金限制','mms.pinduoduo.com') as page:
             rows=table(page,['限制原因','限制金额(元)'],2)
             resolve_mall_id(cdp,[],mid)
             with db:
+                db.execute('insert into fund_view values(?,?,?,?,?,?,?)',(mid,checked,*data))
+                db.execute('insert into fund_limit_checks values(?,?,?)',(mid,checked,len(rows)))
                 for n,(reason,v) in enumerate(rows):
                     require(reason and len(reason)<150,'限制原因异常')
                     db.execute('insert into fund_limits values(?,?,?,?,?)',(mid,checked,n,reason,None if v=='见限制说明' else amount(v)))
