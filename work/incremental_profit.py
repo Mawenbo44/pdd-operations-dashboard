@@ -252,10 +252,12 @@ def summarize(cache, db):
             d['refunds'] += 1
             refund_orders[closed].add(sn)
 
-    for date, sn, amount, kind, detail, desc in cache['bills'].values():
+    for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
         d = days[date]
         if cents(amount, signed=True) is None:
             d['unclassified'] = True
+        elif kind=='服务消费' and cache.get('service_decisions',{}).get(bid) in ('business','transfer'):
+            if cache['service_decisions'][bid]=='business':d['other']-=amount
         elif detail == '退款退优惠券':
             d['other'] -= amount
         elif kind in ('交易收入', '优惠券结算'):

@@ -144,6 +144,7 @@ def expense_table(cash_rows,days,inc):
         key={'技术服务费':'fee','技术服务费返还':'back','退款退券':'coupon','售后补偿':'service',
              '申诉补回':'credit','平台运费补贴与服务费':'freight','平台活动服务费':'event'}.get(cat)
         if cat.startswith('平台扣款'):key='penalty'
+        if cat.startswith('经营服务费'):key='business'
         if cat.startswith(('未分类','服务消费')):key='unknown'
         if key:totals[d][key]+=amount
     rows=[]
@@ -152,9 +153,9 @@ def expense_table(cash_rows,days,inc):
         detail=inc.get(d,{})
         known=detail.get('bill_ready') or detail.get('unclassified')
         parts=totals[d]
-        values=[parts[k] if known else None for k in ('fee','back','coupon','penalty','service','freight','event','credit','unknown')]
+        values=[parts[k] if known else None for k in ('fee','back','coupon','penalty','service','freight','event','credit','business','unknown')]
         rows.append([d,*values,row['fee'],row['other'],'已核账单' if detail.get('bill_ready') else '用途待核' if detail.get('unclassified') else '资金未齐'])
-    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 运费补偿¥ 活动服务¥ 申诉补回¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验'.split(),rows=rows)
+    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 运费补偿¥ 活动服务¥ 申诉补回¥ 经营服务费¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验'.split(),rows=rows)
 
 
 def item_tables(folder,mid,tables,data):

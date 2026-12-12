@@ -227,6 +227,32 @@ function shopRows(){
  return chosen().map(s=>{const v=summary([s]);return {shop:s.id,cells:[s.label,v.gmv,v.income,v.orders,v.spend,v.refund,v.profit,v.incomplete?'待核算':v.estimated?'预估':'已核算']}})
 }
 const tableUI=(title,search=true)=>panel(title,`<div class="grid"><table><thead id="heads"></thead><tbody id="body"></tbody></table></div><div class="pager" id="pager"></div>`,`<div class="tools">${search?'<input type="search" id="query" placeholder="搜索当前明细" aria-label="搜索当前明细">':''}<button id="download">${icon('export')} 导出</button></div>`);
+function purposeForm(item){
+ const info=item.service;
+ if(!info)return;
+ if(info.memo)$('details').insertAdjacentHTML('beforeend',line('核对依据',info.memo));
+ if(state.role!=='owner')return;
+ const form=document.createElement('form');form.className='review';
+ form.innerHTML='<h3>核对服务消费</h3><p>请根据平台服务订单或发票确认用途。经营支出按入账日扣一次，非经营支出不影响利润。暂时无法确认可直接关闭。</p>'+
+  '<label>实际用途<select name="purpose" required><option value="">请选择</option><option value="business">经营服务费</option><option value="transfer">非经营支出</option></select></label>'+
+  '<label>核对依据<input name="memo" maxlength="100" required placeholder="填写用途和依据，请勿填写个人信息"></label>'+
+  '<div class="row">'+(info.purpose?'<button type="button" class="text">撤销登记</button>':'<span></span>')+
+  '<button type="submit" class="primary">确认用途</button></div><p role="alert" class="loss"></p>';
+ form.elements.purpose.value=info.purpose||'';form.elements.memo.value=info.memo||'';
+ async function save(action){
+  for(const b of form.querySelectorAll('button'))b.disabled=true;
+  const body={action,bid:item.cells[9],signature:info.signature,revision:info.revision,purpose:form.elements.purpose.value,memo:form.elements.memo.value};
+  try{
+   await request('/shop/'+item.shop+'/desk/purpose',body);
+   $('dialog').close();await load();toast(action==='undo'?'已恢复为用途待核':'用途已确认，原始流水保持不变')
+  }catch(e){form.querySelector('[role=alert]').textContent=e.message}
+  finally{for(const b of form.querySelectorAll('button'))b.disabled=false}
+ }
+ form.onsubmit=e=>{e.preventDefault();save('post')};
+ const undo=form.querySelector('[type=button]');
+ if(undo)undo.onclick=()=>{if(confirm('撤销本笔用途核对并重新计算？'))save('undo')};
+ $('details').append(form)
+}
 function reviewForm(item){
  const [,day,ref,,mode,,,,recovery,extra]=item.cells,revision=item.revision;
  if(state.role!=='owner'||!['退货待核','补寄'].includes(mode))return;
@@ -288,6 +314,7 @@ function renderTable(fields,list,onrow,initial=''){
   dialog(label,detail);
   if(gid)for(const [page,key] of linked)$('product-'+key).onclick=()=>go(page,key,{view:String(gid),ids:[item.shop]});
   if(state.tab==='care')reviewForm(item);
+  if(item.service)purposeForm(item);
   for(const [id,p,k] of [['relatedPay','funds','receipts'],['relatedRefund','returns','returns']])if($(id))$(id).onclick=()=>go(p,k,{view:item.order,ids:[item.shop],lo:shift(today(),-89),hi:today()})
  }
  $('heads').onclick=e=>{const btn=e.target.closest('button[data-sort]');if(!btn)return;const n=Number(btn.dataset.sort);t.asc=n===t.sort?!t.asc:false;t.sort=n;t.page=0;paint()};
@@ -369,7 +396,7 @@ async function tableFor(shop,key){
  const a=byShop.get(shop.id);
  if(!a)throw Error('部分店铺数据未能读取，请刷新后重试');
  const daily=a.days.filter(x=>between(x.day));
- let f,rows;
+ let f,rows,reviews;
  if(dailyViews[key]){
   const [labels,keys]=dailyViews[key];f=columns(labels);
   rows=daily.map(d=>{const x={...d,adROI:ratio(d.adRevenue,d.spend),netROI:ratio(d.adNet,d.spend),ctr:ratio(d.clicks,d.views),adStatus:d.adStatus||'待补采',aov:ratio(d.gmv,d.orders),convert:ratio(d.buyers,d.uv),reason:d.gaps.join('、')||(d.estimated?'含预估':'已核算')};return keys.split(' ').map(k=>x[k])})
@@ -381,13 +408,14 @@ async function tableFor(shop,key){
   if(fullSet.has(key))tab=fullRows(await detail(shop,'items'),key,daily);
   else{
    const raw=await detail(shop,key==='charges'?'cash':key);
+   reviews=raw.serviceReviews;
    tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources'].includes(key)||between(x[0]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('%')?col(k.slice(0,-1),'percent'):k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }
  const index=f.findIndex(c=>c.t==='订单号');
  if(key==='care')return {f:f.slice(0,-1),rows:rows.map(cells=>({shop:shop.id,order:cells[index],cells:[shop.label,...cells.slice(0,-1)],revision:cells.at(-1)}))};
- return {f,rows:rows.map(cells=>({shop:shop.id,order:index>=0?cells[index]:null,cells:[shop.label,...cells]}))}
+ return {f,rows:rows.map(cells=>({shop:shop.id,order:index>=0?cells[index]:null,service:reviews&&Object.hasOwn(reviews,cells[8])?reviews[cells[8]]:null,cells:[shop.label,...cells]}))}
 }
 const messages={
  goods:'销售件数按成交日汇总，涉及退款的件数和金额按退款完成日汇总。售后金额取平台记录，商家承担额请查售后明细。',
@@ -396,8 +424,8 @@ const messages={
  fundchanges:'比较同一店铺相邻有效快照，按限制原因汇总。采集时间只表示何时观察到变化。金额未披露时留空，“本次未见”仍需在平台核实是否解除。',
  aging:'固定核对最近 90 天。仅列未见全额回款的订单，按成交日至今天计算账龄。退款订单另列，未确认的资金扣账不作实收冲减。',sources:'按近 89 个已结束经营日计算覆盖，记录时间为北京时间。历史资金与实时资金权限分别显示，成本暂缺会影响利润核算。',
  attribution:'推广交易额与净交易额取自官方推广分天报表，平台归因可能随退款变化。列表快照仅反映采集时可见的计划。',adproducts:'官方报表按日期和推广商品列示。全店托管不提供逐件分摊的花费，相关花费和单品投产比保留为空。',economics:'按成交日归集商品实收，扣同单退款、退券、售后净成本和商品成本，得到可承受推广费上限。保本实收投产倍数按实收除以上限，未分摊店铺级费用。',
- care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'前九项按实际资金方向列出，支出为负，收入为正。最后两列是利润表的扣减额。其他经营净扣款已冲抵申诉补回及回收价值，并包含售后额外成本。',
- top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。退款按原单归集，与按退款日统计的经营利润不同。',profits:'扣成本前余额已冲抵申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日期汇总成功退款。只要有一笔扣账待确认，该组扣账总额就留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 开始依次同步各店，11:35 补采延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。到账、扣费、退券和资金划转的口径不同，可按订单号追踪。'
+ care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'前十项按实际资金方向列出，支出为负，收入为正。最后两列是利润表的扣减额。其他经营净扣款已冲抵申诉补回及回收价值，并包含售后额外成本。',
+ top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。退款按原单归集，与按退款日统计的经营利润不同。',profits:'扣成本前余额已冲抵申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日期汇总成功退款。只要有一笔扣账待确认，该组扣账总额就留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 开始依次同步各店，11:35 补采延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
 };
 function dayBanner(a){
  const list=chosen(),bad=list.filter(s=>!byShop.has(s.id));

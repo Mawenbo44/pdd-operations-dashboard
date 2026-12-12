@@ -269,6 +269,14 @@ class ProfitTests(unittest.TestCase):
         self.assertIn('退款日报待核', day['gaps'])
         self.assertIsNone(day['profit'])
 
+    def test_service_consumption_requires_review_and_counts_once(self):
+        for purpose,amount in ((None,None),('business',2000),('transfer',0)):
+            self.cache(bills={'id':[self.day,'',-2000,'服务消费','服务消费','交易付款']},
+                       service_decisions={'id':purpose})
+            row=profit_store.data()['incremental']['days'][self.day]
+            self.assertEqual(row['other'],amount)
+            self.assertEqual(row['unclassified'],purpose is None)
+
     def test_manual_fee_does_not_hide_incomplete_or_unclassified_bills(self):
         self.cache(bill_days=[])
         day = profit_store.data()['selected'][self.day]

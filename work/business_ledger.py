@@ -199,6 +199,10 @@ def enrich(cache,folder,mid):
                         accepted.discard(row[1]);covered.discard(row[1]);continue
                     out['bills'][row[0]]=list(row[1:])
             out[key]=sorted(covered|accepted)
+        import service_expenses
+        choices=service_expenses.decisions(folder,mid)
+        out['service_decisions']={bid:service_expenses.match(choices,mid,bid,values)
+                                  for bid,values in out['bills'].items() if bid in choices}
         out['account_days']=ad_days(db,mid)
         if 'promotion_report' in tables:
             out['daily_ads']={d:v for d,v in db.execute(

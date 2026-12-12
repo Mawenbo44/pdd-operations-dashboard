@@ -3,6 +3,10 @@ from pathlib import Path
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import cash_review as cash
+import service_expenses as services
+import tempfile
+from contextlib import closing
+import aftercare
 
 
 class CashReview(unittest.TestCase):
@@ -32,6 +36,26 @@ class CashReview(unittest.TestCase):
         zero=self.sale[:6]+[1000,0]+self.sale[8:]
         self.assertIsNone(cash.subsidies([zero],[])['rows'][0][6])
         self.assertEqual(cash.subsidies([zero],[['2026-12-06','a',None,'订单回款',1000]])['rows'][0][6],0)
+
+    def test_review_scoped_to_unchanged_official_bill(self):
+        with tempfile.TemporaryDirectory() as folder:
+            values=['2026-12-05',None,-2000,'服务消费','服务消费','交易付款']
+            with closing(services.connect(folder)) as db,db:
+                db.execute('insert into bills values(1,?,?,?,?,?,?,?,?)',('x',*values,'{}'))
+            body=dict(bid='x',action='post',revision=0,memo='服务发票',purpose='business',
+                      signature=services.fingerprint(1,'x',values))
+            for wrong in (dict(memo=''),dict(signature='old'),dict(purpose='unverified')):
+                with self.assertRaises(ValueError):services.save(folder,1,dict(body,**wrong))
+            with self.assertRaises(ValueError):services.save(folder,2,body)
+            services.save(folder,1,body)
+            self.assertFalse(aftercare.reviews(folder,1))
+            with self.assertRaises(ValueError):services.save(folder,1,body)
+            choices=services.decisions(folder,1)
+            self.assertEqual(services.match(choices,1,'x',values),'business')
+            self.assertIsNone(services.match(choices,1,'x',values[:-1]+['other']))
+            self.assertFalse(services.decisions(folder,2))
+            services.save(folder,1,dict(body,action='undo',revision=1))
+            self.assertIsNone(services.match(services.decisions(folder,1),1,'x',values))
 
     def test_snapshot_completeness(self):
         d='2026-12-01'

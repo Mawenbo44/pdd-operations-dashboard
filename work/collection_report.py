@@ -35,10 +35,14 @@ def report(folder,mid,label):
         if {r[0] for r in db.execute('select distinct mall_id from detail_daily where mall_id>0')}!={mid}:
             raise ValueError('店铺身份不符')
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as source:
-            return build(db,mid,label,verified_promotion_days(source,mid))
+            import service_expenses
+            return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid))
 
 
-def build(db,mid,label,official):
+def build(db,mid,label,official,choices=None):
+    import service_expenses as services
+    choices=choices or {}
+    service_reviews={}
     now=dt.datetime.now(TZ)
     today=now.date()
     awaiting=str(today-dt.timedelta(days=1)) if now.hour<3 else None
@@ -131,6 +135,15 @@ def build(db,mid,label,official):
         bill_count[d]+=1
         cat=category(r['kind'],r['detail'],r['description'] or '')
         if sn and cat in ('订单回款','优惠券补贴'):by_sn[sn].append((d,cat,r['amount'],r['bid']))
+        if cat=='未分类' and r['kind']=='服务消费':
+            values=[r[k] for k in ('day','sn','amount','kind','detail','description')]
+            if services.eligible(values):
+                bid=r['bid']
+                choice=choices.get(bid,{})
+                purpose=services.match(choices,mid,bid,values)
+                if purpose:cat=services.LABELS[purpose]
+                service_reviews[bid]=dict(signature=services.fingerprint(mid,bid,values),
+                    revision=choice.get('revision',0),purpose=purpose,memo=choice.get('memo') if purpose else None)
         if cat=='未分类':
             missing[d].append('资金未分类')
             if r['kind']=='服务消费':cat='服务消费 · 用途待核'
@@ -154,6 +167,7 @@ def build(db,mid,label,official):
                 entry[9]='同单等额扣款，关联待确认'
             else:entry[9]='未唯一对应原扣款'
         entry.append(linked)
+    result['tables']['cash']['serviceReviews']=service_reviews
     cases=list(rows('cases'))
     refunded_sn=Counter()
     for item in cases:

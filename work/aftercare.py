@@ -32,6 +32,7 @@ def reviews(folder,mid):
     if not path.exists():return {}
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as c:
         c.row_factory=sqlite3.Row
+        if not c.execute("pragma table_info(review)").fetchone():return {}
         return {r['ref']:dict(r) for r in c.execute('select * from review where mid=? order by revision',(mid,))}
 
 
