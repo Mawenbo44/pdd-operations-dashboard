@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import closing
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET,csv,io,re
 def read(p):
@@ -18,46 +19,101 @@ def read(p):
     vals[k]=ss[int(v)] if cell.get('t')=='s' else ''.join(t.text or '' for t in cell.iter(ns+'t')) if cell.get('t')=='inlineStr' else v
    rows.append(vals)
   return [{name:r.get(k,'') for k,name in rows[0].items()} for r in rows[1:]]
-if __name__=='__main__':
- for p in Path('work/live-data/profit-reports').iterdir():
-  r=read(p);print(p.suffix,len(r),list(r[0]))
-  print({k:v for k,v in r[0].items() if any(x in k for x in ('时间','金额','数量','规格','状态','SKU','货款','费用'))})
+
+import datetime as dt
+import json
+from profit_store import connect, cash, shop
+
+TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+def save_orders(orders, lo, hi, expected_mid):
+    """A completed CSV is usable independently of the after-sales report."""
+    dt.date.fromisoformat(lo)
+    dt.date.fromisoformat(hi)
+    if lo > hi:
+        raise ValueError('订单日期范围无效')
+    full = {}
+    for row in orders:
+        sn = row['订单号'].strip()
+        if not sn or sn in full:
+            raise ValueError('订单号为空或重复，需核对多行金额分摊')
+        when = row['订单成交时间'].strip()
+        status = row['订单状态'].strip()
+        if not when and status not in ('待付款','已取消','待成交'):
+            raise ValueError('缺少成交时间')
+        day = dt.datetime.fromisoformat(when).date().isoformat() if when else None
+        amount = row['商家实收金额(元)'].strip()
+        qty = int(row['商品数量(件)'].strip())
+        if when and (not amount or qty <= 0):
+            raise ValueError('已成交订单缺少商家实收或有效件数')
+        full[sn] = (expected_mid,sn,sn,row['样式ID'].strip(),row['商品'],row['商品规格'],
+                    day,qty,cash(amount) if amount else None,when or None,row['商品id'].strip(),status)
+    with closing(connect()) as db, db:
+        if shop(db) != expected_mid:
+            raise ValueError('订单报表店铺不符')
+        previous = {r[0] for r in db.execute('select sn from p_sale where mid=? and day between ? and ?', (expected_mid,lo,hi))}
+        if previous - full.keys() or any(not full[sn][6] for sn in previous):
+            raise ValueError('订单报表缺少历史成交单，保留上次快照')
+        db.executemany('''insert or replace into p_sale
+            (mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status)
+            values (?,?,?,?,?,?,?,?,?,?,?,?)''',full.values())
+        db.execute('insert or replace into p_loaded values(?,?,?,?,?)',
+                   (expected_mid,'orders',lo,hi,len(full)))
+    print('官方订单行数',len(full),'已成交',sum(bool(x[6]) for x in full.values()),flush=True)
+
+
+def refund_row(mid, key, row):
+    from incremental_profit import day_of
+    sn = str(row.get('orderSn') or '').strip()
+    status = str(row.get('afterSalesTitle') or '').split('，')[-1].strip()
+    amount = row.get('refundAmount')
+    if not key or not sn or not status or type(amount) is not int or amount < 0:
+        raise ValueError('售后编号、状态或退款金额无效')
+    day = day_of(row['closeTime']) if status == '退款成功' else None
+    return (mid,key,sn,status,day,amount,row.get('afterSalesTypeName') or '')
+
+
+def save_refunds(db, mid, rows, lo, hi):
+    """Called inside the same transaction as the verified paginated source."""
+    if shop(db) != mid:
+        raise ValueError('售后报表店铺不符')
+    values = [refund_row(mid,k,v) for k,v in rows.items()]
+    for _,key,sn,status,day,amount,_ in values:
+        old = db.execute('select sn,status,day,cents from p_ref where mid=? and ref=?',(mid,key)).fetchone()
+        if old and (sn != old[0] or old[2] and (day,amount) != (old[2],old[3])):
+            raise ValueError('已确认退款发生变化，保留上次快照并等待复核')
+    db.executemany('insert or replace into p_ref values(?,?,?,?,?,?,?)', values)
+    db.execute('insert or replace into p_loaded values(?,?,?,?,?)',(mid,'refunds',lo,hi,len(values)))
+
+
 def import_reports(directory,order_lo,order_hi,ref_lo,ref_hi):
- from profit_store import connect,cash,shop
- import json,datetime as dt
- from collections import Counter
- folder=Path(directory)
- orders=read(max(folder.glob('*.csv'),key=lambda p:p.stat().st_mtime))
- refunds=read(max(folder.glob('*.xlsx'),key=lambda p:p.stat().st_mtime))
- with connect() as c:
-  mid=shop(c)
-  full=[]
-  seen=Counter()
-  for r in orders:
-   sn=r['订单号'].strip()
-   sku=r['样式ID'].strip()
-   seen[sn]+=1
-   if seen[sn]>1:raise ValueError('报表出现重复订单，需核对多行金额分摊后再导入')
-   when=r['订单成交时间'].strip()
-   if not when and r['订单状态'] not in ('待付款','已取消'):raise ValueError('缺少成交时间')
-   if when:dt.datetime.fromisoformat(when)
-   full.append((mid,sn,sn,sku,r['商品'],r['商品规格'],when[:10] or None,int(r['商品数量(件)'].strip()),cash(r['商家实收金额(元)'].strip() or '0'),when or None,r['商品id'].strip(),r['订单状态']))
-  c.executemany('insert or replace into p_sale values(?,?,?,?,?,?,?,?,?,?,?,?)',full)
-  c.execute('insert or replace into p_loaded values(?,?,?,?,?)',(mid,'orders',order_lo,order_hi,len(full)))
-  online={}
-  if c.execute("select 1 from sqlite_master where name='profit_source'").fetchone():
-   online={k:json.loads(v) for k,v in c.execute("select id,data from profit_source where shop=? and kind='refunds'",(mid,))}
-  unique={}
-  for r in refunds:
-   key=r['售后编号'].strip()
-   if key in unique:raise ValueError('重复售后编号')
-   amount=cash(r['退款金额']); status=r['售后状态'].strip()
-   x=online.get(key,{})
-   stamp=x.get('closeTime')
-   when=None
-   if status=='退款成功' and stamp and '退款成功' in x.get('afterSalesTitle','') and str(x['orderSn'])==r['订单编号'].strip() and x['refundAmount']==amount:
-    when=dt.datetime.fromtimestamp(stamp/(1000 if stamp>10**12 else 1),dt.timezone(dt.timedelta(hours=8))).date().isoformat()
-   unique[key]=(mid,key,r['订单编号'].strip(),status,when,amount,r['退款类型'])
-  c.executemany('insert or replace into p_ref values(?,?,?,?,?,?,?)',unique.values())
-  c.execute('insert or replace into p_loaded values(?,?,?,?,?)',(mid,'refunds',ref_lo,ref_hi,len(unique)))
-  print('orders, paid, refunds, confirmed success dates:',len(full),sum(bool(x[6]) for x in full),len(unique),sum(bool(x[4]) for x in unique.values()))
+    """Legacy offline imports. Unmatched dates are never guessed from creation time."""
+    folder = Path(directory)
+    with closing(connect()) as db:
+        mid = shop(db)
+    save_orders(read(max(folder.glob('*.csv'),key=lambda p:p.stat().st_mtime)), order_lo,order_hi,mid)
+    refunds = read(max(folder.glob('*.xlsx'),key=lambda p:p.stat().st_mtime))
+    with closing(connect()) as db, db:
+        seen = set()
+        has_source = db.execute("select 1 from sqlite_master where name='profit_source'").fetchone()
+        for r in refunds:
+            key, sn = r['售后编号'].strip(), r['订单编号'].strip()
+            if not key or not sn or key in seen:
+                raise ValueError('售后编号缺失或重复')
+            seen.add(key)
+            amount, status = cash(r['退款金额']),r['售后状态'].strip()
+            day = None
+            if status == '退款成功' and has_source:
+                src = db.execute("select data from profit_source where shop=? and kind='refunds' and id=?",(mid,key)).fetchone()
+                if src:
+                    x = json.loads(src[0])
+                    if x.get('closeTime') and str(x.get('orderSn')) == sn and x.get('refundAmount') == amount:
+                        day = refund_row(mid,key,x)[4]
+            old = db.execute('select sn,day,cents from p_ref where mid=? and ref=?',(mid,key)).fetchone()
+            if old and old[1]:
+                if (sn,amount,status) != (old[0],old[2],'退款成功') or (day and day != old[1]):
+                    raise ValueError('售后数据冲突，请复核')
+                day = old[1]
+            db.execute('insert or replace into p_ref values(?,?,?,?,?,?,?)',(mid,key,sn,status,day,amount,r['退款类型']))
+        # An offline file alone does not prove which days were fully exported.

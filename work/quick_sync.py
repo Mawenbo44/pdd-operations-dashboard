@@ -80,4 +80,9 @@ def run(today_only=False):
     finally:cdp.close();db.close()
 if __name__=='__main__':
     import sys
-    run('--today' in sys.argv)
+    import os
+    if os.environ.get('PDD_ACCOUNT_DIR'):
+        from incremental_collect import run as update_finance
+        update_finance()
+    else:
+        run('--today' in sys.argv)

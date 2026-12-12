@@ -1,6 +1,6 @@
 """Local account registry. Business data and browser profiles live in separate directories."""
 import json,os,socket,sqlite3,subprocess,sys,threading,time,uuid
-from contextlib import closing
+from contextlib import closing,contextmanager
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -29,6 +29,17 @@ def get(key):
 def update(key,status,message,mall=None):
     with closing(db()) as c,c:
         c.execute('update accounts set status=?,message=?,mall=coalesce(?,mall) where id=?',(status,message,mall,key))
+@contextmanager
+def account_operation(directory):
+    if os.name!='posix' or directory is None:
+        yield
+        return
+    import fcntl
+    with (Path(directory)/'operation.lock').open('a+b') as lockfile:
+        try:fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError('店铺正在采集或登录，请稍后重试') from None
+        yield
+
 def environment(row):
     directory=BASE/row['id']
     directory.mkdir(exist_ok=True)
@@ -45,6 +56,19 @@ def available(start,used):
             except OSError:continue
     raise ValueError('没有可用的本地端口')
 def bind(row, login=None, after_ready=None):
+    directory=environment(row)['PDD_ACCOUNT_DIR']
+    try:
+        with account_operation(directory):
+            bind_account(row,login)
+    except ValueError as err:
+        update(row['id'],'ready' if row.get('mall') else 'retry',str(err))
+        return
+    if after_ready:
+        try:
+            if get(row['id'])['status']=='ready':after_ready(row)
+        except Exception:update(row['id'],'ready','已绑定，可进入看板点击全量对账。')
+
+def bind_account(row,login):
     key=row['id'];env=environment(row)
     try:
         result=login(row,env) if login else cli(env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
@@ -53,6 +77,7 @@ def bind(row, login=None, after_ready=None):
         result=cli(env,['sync','新店铺'],360)
         mall=str(result.get('mall_id') or '')
         if not result.get('ok') or not mall.isdigit() or int(mall)<=0:raise ValueError('未核实店铺身份，请继续绑定')
+        if row.get('mall') and str(row['mall'])!=mall:raise ValueError('登录的店铺与原绑定店铺不符')
         clean=dict(os.environ);clean.pop('PDD_ACCOUNT_DIR',None)
         main=cli(clean,['list'],20)
         with LOCK:
@@ -60,23 +85,39 @@ def bind(row, login=None, after_ready=None):
                 raise ValueError('该店铺已绑定，请使用原有看板；添加其他店铺请用新的账号名称')
             update(key,'binding','正在生成独立店铺看板',mall)
         cli(env,['report'],60)
-        update(key,'ready','已绑定，正在启动首次采集' if after_ready else '已绑定；首次使用请在店铺首页执行全量对账',mall)
-        if after_ready:
-            try: after_ready(row)
-            except Exception: update(key,'ready','已绑定。首次采集启动失败，可进入看板点击全量对账。',mall)
+        update(key,'ready','已绑定，可进入看板执行全量对账',mall)
     except Exception as e:
         update(key,'retry',str(e) if isinstance(e,ValueError) and not isinstance(e,json.JSONDecodeError) else '绑定未完成，请检查商家登录窗口并重试')
+def remove_account(key):
+    with LOCK, closing(db()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT * FROM accounts WHERE id=?',(key,)).fetchone()
+        if row is None:
+            return
+        if row['status'] not in ('ready','retry'):
+            raise ValueError('请在店铺绑定结束后再删除')
+        directory=BASE/row['id']
+        with account_operation(directory if directory.is_dir() else None):
+            c.execute('CREATE TABLE IF NOT EXISTS removed_accounts AS SELECT * FROM accounts WHERE 0')
+            c.execute('INSERT INTO removed_accounts SELECT * FROM accounts WHERE id=?',(key,))
+            c.execute('DELETE FROM accounts WHERE id=?',(key,))
+            c.commit()
+
 def add(label,key=None,worker=None):
     with LOCK:
         if key:
             r=get(key)
-            if r['status']!='retry':raise ValueError('当前状态无需重新绑定')
-            update(key,'binding','请在专用浏览器中登录')
+            if r['status'] not in ('ready','retry'):raise ValueError('当前状态无需重新绑定')
+            with closing(db()) as c,c:
+                if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status IN ('ready','retry')",(key,)).rowcount:
+                    raise ValueError('店铺状态已变更，请刷新列表')
         else:
             if not isinstance(label,str) or not 1<=len(label.strip())<=40 or any(ord(c)<32 for c in label):raise ValueError('请输入 1 至 40 字的账号名称')
             label=label.strip();key=uuid.uuid4().hex
             with closing(db()) as c,c:
                 used={p for row in c.execute('select port,chrome from accounts') for p in row}
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_accounts'").fetchone():
+                    used.update(p for row in c.execute('SELECT port,chrome FROM removed_accounts') for p in row)
                 if c.execute('select 1 from accounts where label=?',(label,)).fetchone():raise ValueError('账号名称已存在')
                 c.execute('insert into accounts values(?,?,?,?,?,?,?)',(key,label,available(18800,used),available(19230,used),'binding','请在专用浏览器中登录',None))
         threading.Thread(target=worker or bind,args=(get(key),),daemon=True).start()

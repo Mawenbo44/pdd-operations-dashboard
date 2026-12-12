@@ -9,3 +9,6 @@ work/accounts/
 .runtime/
 .venv/
 *.log
+work/live-data/
+outputs/live-cockpit.html
+outputs/sync-status.json

@@ -11,6 +11,9 @@ from urllib.parse import urlsplit
 
 import account_manager as accounts
 import web_binding
+import profit_store
+import sqlite3
+from urllib.parse import parse_qs
 
 ORIGIN = os.environ.get("PDD_WEB_ORIGIN", "https://pdd.aitianhui.cn")
 READ = {"/", "/profit", "/profit/data", "/today", "/today/data", "/status"}
@@ -53,6 +56,32 @@ def empty_dashboard():
     return template.replace("__DASHBOARD_DATA__", json.dumps(data))
 
 
+def overview(day):
+    items=[]
+    for row in accounts.listing():
+        if row['status']!='ready' or not re.fullmatch('[a-f0-9]{32}',row['id']):
+            continue
+        folder=accounts.BASE/row['id']
+        item=dict(id=row['id'],label=row['label'],profit=None,orders=None,income=None,refund=None,
+                  spend=None,gaps=['未采集该日数据'],estimated=False)
+        try:
+            data=profit_store.data(folder,row['mall'])
+            summary=data['selected'].get(day)
+            if summary:
+                item.update({k:summary.get(k) for k in ('income','cost','refund','spend','orders','fee','other','profit','estimated','gaps')})
+            item['stamp']=data['incremental']['stamp']
+            state=folder/'sync-status.json'
+            if state.exists():
+                info=json.loads(state.read_text(encoding='utf8'))
+                item['sync']=info.get('message','')
+        except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+            item['gaps']=['店铺数据暂不可用，请核对绑定和同步状态']
+        items.append(item)
+    ready=bool(items) and all(type(r['profit']) is int and not r['gaps'] for r in items)
+    return dict(day=day,shops=items,total=sum(r['profit'] for r in items) if ready else None,
+                estimated=any(r['estimated'] for r in items))
+
+
 class Gateway(BaseHTTPRequestHandler):
     def send(self, status, body, kind="text/html; charset=utf-8"):
         if isinstance(body,str):
@@ -66,12 +95,18 @@ class Gateway(BaseHTTPRequestHandler):
 
     def dispatch(self):
         path = urlsplit(self.path).path
+        if self.command=="GET" and path=="/accounts/overview":
+            try:
+                day=datetime.date.fromisoformat(parse_qs(urlsplit(self.path).query)['day'][0])
+            except (ValueError,KeyError):
+                return self.send_error(400)
+            return self.send(200,json.dumps(overview(str(day)),allow_nan=False),'application/json')
         if self.command=="GET" and path=="/accounts/data":
             rows=accounts.listing()
             for row in rows:
                 row["window"]=row["status"]=="binding" and (web_binding.SOCKET_DIR/(row["id"]+".sock")).is_socket()
             return self.send(200,json.dumps(rows),"application/json")
-        if self.command=="POST" and path=="/accounts/add":
+        if self.command=="POST" and path in ("/accounts/add","/accounts/remove"):
             if self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Dashboard")!="sync":
                 return self.send_error(403)
             try:
@@ -81,6 +116,11 @@ class Gateway(BaseHTTPRequestHandler):
                 if not isinstance(body,dict): raise ValueError("请求无效")
                 key=body.get("id")
                 if key is not None and not re.fullmatch("[0-9a-f]{32}",str(key)): raise ValueError("账号无效")
+                if path=="/accounts/remove":
+                    if not isinstance(key,str) or not re.fullmatch("[0-9a-f]{32}",key):
+                        raise ValueError("账号无效")
+                    accounts.remove_account(key)
+                    return self.send(200,"{}","application/json")
                 with accounts.LOCK:
                     if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("请先完成当前店铺绑定")
                     key=accounts.add(body.get("label"),key,worker=web_binding.worker)
@@ -90,13 +130,13 @@ class Gateway(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/accounts":
             return self.send(200,entry())
         if self.command == "GET" and path == "/":
-            ready = [r for r in accounts.listing() if r["status"] == "ready"]
-            if len(ready) == 1 and re.fullmatch("[a-f0-9]{32}",ready[0]["id"]):
+            shops = accounts.listing()
+            if len(shops) == 1 and shops[0]["status"] == "ready" and re.fullmatch("[a-f0-9]{32}",shops[0]["id"]):
                 self.send_response(303)
-                self.send_header("Location","/shop/"+ready[0]["id"]+"/")
+                self.send_header("Location","/shop/"+shops[0]["id"]+"/")
                 self.end_headers()
                 return
-            return self.send(200,entry() if ready else empty_dashboard())
+            return self.send(200,entry() if shops else empty_dashboard())
         match = re.fullmatch(r"/shop/([a-f0-9]{32})(/.*)",path)
         if not match:
             return self.send_error(404)

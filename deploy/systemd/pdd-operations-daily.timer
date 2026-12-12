@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily store reconciliation at 07:20 China time
+
+[Timer]
+OnCalendar=*-*-* 07:20:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

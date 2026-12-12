@@ -1,16 +1,132 @@
 """Build an offline multi-shop dashboard from verified SQLite rows."""
 import datetime as dt
+from collections import Counter, defaultdict
+from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
 import sys
+import tempfile
 
 import detail_store as DS
+from profit_calc import cents, count, valid_coverage, yuan
 
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT/'work/skills/pdd-sync-shop/scripts'))
 import chrome_manager as CM
+
+
+def order_details(c, tables, captured):
+    """Keep captured orders, with the official report taking priority per shop/order."""
+    orders = {}
+    for row in captured:
+        row['origin'] = '文件导入' if row.get('source') == 'CSV import' else '页面采集'
+        orders[row['mall_id'], row['order_sn']] = row
+    if 'p_sale' not in tables:
+        return list(orders.values())
+
+    # Some older databases predate the optional trade time and product fields.
+    columns = {r[1] for r in c.execute('PRAGMA table_info(p_sale)')}
+    optional = ','.join(k if k in columns else 'NULL AS ' + k
+                        for k in ('trade_time', 'goods_id', 'status'))
+    for r in c.execute(f"""SELECT mid, sn, day, goods, spec, qty, income, {optional}
+                           FROM p_sale WHERE mid > 0 AND day IS NOT NULL"""):
+        key = (r['mid'], r['sn'])
+        row = orders.setdefault(key, dict(mall_id=r['mid'], order_sn=r['sn']))
+        row.update(origin='对账报表', order_time=r['trade_time'] or r['day'],
+                   paid_yuan=None if r['income'] is None else r['income'] / 100)
+        for dest, source in [('goods_id', 'goods_id'), ('goods_name', 'goods'),
+                             ('sku_spec', 'spec'), ('quantity', 'qty'), ('status', 'status')]:
+            if r[source] not in (None, ''):
+                row[dest] = r[source]
+    return list(orders.values())
+
+
+def day_checks(c, tables, daily, promotion, coverage, cache=None):
+    """Compare the available sources per shop/day without inferring zeros from absence."""
+    checks = {(r['mall_id'], r['day'], r['kind']): r for r in coverage}
+    ad_count = Counter((r['mall_id'], r['date']) for r in promotion)
+    no_spend = {(r['mall_id'], r['date']) for r in promotion if yuan(r['spend_yuan']) is None}
+    days = set(daily) | set(ad_count) | {(m, d) for m, d, _ in checks}
+    reports = defaultdict(list)
+    if 'p_loaded' in tables:
+        for m, kind, lo, hi in c.execute("SELECT mid,kind,lo,hi FROM p_loaded WHERE mid>0 AND lo<=hi AND rows>=0"):
+            reports[m, kind].append((lo, hi))
+            days.update(((m, lo), (m, hi)))
+    counts = {}
+    if 'p_sale' in tables:
+        counts = {(m, d): n for m, d, n in c.execute("""SELECT mid,day,
+                    CASE WHEN count(*)=count(DISTINCT nullif(sn,'')) THEN count(*) END
+                    FROM p_sale WHERE mid>0 AND day IS NOT NULL GROUP BY mid,day""")}
+    refunds = defaultdict(int)
+    refund_orders = defaultdict(set)
+    invalid = set()
+    if 'p_ref' in tables:
+        if cache:
+            from incremental_profit import refund_records
+            records = refund_records(cache, c)
+        else:
+            records = (dict(r) for r in c.execute("SELECT * FROM p_ref WHERE mid>0 AND day IS NOT NULL"))
+        for item in records:
+            if not item['day']:
+                continue
+            key = (item['mid'], item['day'])
+            if (item.get('conflict') or item['status'] != '退款成功' or
+                    not item['sn'] or cents(item['cents']) is None):
+                invalid.add(key)
+                continue
+            refunds[key] += item['cents']
+            refund_orders[key].add(item['sn'])
+    if cache:
+        from incremental_profit import refund_coupon_offsets
+        for day, amount in refund_coupon_offsets(cache,c).items():
+            refunds[cache['mid'],day] -= amount
+    days.update(counts)
+    days.update(refunds)
+    days.update(invalid)
+
+    def result(ok, label):
+        return {'ok': ok, 'label': label}
+
+    def collected(kind, n, valid):
+        run = checks.get((mid, day, kind))
+        if not run:
+            return result(False, '旧数据待复核' if n else '缺采集记录')
+        if run['status'] != 'complete':
+            return result(False, {'failed': '采集失败', 'partial': '部分采集',
+                                  'imported': '导入待核'}.get(run['status'], '待核'))
+        if not run['settled']:
+            return result(False, '待日终补采')
+        if not valid_coverage(run, n) or not valid:
+            return result(False, '条数或字段待核')
+        return result(True, '已采集' if kind == 'daily' else f'已采集 {n} 条')
+
+    def compare(kind, source, expected, actual):
+        if source not in tables or not any(lo <= day <= hi for lo, hi in reports[mid, kind]):
+            return result(False, '缺报表覆盖')
+        if not report['ok'] or expected is None:
+            return result(False, '待日报核对')
+        if kind == 'refunds':
+            if key in invalid:
+                return result(False, '售后状态或金额待核')
+            if raw.get('rf_cnt') is not None and count(raw['rf_cnt']) != len(refund_orders[key]):
+                return result(False, '退款单数不符')
+        if expected != actual:
+            return result(False, '笔数不符' if kind == 'orders' else '金额不符')
+        return result(True, '笔数相符' if kind == 'orders' else '金额相符')
+
+    rows = []
+    for mid, day in sorted(days):
+        key = mid, day
+        raw = daily.get(key, {})
+        paid, refunded = count(raw.get('pay_cnt')), yuan(raw.get('rf_amt'))
+        valid = not raw.get('legacy') and None not in (paid, refunded, yuan(raw.get('pay_amt')))
+        report = collected('daily', int(bool(raw)), valid)
+        rows.append(dict(mall_id=mid, day=day, daily=report,
+                         promotion=collected('promotion', ad_count[key], key not in no_spend),
+                         orders=compare('orders', 'p_sale', paid, counts.get(key, 0)),
+                         refunds=compare('refunds', 'p_ref', refunded, refunds.get(key, 0))))
+    return rows
 
 
 def payload(c):
@@ -25,17 +141,20 @@ def payload(c):
     mapping={'pay_amt':'payOrdrAmt','pay_cnt':'payOrdrCnt','pay_usr_cnt':'payOrdrUsrCnt',
              'uv_rto':'payUvRto','rf_amt':'sucRfOrdrAmt1d','rf_cnt':'sucRfOrdrCnt1d','fav_cnt':'mallFavCnt'}
     for row in rows('detail_daily'):
-        raw=json.loads(row['payload'])
+        try:
+            raw=json.loads(row['payload'])
+        except (ValueError, TypeError):
+            raw={}
+        if not isinstance(raw,dict) or raw.get('stateDate',row['state_date'])!=row['state_date']:
+            raw={}
         daily[(row['mall_id'],row['state_date'])]={'mall_id':row['mall_id'],'state_date':row['state_date'],
              'legacy':False,**{key:raw.get(source) for key,source in mapping.items()}}
     data={kind:rows('detail_'+kind) for kind in DS.KINDS}
-    if 'p_sale' in tables:
-        full=[dict(r) for r in c.execute("SELECT mid AS mall_id,sn AS order_sn,trade_time AS order_time,goods_id,goods AS goods_name,spec AS sku_spec,qty AS quantity,income/100.0 AS paid_yuan,status FROM p_sale WHERE day IS NOT NULL")]
-        data['orders']=full
+    data['orders']=order_details(c, tables, data['orders'])
+    coverage = c.execute("""SELECT mall_id,kind,day,status,row_count,
+                            date(updated_at,'+8 hours')>day AS settled
+                            FROM detail_coverage WHERE mall_id>0""") if 'detail_coverage' in tables else []
     runs=rows('detail_runs')
-    if 'p_loaded' in tables:
-        for rec in c.execute("select mid,lo,hi,rows from p_loaded where kind='orders'"):
-            runs.append(dict(id=10**12,mall_id=rec[0],kind='orders',status='imported',row_count=rec[3],scope=rec[1]+' 至 '+rec[2],message='官方订单对账报表，详情展示已成交记录',finished_at=None))
     for row in [*daily.values(),*runs,*[r for group in data.values() for r in group]]:
         mid=row['mall_id']
         shops.setdefault(mid,{'mall_id':mid,'label':f'店铺 {mid}'})
@@ -45,21 +164,53 @@ def payload(c):
         if key not in latest or row['id']>latest[key]['id']:
             latest[key]=row
     stamps={r['mall_id']:r['latest'] for r in c.execute('SELECT mall_id,MAX(collected_at) latest FROM sync_snapshot WHERE mall_id>0 GROUP BY mall_id')} if 'sync_snapshot' in tables else {}
-    quick=[dict(r) for r in c.execute("select ordered,sn,goods,spec,qty,status from quick_order where mid=? order by ordered desc limit 100",(next(iter(shops)),))] if 'quick_order' in tables and shops else []
+    quick=[]
+    if 'quick_order' in tables:
+        for mid in shops:
+            quick.extend(dict(r) for r in c.execute("select mid mall_id,ordered,sn,goods,spec,qty,status from quick_order where mid=? order by ordered desc limit 100",(mid,)))
+    cache = None
+    if os.getenv('PDD_ACCOUNT_DIR') and len(shops)==1:
+        from incremental_profit import read_cache
+        mid = next(iter(shops))
+        cache = read_cache(Path(os.environ['PDD_ACCOUNT_DIR']), mid)
+        if cache:
+            if 'quick' in cache:
+                quick = [dict(r, mall_id=mid) for r in cache['quick']]
+            # A recent sale can precede the downloadable report by a day.
+            # Keep it visible with an estimate label, never as proof of coverage.
+            existing = {r['order_sn'] for r in data['orders']}
+            recent = {r['sn']: r for r in quick}
+            for sn, (day, cents, gid, spec, qty) in cache.get('sales', {}).items():
+                if sn in existing:
+                    continue
+                row = recent.get(sn, {})
+                data['orders'].append(dict(mall_id=mid, order_sn=sn, order_time=day,
+                    goods_id=gid, goods_name=row.get('goods'), sku_spec=spec, quantity=qty,
+                    paid_yuan=cents / 100 if type(cents) is int else None,
+                    status=row.get('status'), origin='增量预估'))
+    checks=day_checks(c, tables, daily, data['promotion'], coverage, cache)
+    for row in checks:
+        mid=row['mall_id']
+        shops.setdefault(mid,{'mall_id':mid,'label':f'店铺 {mid}'})
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
     today_orders=[]
     if {'p_loaded','p_sale','p_ref'} <= tables:
         for mid in shops:
-            loaded={r[0] for r in c.execute("select kind from p_loaded where mid=? and lo<=? and hi>=?",(mid,today,today))}
+            verified=next((r for r in checks if r['mall_id']==mid and r['day']==today), None)
+            if not verified:
+                continue
             orders,income=c.execute("select count(distinct sn),case when count(income)=count(*) then coalesce(sum(income),0) end from p_sale where mid=? and day=?",(mid,today)).fetchone()
-            refund=c.execute("select coalesce(sum(cents),0) from p_ref where mid=? and day=?",(mid,today)).fetchone()[0]
-            today_orders.append(dict(mall_id=mid,day=today,orders=orders if 'orders' in loaded else None,income=income if 'orders' in loaded else None,refund=refund if 'refunds' in loaded else None))
-    return dict(today_orders=today_orders,quick=quick,shops=list(shops.values()),daily=list(daily.values()),runs=list(latest.values()),
+            refund=c.execute("select coalesce(sum(cents),0) from p_ref where mid=? and day=? and status='退款成功'",(mid,today)).fetchone()[0]
+            today_orders.append(dict(mall_id=mid,day=today,orders=orders if verified['orders']['ok'] else None,
+                                     income=income if verified['orders']['ok'] else None,
+                                     refund=refund if verified['refunds']['ok'] else None))
+    return dict(checks=checks,today_orders=today_orders,quick=quick,shops=list(shops.values()),daily=list(daily.values()),runs=list(latest.values()),
                 snapshot_times=stamps,generated_at=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds'),**data)
 
 
 def main():
-    with DS.connect() as c:
+    with closing(DS.connect()) as c, c:
+        c.execute('BEGIN')
         data=payload(c)
     if not data['shops']:
         raise SystemExit('No verified shop data available')
@@ -71,7 +222,14 @@ def main():
         template=template.replace('<h1>多店经营驾驶舱</h1>','<h1>'+escape(os.environ['PDD_ACCOUNT_LABEL'])+' · 店铺经营看板</h1>')
     html=template.replace('__DASHBOARD_DATA__',encoded)
     out=Path(os.environ['PDD_ACCOUNT_DIR'])/'dashboard.html' if os.getenv('PDD_ACCOUNT_DIR') else ROOT/'outputs/live-cockpit.html'
-    out.write_text(html,encoding='utf-8')
+    # A concurrent request should see either the old or the complete new snapshot.
+    temp = tempfile.NamedTemporaryFile(dir=out.parent, delete=False, mode='w', encoding='utf-8')
+    try:
+        with temp:
+            temp.write(html)
+        os.replace(temp.name, out)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
     print(json.dumps({'ok':True,'report':str(out),'shops':len(data['shops']),
                       'rows':{kind:len(data[kind]) for kind in ('daily',*DS.KINDS)},
                       'note':'Missing/partial sections are labelled; unverified shop records excluded'},ensure_ascii=False))

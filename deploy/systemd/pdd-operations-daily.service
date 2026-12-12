@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconcile bound PDD stores in sequence
+After=pdd-native-web.service
+Requires=pdd-native-web.service
+
+[Service]
+Type=oneshot
+User=pdd-dashboard
+Group=pdd-dashboard
+WorkingDirectory=/var/lib/pdd-dashboard/pdd-dashboard
+ExecStart=/var/lib/pdd-dashboard/pdd-dashboard/.runtime/bin/python work/daily_sync.py
+TimeoutStartSec=6h
+UMask=0077

@@ -1,14 +1,33 @@
-"""Refresh official order and after-sale reports in the verified merchant browser."""
+"""Refresh official order reports in the verified merchant browser."""
 import datetime as dt
-import os,sys,time,tempfile,json,re
+import tempfile,re
 from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
-from profit_collect import ROOT,DATA,TZ,CM,run as collect_refund_dates
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+from profit_collect import DATA,TZ,CM
 from cdp_collect import CDP,find_pdd_page,resolve_mall_id
-from profit_import import import_reports,read
+from profit_import import save_orders,read
 
-def refresh(reuse_orders=False):
+def report_range(text, now):
+    """Only use a recent whole-store report; exclude both partial boundary days."""
+    stamp = r'(\d{4}-\d\d-\d\d \d\d:\d\d)'
+    generated = re.search(r'生成报表时间[：:]\s*'+stamp, text)
+    window = re.search(r'拼单成功时间\s*'+stamp+r'\s*到\s*'+stamp,text)
+    if not generated or not window or not re.search(r'订单状态\s*全部\s*售后状态\s*全部',text):
+        raise ValueError('未确认本次订单报表的生成时间、日期或全店范围')
+    if any(not re.search(label+r'\s*全部',text) for label in ('商品ID','订单编号')):
+        raise ValueError('订单导出存在额外筛选')
+    created = dt.datetime.fromisoformat(generated[1]).replace(tzinfo=TZ)
+    start,end = (dt.datetime.fromisoformat(x).replace(tzinfo=TZ) for x in window.groups())
+    if not -60 <= (now-created).total_seconds() <= 900 or not -60 <= (now-end).total_seconds() <= 1200:
+        raise ValueError('官方报表已过期，未覆盖历史数据')
+    lo,hi = start.date()+dt.timedelta(days=1),end.date()-dt.timedelta(days=1)
+    if lo>hi:
+        raise ValueError('缺少完整经营日')
+    return str(lo),str(hi)
+
+
+def refresh():
  shop=CM.find_shop('新店铺')
  CM.ensure_chrome(shop)
  mid=shop['mall_id']
@@ -42,8 +61,10 @@ def refresh(reuse_orders=False):
     c.detach()
   try:
    o=new('/orders/list')
-   o.locator('table tbody tr').first.wait_for(timeout=20000)
+   o.get_by_text('全部订单(近3个月)',exact=True).last.wait_for(timeout=20000)
    o.wait_for_timeout(1800)
+   notice=o.locator('[data-testid="beast-core-modal"]:visible [data-testid*="close"]:visible')
+   if notice.count()==1: notice.first.click(timeout=3000)
    with o.expect_response(lambda r:urlsplit(r.url).path.endswith('/recentOrderList') and (r.request.post_data_json or {}).get('orderType')==0) as request:
     click(o,'全部订单(近3个月)')
    expected=request.value.json()['result']['totalItemNum']
@@ -54,31 +75,27 @@ def refresh(reuse_orders=False):
    o.wait_for_timeout(750)
    if tip.is_visible():tip.click()
    click(o,'对账报表')
-   if reuse_orders:
-    report=new('/orders/exportExcel')
-   else:
-    with ctx.expect_page(timeout=30000) as child:click(o,'生成报表')
+   try:
+    with ctx.expect_page(timeout=15000) as child:click(o,'生成报表')
     report=child.value;pages.append(report)
+   except PlaywrightTimeout:
+    # A recently completed export can be reused only after range and total checks.
+    report=new('/orders/exportExcel')
    report.wait_for_url('**/orders/exportExcel**')
    report.get_by_text('下载报表',exact=True).first.wait_for(timeout=180000)
    report.wait_for_function("()=>!document.body.innerText.includes('报表生成中')",timeout=180000)
-   download(report,report.get_by_text('下载报表',exact=True).first,'.csv')
-   if len(read(next(folder.glob('*.csv'))))!=expected:
+   button=report.get_by_text('下载报表',exact=True).first
+   card=button.locator('xpath=ancestor::*[contains(., "拼单成功时间") and contains(., "生成报表时间")][1]')
+   lo,hi=report_range(card.inner_text(),dt.datetime.now(TZ))
+   download(report,button,'.csv')
+   orders=read(next(folder.glob('*.csv')))
+   if type(expected) is not int or len(orders)!=expected:
     raise ValueError('官方报表行数与全部订单查询不一致，保留上一份完整快照')
-   f=new('/aftersales/aftersale_list');click(f,'查询');f.wait_for_timeout(1200);click(f,'批量导出');click(f,'确认生成')
-   f.wait_for_timeout(1500);click(f,'查看已生成报表')
-   first=f.locator('tr').filter(has_text='生成成功').first
-   first.wait_for(timeout=120000)
-   if str(today) not in first.inner_text():raise ValueError('未找到今天生成的售后报表')
-   download(f,first.get_by_text('导出',exact=True).last,'.xlsx')
    identity()
+   save_orders(orders,lo,hi,int(mid))
   finally:
    for p in reversed(pages):
     try:p.close()
     except Exception:pass
-  collect_refund_dates()
-  lo=(today-dt.timedelta(days=89)).isoformat();hi=(today-dt.timedelta(days=1)).isoformat()
-  import_reports(folder,lo,hi,lo,hi)
 
-if __name__=='__main__':refresh('--existing-orders' in sys.argv)
-
+if __name__=='__main__':refresh()

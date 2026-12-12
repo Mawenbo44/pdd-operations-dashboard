@@ -1,6 +1,7 @@
 """SQLite detail tables shared by collection, imports, and the local dashboard."""
 import csv
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
@@ -9,6 +10,8 @@ import sqlite3
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = Path(os.environ.get('PDD_DB_PATH', ROOT / 'work/live-data/pdd.db'))
+TZ = dt.timezone(dt.timedelta(hours=8))
+DAILY_REQUIRED = {'payOrdrCnt':1, 'payOrdrAmt':100, 'sucRfOrdrAmt1d':100}
 KINDS = ('goods', 'skus', 'orders', 'promotion')
 FIELDS = {
     'goods': ('goods_id', 'goods_name', 'is_onsale', 'quantity', 'price_yuan', 'group_price_yuan', 'sold_30d'),
@@ -29,7 +32,7 @@ def now():
 def connect(path=None):
     path = Path(path or DB)
     path.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(path)
+    c = sqlite3.connect(path, timeout=15)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA journal_mode=PERSIST')
     for kind, fields in FIELDS.items():
@@ -43,7 +46,18 @@ def connect(path=None):
     c.execute('''CREATE TABLE IF NOT EXISTS detail_daily (
         mall_id INTEGER NOT NULL, state_date TEXT NOT NULL, payload TEXT NOT NULL,
         updated_at TEXT, PRIMARY KEY (mall_id,state_date))''')
-    c.commit()
+    c.execute('''CREATE TABLE IF NOT EXISTS promotion_day (
+        mall_id INTEGER, day TEXT, final INTEGER, PRIMARY KEY (mall_id,day))''')
+    c.execute('''CREATE INDEX IF NOT EXISTS detail_runs_by_day
+                 ON detail_runs(mall_id,kind,scope,id)''')
+    # A row without successful day-level coverage (including a legacy import)
+    # is not evidence that this day's source was read in full.
+    c.execute('''CREATE TABLE IF NOT EXISTS detail_coverage (
+        mall_id INTEGER NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL,
+        status TEXT NOT NULL, row_count INTEGER, message TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (mall_id,kind,day))''')
+    with c:
+        migrate_coverage(c)
     return c
 
 
@@ -71,7 +85,7 @@ def normalize(kind, row):
             value = str(value).strip()
         result[field] = value
     for key in KEYS[kind]:
-        if result[key] is None:
+        if not result[key]:
             raise ValueError(f'{kind}: missing {key}')
     if kind == 'promotion':
         dt.date.fromisoformat(result['date'])
@@ -87,34 +101,137 @@ def normalize(kind, row):
     return result
 
 
-def save_rows(c, kind, mid, rows, source, scope, replace=False, status='complete', message=''):
-    mid = mall_id(mid)
+def _unique(kind, rows):
     if kind not in KINDS:
         raise ValueError('Unknown detail kind')
-    normalized = [normalize(kind, row) for row in rows]
     unique = {}
-    for row in normalized:
+    for item in rows:
+        row = normalize(kind, item)
         key = tuple(row[k] for k in KEYS[kind])
         if key in unique and row != unique[key]:
             raise ValueError('Conflicting duplicate keys; order imports require one row per order, not per item')
         unique[key] = row
-    stamp = now()
+    return list(unique.values())
+
+
+def _write(c, kind, mid, rows, source, stamp, preserve_missing=False):
     fields = ('mall_id', *FIELDS[kind], 'source', 'updated_at')
-    sql = f'INSERT OR REPLACE INTO detail_{kind} ({",".join(fields)}) VALUES ({",".join("?" for _ in fields)})'
+    changes = ','.join(
+        f'{f}=COALESCE(excluded.{f},detail_{kind}.{f})' if preserve_missing else f'{f}=excluded.{f}'
+        for f in fields if f != 'mall_id' and f not in KEYS[kind])
+    sql = (f'INSERT INTO detail_{kind} ({",".join(fields)}) VALUES ({",".join("?" for _ in fields)}) '
+           f'ON CONFLICT(mall_id,{",".join(KEYS[kind])}) DO UPDATE SET {changes}')
+    c.executemany(sql, ((mid, *(r[f] for f in FIELDS[kind]), source, stamp) for r in rows))
+
+
+def _coverage(c, mid, kind, day, status, count, message, stamp):
+    c.execute('''INSERT OR REPLACE INTO detail_coverage
+              (mall_id,kind,day,status,row_count,message,updated_at) VALUES (?,?,?,?,?,?,?)''',
+              (mid,kind,day,status,count,message,stamp))
+    if kind == 'promotion':
+        if status == 'complete':
+            final = dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat() > day
+            c.execute('INSERT OR REPLACE INTO promotion_day VALUES (?,?,?)',(mid,day,int(final)))
+        else:
+            c.execute('UPDATE promotion_day SET final=0 WHERE mall_id=? AND day=?',(mid,day))
+
+
+def mark_days(c, mid, kind, days, message, status='failed'):
+    mid = mall_id(mid)
+    stamp = now()
+    with c:
+        for day in days:
+            _coverage(c, mid, kind, day.isoformat(), status, None, message, stamp)
+
+
+def _run(c, mid, kind, status, count, scope, message, stamp=None):
+    stamp = stamp or now()
+    c.execute('''INSERT INTO detail_runs (mall_id,kind,status,row_count,scope,message,started_at,finished_at)
+                 VALUES (?,?,?,?,?,?,?,?)''', (mid,kind,status,count,scope,message,stamp,stamp))
+
+
+def record_run(c, mid, kind, status, count, scope, message=''):
+    with c:
+        _run(c, mall_id(mid), kind, status, count, scope, message)
+
+
+def save_rows(c, kind, mid, rows, source, scope, replace=False, status='complete', message='', snapshot_day=None):
+    """Merge imports and observations. Never certify a subset as a complete day."""
+    mid = mall_id(mid)
+    if snapshot_day is not None:
+        if kind != 'promotion' or status != 'complete':
+            raise ValueError('Invalid promotion snapshot day')
+        rows = _unique(kind, rows)
+        if not save_promotion_day(c,mid,dt.date.fromisoformat(snapshot_day),rows,source):
+            raise ValueError('推广消耗不完整')
+        return len(rows)
+    rows = _unique(kind, rows)
+    stamp = now()
     with c:
         if replace:
+            if kind not in ('goods', 'skus') or not rows or status != 'complete':
+                raise ValueError('不能用未核实的列表替换店铺数据')
             c.execute(f'DELETE FROM detail_{kind} WHERE mall_id=?', (mid,))
-        c.executemany(sql, [[mid, *(r[f] for f in FIELDS[kind]), source, stamp] for r in unique.values()])
-        c.execute('''INSERT INTO detail_runs (mall_id,kind,status,row_count,scope,message,started_at,finished_at)
-                     VALUES (?,?,?,?,?,?,?,?)''', (mid,kind,status,len(unique),scope,message,stamp,stamp))
-    return len(unique)
+        _write(c, kind, mid, rows, source, stamp, preserve_missing=not replace)
+        if kind == 'promotion':
+            for day in {r['date'] for r in rows}:
+                _coverage(c,mid,kind,day,'imported',None,'仅导入部分推广数据，待重新对账',stamp)
+        _run(c,mid,kind,status,len(rows),scope,message)
+    return len(rows)
 
 
-def record_failure(c, mid, kind, message, scope='', status='failed'):
+def record_failure(c, mid, kind, message, scope='', status='failed',row_count=None):
+    record_run(c,mid,kind,status,row_count,scope,message)
+
+
+def save_catalog(c, mid, goods, skus, complete, source, scope):
+    """Commit both halves of an inventory snapshot, or roll them both back."""
+    mid = mall_id(mid)
+    goods, skus = _unique('goods',goods), _unique('skus',skus)
+    ids = {r['goods_id'] for r in goods}
+    parents = {r['goods_id'] for r in skus}
+    if parents - ids:
+        raise ValueError('SKU 关联的商品不在本次清单中')
+    complete = complete and ids == parents
     stamp = now()
     with c:
-        c.execute('''INSERT INTO detail_runs (mall_id,kind,status,row_count,scope,message,started_at,finished_at)
-                     VALUES (?,?,?,NULL,?,?,?,?)''', (mall_id(mid),kind,status,scope,message,stamp,stamp))
+        if not goods and c.execute('''SELECT 1 FROM detail_goods WHERE mall_id=?
+                                      UNION ALL SELECT 1 FROM detail_skus WHERE mall_id=? LIMIT 1''',
+                                    (mid,mid)).fetchone():
+            complete = False
+        for kind, rows in (('goods', goods), ('skus', skus)):
+            if complete:
+                c.execute(f'DELETE FROM detail_{kind} WHERE mall_id=?',(mid,))
+            _write(c,kind,mid,rows,source,stamp,preserve_missing=not complete)
+            _run(c,mid,kind,'complete' if complete else 'partial',len(rows),scope,
+                 '' if complete else '商品或规格列表不完整，保留未返回的历史记录')
+    return complete
+
+
+def save_promotion_day(c, mid, day, rows, source):
+    """Replace one paginated day, including an explicitly verified zero-ad day."""
+    mid = mall_id(mid)
+    date = day.isoformat()
+    rows = _unique('promotion', rows)
+    if any(row['date'] != date for row in rows):
+        raise ValueError('推广日期不一致')
+    if any(not _number(row['spend_yuan'], 100) for row in rows):
+        mark_days(c,mid,'promotion',[day],'推广消耗缺失或金额单位不明，保留上次数据','partial')
+        return False
+    stamp = now()
+    with c:
+        previous = dict(c.execute('''SELECT ad_id,creative_json FROM detail_promotion
+                                   WHERE mall_id=? AND date=?''', (mid,date)))
+        missing = sum(r['creative_json'] is None for r in rows)
+        for row in rows:
+            if row['creative_json'] is None:
+                row['creative_json'] = previous.get(row['ad_id'])
+        c.execute('DELETE FROM detail_promotion WHERE mall_id=? AND date=?',(mid,date))
+        _write(c,'promotion',mid,rows,source,stamp)
+        message = f'{missing} 个推广单元未更新创意明细' if missing else ''
+        _coverage(c,mid,'promotion',date,'complete',len(rows),message,stamp)
+        _run(c,mid,'promotion','complete',len(rows),date,message,stamp)
+    return True
 
 
 def import_csv(c, kind, mid, path):
@@ -133,15 +250,136 @@ def import_csv(c, kind, mid, path):
                      status='imported', message='Imported subset; not proof of a complete platform export')
 
 
+def _number(value, scale):
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        n = Decimal(str(value))
+        return n.is_finite() and 0 <= n < 10**15 and n*scale == (n*scale).to_integral_value()
+    except InvalidOperation:
+        return False
+
+
+def _legacy_promotions(c, mid):
+    """Only accept settled snapshots with a matching per-day write in the old service."""
+    records = c.execute('''SELECT p.day,r.row_count,r.finished_at FROM promotion_day p
+            JOIN detail_runs r ON r.id=(
+                SELECT MAX(id) FROM detail_runs WHERE mall_id=p.mall_id
+                AND kind='promotion' AND scope=p.day)
+            WHERE p.mall_id=? AND p.final=1 AND r.status='complete'
+            AND date(r.finished_at,'+8 hours')>p.day''', (mid,))
+    for day, count, stamp in records:
+        amounts = c.execute('''SELECT spend_yuan,updated_at FROM detail_promotion
+                            WHERE mall_id=? AND date=?''',(mid,day)).fetchall()
+        if len(amounts)==count and all(t==stamp and _number(v,100) for v,t in amounts):
+            yield day, count, stamp
+
+
+def migrate_coverage(c):
+    """Recover verifiable production history without promoting old failures on restart."""
+    insert = '''INSERT OR IGNORE INTO detail_coverage
+                (mall_id,kind,day,status,row_count,message,updated_at)
+                VALUES (?,?,?,'complete',?,'已核对历史快照',?)'''
+    shops = c.execute("""SELECT DISTINCT p.mall_id FROM promotion_day p WHERE p.final=1
+                        AND p.mall_id>0 AND NOT EXISTS (SELECT 1 FROM detail_coverage v
+                        WHERE v.mall_id=p.mall_id AND v.kind='promotion' AND v.day=p.day)""")
+    for mid, in shops.fetchall():
+        for day,count,stamp in _legacy_promotions(c,mid):
+            c.execute(insert,(mid,'promotion',day,count,stamp))
+    daily = c.execute("""SELECT mall_id,state_date,payload,updated_at FROM detail_daily d
+                         WHERE mall_id>0 AND date(updated_at,'+8 hours')>state_date
+                         AND NOT EXISTS (SELECT 1 FROM detail_coverage v WHERE v.mall_id=d.mall_id
+                         AND v.kind='daily' AND v.day=d.state_date)""")
+    for mid,day,payload,stamp in daily.fetchall():
+        try:
+            row = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if (isinstance(row,dict) and row.get('stateDate')==day and
+                all(row.get(k) is None or str(row[k])==str(mid) for k in ('mallId','mall_id')) and
+                all(_number(row.get(k),scale) for k,scale in DAILY_REQUIRED.items())):
+            c.execute(insert,(mid,'daily',day,1,stamp))
+
+
+def verified_promotion_days(db, mid):
+    """Read-only lookup for incremental sync. Values are original UTC snapshot times."""
+    mid = mall_id(mid)
+    tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'detail_promotion' not in tables:
+        return {}
+    if 'detail_coverage' not in tables:
+        if not {'promotion_day','detail_runs'} <= tables:
+            return {}
+        return {day:stamp for day,_,stamp in _legacy_promotions(db,mid)}
+    return dict(db.execute("""SELECT v.day,v.updated_at FROM detail_coverage v
+                LEFT JOIN detail_promotion p ON p.mall_id=v.mall_id AND p.date=v.day
+                WHERE v.mall_id=? AND v.kind='promotion' AND v.status='complete'
+                AND datetime(v.updated_at) IS NOT NULL GROUP BY v.day
+                HAVING COUNT(p.date)=v.row_count AND COUNT(p.spend_yuan)=v.row_count
+                AND COUNT(CASE WHEN p.spend_yuan<0 OR ROUND(p.spend_yuan,2)<>p.spend_yuan
+                           OR typeof(p.spend_yuan) NOT IN ('integer','real')
+                           THEN p.date END)=0""",(mid,)))
+
+
 def save_daily(c, mid, rows):
     mid = mall_id(mid)
-    values = []
-    for row in rows:
-        day = row.get('stateDate')
-        dt.date.fromisoformat(day)
-        values.append((mid,day,json.dumps(row,ensure_ascii=False),now()))
+    stamp = now()
+    states = {}
     with c:
-        c.executemany('INSERT OR REPLACE INTO detail_daily VALUES (?,?,?,?)',values)
+        for row in rows:
+            day = dt.date.fromisoformat(row['stateDate']).isoformat()
+            if day in states:
+                raise ValueError('日报同一日期重复，保留上次数据')
+            if any(row.get(k) is not None and str(row[k]) != str(mid) for k in ('mallId','mall_id')):
+                raise ValueError('日报店铺不一致')
+            unknown = [key for key,scale in DAILY_REQUIRED.items() if not _number(row.get(key),scale)]
+            states[day] = 'partial' if unknown else 'complete'
+            previous = {}
+            if unknown:
+                existing = c.execute('SELECT payload FROM detail_daily WHERE mall_id=? AND state_date=?',
+                                     (mid,day)).fetchone()
+                if existing:
+                    try:
+                        previous = json.loads(existing[0])
+                    except (TypeError,ValueError):
+                        previous = {}
+                    if not isinstance(previous,dict):
+                        previous = {}
+            # A blank intraday row must not hide the next day's known payments
+            # while refunds are still pending. Enrich partial rows, but never
+            # certify a mixture of snapshots or overwrite a known complete day.
+            if not all(_number(previous.get(k),scale) for k,scale in DAILY_REQUIRED.items()):
+                payload = dict(row, stateDate=day)
+                for key in unknown:
+                    old = previous.get(key)
+                    payload[key] = old if _number(old,DAILY_REQUIRED[key]) else None
+                c.execute('INSERT OR REPLACE INTO detail_daily VALUES (?,?,?,?)',
+                          (mid,day,json.dumps(payload,ensure_ascii=False,allow_nan=False),stamp))
+            _coverage(c,mid,'daily',day,states[day],1,
+                      '日报关键字段待核，已保留可用值' if unknown else '',stamp)
+    return states
+
+
+def pending_days(c, mid, kind, start, end, backfill_days, *, gaps_only=False):
+    """Always refresh the requested range. Also repair missing or unclosed days."""
+    mid = mall_id(mid)
+    oldest = min(start, end-dt.timedelta(days=backfill_days))
+    days = {oldest+dt.timedelta(days=i) for i in range((end-oldest).days+1)}
+    if oldest == start and not gaps_only:
+        return days
+    # An intraday snapshot is not a closed day even if it was complete at the time.
+    before = end+dt.timedelta(days=1) if gaps_only else start
+    if kind=='promotion':
+        known = verified_promotion_days(c,mid)
+        return days - {dt.date.fromisoformat(day) for day,stamp in known.items()
+                       if day<before.isoformat() and dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat()>day}
+    known = c.execute('''SELECT day FROM detail_coverage v
+                       WHERE mall_id=? AND kind='daily' AND day>=? AND day<?
+                       AND status='complete' AND date(updated_at,'+8 hours')>day
+                       AND v.row_count=1 AND EXISTS (SELECT 1 FROM detail_daily d
+                       WHERE d.mall_id=v.mall_id AND d.state_date=v.day)''',
+                       (mid,oldest.isoformat(),before.isoformat()))
+    return days - {dt.date.fromisoformat(day) for day, in known}
 
 
 def template_files(destination):

@@ -2,6 +2,7 @@
 import argparse
 import datetime as dt
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,9 @@ import detail_store as DS
 GOODS_PATH = '/vodka/v2/mms/query/display/mall/goodsList'
 PROMOTION_PATH = '/mms-gateway/venus/api/goods/promotion/v3/list'
 CREATIVE_PATH = '/mms-gateway/goodsPromotionQuery/list/v3/creativeJoinReportRefined'
+DAILY_PATH = '/sydney/api/mallTrade/queryMallTradeList'
+TZ = dt.timezone(dt.timedelta(hours=8))
+PROMOTION_BACKFILL_LIMIT = 7
 
 
 def unwrap(value):
@@ -51,6 +55,8 @@ def catalog(cdp, shop, mid):
         for page in range(1,61):
             data = post(cdp,shop,GOODS_PATH,{'page':page,'size':50,'is_onsale':sale},
                         lambda r: isinstance(r,dict) and isinstance(r.get('goods_list'),list) and isinstance(r.get('total'),int))
+            if type(data['total']) is not int or data['total'] < 0:
+                raise ValueError('Invalid catalog total')
             if total is not None and total != data['total']:
                 raise ValueError('Catalog changed during pagination; previous snapshot retained')
             total = data['total']
@@ -61,8 +67,8 @@ def catalog(cdp, shop, mid):
                     raise ValueError('Catalog ID/status schema mismatch')
                 if g.get('mall_id') and str(g['mall_id']) != str(mid):
                     raise ValueError('Catalog shop identity mismatch')
-                if str(gid) in goods and goods[str(gid)].get('is_onsale') != g.get('is_onsale'):
-                    raise ValueError('Catalog status changed during pagination')
+                if str(gid) in goods:
+                    raise ValueError('Catalog item repeated during pagination')
                 goods[str(gid)] = g
                 seen.add(str(gid))
             if len(seen) == total:
@@ -81,8 +87,9 @@ def catalog(cdp, shop, mid):
         rows.append(dict(goods_id=gid,goods_name=g.get('goods_name'),is_onsale=int(bool(g.get('is_onsale'))),
                          quantity=g.get('quantity'),price_yuan=price('sku_price'),group_price_yuan=price('sku_group_price'),
                          sold_30d=g.get('sold_quantity_for_thirty_days')))
-        if not isinstance(g.get('sku_list'),list):
+        if not isinstance(g.get('sku_list'),list) or not g['sku_list']:
             sku_complete = False
+            continue
         for sku in g.get('sku_list') or []:
             if not sku.get('skuId'):
                 sku_complete = False
@@ -101,12 +108,27 @@ def metric(report, key, yuan=False):
         return None
     value = item.get('value')
     try:
-        return float(value) if value is not None else None
+        if isinstance(value,bool) or value is None:
+            return None
+        value = float(value)
+        return value if math.isfinite(value) and value >= 0 else None
     except (ValueError,TypeError):
         return None
 
 
-def promotions(cdp,shop,mid,start,end,creatives_needed=True):
+def valid_promotion_page(data):
+    if not isinstance(data,dict) or type(data.get('totalAdNum')) is not int:
+        return False
+    total = data['totalAdNum']
+    ads = data.get('adInfos')
+    # The merchant page returns a nullable list for shops without ads.
+    # An error, missing total or missing nonempty list cannot certify zero.
+    if data.get('success') is False or total < 0 or 'adInfos' not in data:
+        return False
+    return (ads is None or ads==[]) if total==0 else isinstance(ads,list) and bool(ads)
+
+
+def promotions(cdp,shop,mid,start,end,creatives_needed=True,*,include_creatives=True):
     result = []
     day = start
     while day <= end:
@@ -116,15 +138,18 @@ def promotions(cdp,shop,mid,start,end,creatives_needed=True):
             body = dict(clientType=1,blockType=3,withTagsInfo=True,beginDate=date,endDate=date,
                         pageNumber=page,pageSize=50,sortBy=9999,orderBy=9999,filter={},scenesMode=1,
                         showGoodsPromotionHistoryReport=False)
-            data = post(cdp,shop,PROMOTION_PATH,body,
-                        lambda r: isinstance(r,dict) and isinstance(r.get('adInfos'),list) and isinstance(r.get('totalAdNum'),int))
+            data = post(cdp,shop,PROMOTION_PATH,body,valid_promotion_page)
+            if not valid_promotion_page(data):
+                raise ValueError('Invalid promotion response')
             if total is not None and total != data['totalAdNum']:
                 raise ValueError('Promotion total changed during pagination')
             total = data['totalAdNum']
             before = len(seen)
-            for ad in data['adInfos']:
+            for ad in data.get('adInfos') or []:
                 if str(ad.get('mallId')) != str(mid) or not ad.get('adId') or not ad.get('goodsId'):
                     raise ValueError('Promotion identity mismatch')
+                if str(ad['adId']) in seen:
+                    raise ValueError('Promotion repeated during pagination')
                 seen[str(ad['adId'])] = ad
             if len(seen) == total:
                 break
@@ -137,17 +162,18 @@ def promotions(cdp,shop,mid,start,end,creatives_needed=True):
             if not creatives_needed:
                 result.append(metric(r,"spend",True))
                 continue
-            try:
-                creative = post(cdp,shop,CREATIVE_PATH,dict(adId=ad['adId'],startDate=date,endDate=date,
-                                  orderBy=6,sortBy=0,clientType=1,blockType=4),
-                                lambda x: isinstance(x,dict) and str(x.get('mallId'))==str(mid) and isinstance(x.get('creativeListForDisplay'),list))
-                # Only retain business metrics/creative IDs, not arbitrary response fields.
-                creatives = [dict(creative_id=str(x.get('creativeId') or ''),report=x.get('reportInfo'))
-                             for x in creative['creativeListForDisplay']]
-            except RuntimeError as exc:
-                if not str(exc).startswith("transient:"):
-                    raise
-                creatives = None
+            creatives = None
+            if include_creatives:
+                try:
+                    creative = post(cdp,shop,CREATIVE_PATH,dict(adId=ad['adId'],startDate=date,endDate=date,
+                                      orderBy=6,sortBy=0,clientType=1,blockType=4),
+                                    lambda x: isinstance(x,dict) and str(x.get('mallId'))==str(mid) and isinstance(x.get('creativeListForDisplay'),list))
+                    # Only retain business metrics/creative IDs, not arbitrary response fields.
+                    creatives = [dict(creative_id=str(x.get('creativeId') or ''),report=x.get('reportInfo'))
+                                 for x in creative['creativeListForDisplay']]
+                except RuntimeError as exc:
+                    if not str(exc).startswith("transient:"):
+                        raise
             result.append(dict(date=date,ad_id=str(ad['adId']),goods_id=str(ad['goodsId']),ad_name=ad.get('adName'),
                                spend_yuan=metric(r,'spend',True),gmv_yuan=metric(r,'gmv',True),
                                order_count=metric(r,'orderNum'),impressions=metric(r,'impressionCnt'),clicks=metric(r,'clickCnt'),
@@ -177,43 +203,134 @@ def connect_shop(shop):
         raise
 
 
-def collect_one(shop,start,end):
+def _daily_windows(cdp, shop, mid, c, days, end):
+    """Request historical windows, accepting only dates actually in each response."""
+    outstanding = set(days)
+    states = {}
+    exclusive = False
+    today = dt.datetime.now(TZ).date()
+    while outstanding:
+        if states:
+            time.sleep(1.3)
+        anchor = max(outstanding)
+        window = {day for day in outstanding if (anchor-day).days < 30}
+        query_date = min(today,anchor+dt.timedelta(days=1)) if exclusive else anchor
+        try:
+            data = post(cdp,shop,DAILY_PATH,dict(queryType=2,queryDate=query_date.isoformat()),
+                        lambda r: isinstance(r,dict) and isinstance(r.get('dayList'),list))
+            rows = []
+            for row in data['dayList']:
+                day = dt.date.fromisoformat(row['stateDate'])
+                # Keep the normal platform window on a quick sync. For historical
+                # requests ignore repeated latest-day lists or unrelated dates.
+                if day in outstanding or (anchor == end and 0 <= (end-day).days < 30):
+                    rows.append(row)
+            resolve_mall_id(cdp,[],mid)
+            saved = DS.save_daily(c,mid,rows)
+        except Exception:
+            DS.mark_days(c,mid,'daily',window,'日报读取未完成，保留上次数据')
+            raise
+        returned = {dt.date.fromisoformat(k) for k in saved}
+        if not exclusive and returned and max(returned)==anchor-dt.timedelta(days=1):
+            # Some daily lists only contain dates strictly before queryDate.
+            exclusive = True
+            if anchor < today:
+                window.discard(anchor)
+        absent = window-returned
+        DS.mark_days(c,mid,'daily',absent,'平台未返回该日期的日报','partial')
+        states.update({dt.date.fromisoformat(k):v for k,v in saved.items()})
+        states.update(dict.fromkeys(absent,'partial'))
+        outstanding -= window | returned
+    return states
+
+
+def _promotion_days(cdp, shop, mid, c, days):
+    states = {}
+    count = 0
+    errors = 0
+    today = dt.datetime.now(TZ).date()
+    for i,day in enumerate(sorted(days,reverse=True)):
+        try:
+            if i and day < today-dt.timedelta(days=1):
+                time.sleep(1.3)
+            rows = promotions(cdp,shop,mid,day,day,
+                              include_creatives=day >= today-dt.timedelta(days=1))
+            resolve_mall_id(cdp,[],mid)
+            complete = DS.save_promotion_day(c,mid,day,rows,PROMOTION_PATH)
+            states[day] = 'complete' if complete else 'partial'
+            if complete:
+                count += len(rows)
+            errors = 0
+        except Exception as exc:
+            limited = str(exc).startswith(('frequency:', 'cooldown:'))
+            reason = '平台限频或冷却中，已暂停补采，保留上次数据' if limited else '推广读取未完成，保留上次数据'
+            DS.mark_days(c,mid,'promotion',[day],reason)
+            states[day] = 'failed'
+            errors += 1
+            # A single bad date need not prevent other dates from being repaired.
+            # Stop on platform or identity errors and repeated failures.
+            if errors >= 3 or str(exc).startswith(('frequency:', 'auth:', 'drift:', 'cooldown:',
+                                                    'mall_id_mismatch','missing_or_conflicting_mall_id',
+                                                    'Promotion identity mismatch')):
+                raise
+    return states, count
+
+
+def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
     c = DS.connect()
     result = dict(shop=shop['name'],mall_id=shop.get('mall_id'),sections={})
     cdp = None
     try:
         cdp,mid = connect_shop(shop)
         result['mall_id'] = mid
-        for kind in ('daily','goods','promotion'):
-            scope = f'{start}..{end}' if kind=='promotion' else 'platform 30 days' if kind=='daily' else 'on-sale + off-sale'
+        kinds = ('promotion',) if backfill else ('daily','goods','promotion')
+        for kind in kinds:
+            scope = '在售及下架商品'
             try:
-                if kind=='daily':
-                    body = dict(queryType=2,queryDate=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat())
-                    data = post(cdp,shop['name'],'/sydney/api/mallTrade/queryMallTradeList',body,
-                                lambda r: isinstance(r,dict) and isinstance(r.get('dayList'),list))
-                    DS.save_daily(c,mid,data['dayList'])
-                    count=len(data['dayList'])
-                    DS.record_failure(c,mid,kind,'Original fields retained; missing values remain unknown',scope,status='complete')
-                elif kind=='goods':
+                if kind=='goods':
                     rows,skus,complete = catalog(cdp,shop['name'],mid)
-                    count=DS.save_rows(c,'goods',mid,rows,GOODS_PATH,scope,replace=True)
-                    DS.save_rows(c,'skus',mid,skus,GOODS_PATH,scope,replace=complete,
-                                 status='complete' if complete else 'partial',message='' if complete else 'Some products lack sku_list; use a platform SKU export')
+                    resolve_mall_id(cdp,[],mid)
+                    complete = DS.save_catalog(c,mid,rows,skus,complete,GOODS_PATH,scope)
+                    result['sections'][kind] = dict(ok=complete,rows=len(rows),skus=len(skus))
                 else:
-                    count=0
-                    day=start
-                    while day<=end:
-                        rows=promotions(cdp,shop['name'],mid,day,day)
-                        count+=DS.save_rows(c,kind,mid,rows,PROMOTION_PATH,day.isoformat())
-                        day+=dt.timedelta(days=1)
-                    with c:
-                        c.execute('UPDATE detail_runs SET scope=?,row_count=? WHERE id=(SELECT MAX(id) FROM detail_runs WHERE mall_id=? AND kind=?)',(scope,count,mid,kind))
-                result['sections'][kind]={'ok':True,'rows':count}
+                    days = DS.pending_days(c,mid,kind,start,end,backfill_days,gaps_only=backfill)
+                    remaining = 0
+                    if kind=='promotion':
+                        # New dates first, then retry the least recently attempted.
+                        # A permanently unavailable day cannot block older gaps.
+                        due = sorted((d for d in days if backfill or d<start),reverse=True)
+                        attempts = dict(c.execute("""SELECT day,updated_at FROM detail_coverage
+                                                   WHERE mall_id=? AND kind='promotion'""",(mid,)))
+                        due.sort(key=lambda d:attempts.get(d.isoformat(),''))
+                        deferred = due[PROMOTION_BACKFILL_LIMIT:]
+                        days.difference_update(deferred)
+                        remaining = len(deferred)
+                    if not days:
+                        result['sections'][kind] = dict(ok=True,rows=0,pending=[],remaining=0)
+                        continue
+                    scope = f'{min(days)} 至 {end}，本次请求 {len(days)} 天'
+                    if kind=='daily':
+                        states = _daily_windows(cdp,shop['name'],mid,c,days,end)
+                        count = sum(s=='complete' for s in states.values())
+                    else:
+                        states,count = _promotion_days(cdp,shop['name'],mid,c,days)
+                    gaps = sorted(day for day,s in states.items() if s!='complete')
+                    gap_dates = [day.isoformat() for day in gaps]
+                    message = f'待核 {len(gaps)} 天，含 ' + '、'.join(gap_dates[-5:]) if gaps else ''
+                    if remaining:
+                        message += f' 尚有 {remaining} 天推广待后续同步补采'
+                    DS.record_run(c,mid,kind,'partial' if gaps or remaining else 'complete',count,scope,message)
+                    # Today's daily statement often hasn't closed yet. It stays
+                    # visibly pending and must not be used for a settled profit.
+                    ok = not gaps or (kind=='daily' and gaps==[dt.datetime.now(TZ).date()])
+                    result['sections'][kind]=dict(ok=ok,rows=count,pending=gap_dates,remaining=remaining)
             except Exception as exc:
                 # Preserve valid previous data and expose source coverage separately.
                 DS.record_failure(c,mid,kind,str(exc),scope)
+                if kind=='goods':
+                    DS.record_failure(c,mid,'skus','商品与规格未完成同步',scope)
                 result['sections'][kind]={'ok':False,'reason':str(exc)}
-                if str(exc).startswith(('frequency:','auth:')):
+                if str(exc).startswith(('frequency:','auth:','mall_id_mismatch','missing_or_conflicting_mall_id')):
                     break
     except Exception as exc:
         result['error']=str(exc)
@@ -221,7 +338,7 @@ def collect_one(shop,start,end):
         if cdp:
             cdp.close()
         c.close()
-    result['ok']=not result.get('error') and len(result['sections'])==3 and all(x['ok'] for x in result['sections'].values())
+    result['ok']=not result.get('error') and len(result['sections'])==(1 if backfill else 3) and all(x['ok'] for x in result['sections'].values())
     return result
 
 
@@ -336,15 +453,21 @@ def capture_orders(shop,seconds):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--shop')
+    p.add_argument('--backfill-promotion',action='store_true',
+                   help='仅补采尚未核实的推广日，跳过已核实的历史日期')
     p.add_argument('--capture-orders',action='store_true')
     p.add_argument('--seconds',type=int,default=120)
     yesterday=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()-dt.timedelta(days=1)
     p.add_argument('--start',default=yesterday.isoformat())
     p.add_argument('--end',default=yesterday.isoformat())
+    p.add_argument('--backfill-days',type=int,default=0,
+                   help='额外补齐截止日前 N 天内缺失、待核或尚未跨日复核的数据')
     a=p.parse_args()
     start,end=dt.date.fromisoformat(a.start),dt.date.fromisoformat(a.end)
-    if not 0 <= (end-start).days <= 30:
-        p.error('Date range must be 1..31 days')
+    if not 0 <= (end-start).days <= 89 or not 0 <= a.backfill_days <= 89:
+        p.error('Date range must be 1..90 days and --backfill-days must be 0..89')
+    if end > dt.datetime.now(TZ).date():
+        p.error('Cannot collect a future day')
     shops=[CM.find_shop(a.shop)] if a.shop else CM.load_shops()
     if not shops or any(s is None for s in shops):
         p.error('Registered shop required')
@@ -355,7 +478,8 @@ def main():
         if i:
             time.sleep(8)
         try:
-            r=capture_orders(shop,a.seconds) if a.capture_orders else collect_one(shop,start,end)
+            r=capture_orders(shop,a.seconds) if a.capture_orders else collect_one(
+                shop,start,end,a.backfill_promotion,backfill_days=a.backfill_days)
         except Exception as exc:
             r={'ok':False,'shop':shop['name'],'error':str(exc)}
             if a.capture_orders and shop.get('mall_id'):

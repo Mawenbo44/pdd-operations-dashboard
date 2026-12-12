@@ -5,15 +5,102 @@
 #viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
 .tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .tools button{padding:5px 14px}.tools span{color:#4c6357}#again[hidden],#viewer[hidden],.tools[hidden]{display:none}
+article button.remove{background:white;color:#943d31;border-color:#cab6b1}
+</style><style id="folio-theme">
+:root{color-scheme:light}
+body{color:#1c1e29;background:#faf9f6;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body>nav[aria-label="店铺导航"]{display:none}
+main:not(.layout),body.blue-today{max-width:1420px;margin:auto;padding:0 clamp(16px,3vw,48px) 48px}
+.blue-nav{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(12px,2.8vw,42px);padding:17px 0;border-bottom:2px solid #202333}
+.blue-nav strong{font:800 23px/1.2 system-ui;margin-right:auto;color:#15182c}.blue-nav strong:before{content:"";display:inline-block;width:17px;height:17px;margin:0 13px 0 5px;transform:rotate(45deg);background:linear-gradient(135deg,#7182ff 48%,#253fe9 49% 77%,#142998 78%)}
+.blue-nav a{color:#404455;text-decoration:none;font-weight:650}.blue-nav a:hover,.blue-nav [aria-current]{color:#253fe9;text-decoration:underline;text-underline-offset:6px}
+h1{font:800 clamp(32px,3.7vw,54px)/1.15 system-ui;letter-spacing:-.045em;margin:32px 0 24px}
+h2{font:720 22px/1.4 system-ui;color:#1c1e29}
+section:not(.story,.portal),body.blue-today article{border:0;border-top:1px solid #b6bbc8;border-radius:0;padding:22px 0;background:transparent}
+body :is(input,select,button){box-sizing:border-box;max-width:100%;border-radius:3px;border:1px solid #b4b9c8;font:inherit}
+body :is(input,select){background:white;color:#202334;padding:7px 10px}body button{background:#253fe9;color:white;border-color:#253fe9;padding:8px 14px;cursor:pointer}
+body :focus-visible{outline:3px solid #6376fb;outline-offset:2px}a{color:#1d36cb}.note,small{color:#535768}
+body th{background:#eaedfc;color:#202844}body td{border-color:#d6d7e0}.scroll{max-width:100%;overflow-x:auto}
+#total,#result{background:#253fe9;color:white;display:block;width:fit-content;max-width:100%;padding:14px 24px;font:700 clamp(28px,3.1vw,48px)/1.25 system-ui;letter-spacing:-.035em}
+.blue-section-nav{display:flex;gap:20px;overflow:auto;white-space:nowrap;padding:6px 0 10px}.blue-section-nav a{font-weight:650}
+body:has(#shops) main{display:grid;grid-template-columns:minmax(230px,0.85fr) minmax(0,1.8fr);column-gap:clamp(28px,5vw,80px);align-items:start}
+body:has(#shops) main>:is(nav,h1,#window){grid-column:1/-1}
+body:has(#shops) section:has(#add){background:#253fe9;color:white;padding:24px;border:0}
+#add label,#add input{display:block;width:100%}#add input{margin:9px 0}#add button{background:white;color:#2039bf}
+body:has(#shops) article{padding:16px 0;border-color:#c5c7d2}body:has(#shops) article strong{font-size:20px}
+body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-color:#dcaaa1}
+.blue-today article{max-width:920px}.blue-today dl{gap:0}.blue-today :is(dt,dd){padding:7px 0;border-bottom:1px solid #d0d2db}
+@media(max-width:700px){body:has(#shops) main{display:block}.blue-nav{gap:14px}.blue-nav strong{font-size:19px}.blue-nav a{font-size:14px}h1{margin:22px 0 18px}body:has(#shops) article button{margin:6px 2px}section:not(.story,.portal){padding:14px 0}#days,#catalog,#detail{overflow:auto}#total,#result{padding:12px 16px}}
+
 </style>
-<main><a href="/">经营看板</a><h1>店铺管理</h1><section><form id="add"><label>店铺名称 <input name="label" maxlength="40" required placeholder="例如：二店"></label> <button>添加店铺</button></form><div role="alert" id="notice"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a id="home-link" hidden>经营看板</a><span aria-current="page">店铺管理</span></nav><h1>店铺管理</h1>
+<section id="overview" hidden>
+<div class="tools"><h2 style="margin:0 auto 0 0">多店经营日报</h2>
+<label>经营日 <input type="date" id="business-day"></label>
+<button id="view-day">刷新日报</button></div>
+<p id="joint" role="status"></p><div class="scroll"><table style="text-align:right;white-space:nowrap;border-spacing:0;width:100%">
+<thead><tr><th style="padding:10px">店铺</th><th style="padding:10px">成交单</th><th style="padding:10px">商家实收</th><th style="padding:10px">成功退款</th><th style="padding:10px">推广</th><th style="padding:10px">SKU 成本</th><th style="padding:10px">平台净费</th><th style="padding:10px">其他扣款</th><th style="padding:10px">经营利润</th><th style="padding:10px">核验及同步进度</th></tr></thead>
+<tbody id="shop-days"></tbody></table></div>
+<small>单位为元。默认查看北京时间昨天。当天金额为预估，有店铺待核时暂停合计。点击店名查看明细。</small>
+</section><section><form id="add"><label>店铺名称 <input name="label" maxlength="40" required placeholder="例如：二店"></label> <button>添加店铺</button></form><div role="alert" id="notice"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
 <div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
 <button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺</h2><div id="shops" aria-live="polite"></div></section></main>
 <script>
 const $=id=>document.getElementById(id);
 let adding=false,busy=false;
+const dateBox=$('business-day'), yuan=v=>Number.isSafeInteger(v)?(v/100).toFixed(2):'—';
+const cnDate=offset=>new Date(Date.now()+8*3600000+offset*86400000).toISOString().slice(0,10);
+dateBox.max=cnDate(0);dateBox.value=cnDate(-1);
+let lastQuery=0,knownShops='';
+async function overview(){
+ const token=++lastQuery,day=dateBox.value;
+ $('shop-days').replaceChildren();$('joint').textContent='正在核对各店数据…';
+ try{
+  const result=await fetch('/accounts/overview?day='+encodeURIComponent(day),{cache:'no-store'});
+  if(!result.ok)throw Error();
+  const data=await result.json();if(token!==lastQuery)return;
+  $('overview').hidden=!data.shops.length;
+  const count=data.shops.filter(s=>s.profit==null).length;
+  $('joint').textContent=day+' · '+data.shops.length+' 家店铺 · '+(data.total==null?'合计待核算（'+count+' 家待核）':(data.estimated?'预估合计':'经营利润合计')+' ¥'+yuan(data.total));
+  for(const shop of data.shops){
+   const tr=document.createElement('tr'),link=document.createElement('a');
+   link.textContent=shop.label;link.href='/shop/'+shop.id+'/profit?from='+day+'&to='+day;
+   link.onclick=()=>rememberShop(shop.id);
+   const cell=()=>{const td=tr.insertCell();td.style.cssText='border-bottom:1px solid #e0e1eb;padding:10px;vertical-align:top';return td};
+   cell().append(link);cell().textContent=shop.orders??'—';
+   for(const k of ['income','refund','spend','cost','fee','other'])cell().textContent=yuan(shop[k]);
+   const profit=cell();profit.style.fontWeight='700';profit.textContent=shop.profit==null?'待核算':(shop.estimated?'预计 ':'')+yuan(shop.profit);
+   const notes=cell();notes.style.whiteSpace='normal';notes.style.minWidth='200px';notes.style.textAlign='left';
+   notes.textContent=shop.gaps.join('、')||(shop.estimated?'增量预估':'已核算');
+   const stamp=document.createElement('small');stamp.textContent=[shop.stamp?.slice(5,16).replace('T',' '),shop.sync].filter(Boolean).join(' · ');notes.append(stamp);
+   $('shop-days').append(tr);
+  }
+ }catch{if(token===lastQuery)$('joint').textContent='日报读取失败，请检查日期后重试'}
+}
+dateBox.onchange=overview;$('view-day').onclick=overview;
+setInterval(()=>{if(!document.hidden&&!$('overview').hidden)overview()},120000);
 let watched='', enlarged=true;
+const homeKey='pdd-dashboard.lastShop';
+function rememberShop(id){try{sessionStorage.setItem(homeKey,id)}catch{}}
+function previousShop(){
+ if(document.referrer){
+  const from=new URL(document.referrer);
+  const match=from.origin===location.origin&&from.pathname.match(/^\/shop\/([a-f0-9]{32})(?:\/|$)/);
+  if(match)return match[1];
+ }
+ try{return sessionStorage.getItem(homeKey)}catch{return null}
+}
+const returningShop=previousShop();
+function updateHome(rows){
+ const ready=rows.filter(r=>r.status==='ready'&&/^[a-f0-9]{32}$/.test(r.id));
+ const shop=ready.find(r=>r.id===returningShop)||ready[0],link=$('home-link');
+ link.hidden=!shop;
+ if(!shop){link.removeAttribute('href');return}
+ link.href='/shop/'+shop.id+'/';
+ link.textContent='经营看板 · '+shop.label;
+ link.onclick=()=>rememberShop(shop.id);
+}
 function centerCode(){
  const v=$('viewer');
  if(enlarged&&v.clientWidth){
@@ -35,7 +122,9 @@ async function refresh(){
  busy=true;
  try{
   const res=await fetch('/accounts/data',{cache:'no-store'});if(!res.ok)throw Error('店铺列表读取失败');
-  const rows=await res.json();$('shops').replaceChildren();if(!rows.length)$('shops').textContent='还没有绑定店铺，请添加第一家。';
+  const rows=await res.json();
+  const ids=JSON.stringify(rows.filter(r=>r.status==='ready').map(r=>r.id));
+  if(ids!==knownShops){knownShops=ids;overview()}updateHome(rows);$('shops').replaceChildren();if(!rows.length)$('shops').textContent='还没有绑定店铺，请添加第一家。';
   const active=rows.find(r=>r.status==='binding');$('add').querySelector('button').disabled=!!active||adding;
   const view=rows.find(r=>r.window);
   if(active)watched=active.id;
@@ -55,13 +144,30 @@ async function refresh(){
   for(const r of rows){
    const box=document.createElement('article'),label=document.createElement('strong'),hint=document.createElement('small');
    label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+r.message;box.append(label);
-   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';box.append(a)}
-   if(r.status==='retry'){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent='继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
-   box.append(hint);$('shops').append(box);
+   if(r.status==='ready'){const a=document.createElement('a');a.href='/shop/'+r.id+'/';a.textContent='进入看板';a.onclick=()=>rememberShop(r.id);box.append(a)}
+   if(['ready','retry'].includes(r.status)){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent=r.status==='ready'?'重新登录':'继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
+   const remove=document.createElement('button');
+   remove.type='button';remove.className='remove';remove.textContent='删除店铺';
+   remove.setAttribute('aria-label','删除店铺：'+r.label);
+   remove.disabled=r.status==='binding'||removing.has(r.id);
+   if(r.status==='binding')remove.title='绑定结束后可删除';
+   remove.onclick=()=>removeShop(r);
+   box.append(remove,hint);$('shops').append(box);
   }
  }catch(e){$('notice').textContent=e.message}finally{busy=false}
+}
+const removing=new Set();
+async function removeShop(row){
+ if(removing.has(row.id)||!window.confirm('从“我的店铺”删除「'+row.label+'」？历史数据将保留。'))return;
+ removing.add(row.id);
+ try{
+  const res=await fetch('/accounts/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify({id:row.id})});
+  if(!res.ok){const data=await res.json();throw Error(data.error||'删除失败')}
+  if(watched===row.id)watched='';
+  $('notice').textContent='已删除店铺「'+row.label+'」。';
+ }catch(e){$('notice').textContent=e.message}
+ finally{removing.delete(row.id);await refresh()}
 }
 async function start(body){if(adding)return;adding=true;$('notice').textContent='正在打开登录窗口…';try{const r=await fetch('/accounts/add',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'绑定启动失败');$('add').reset();$('notice').textContent=''}catch(e){$('notice').textContent=e.message}finally{adding=false;await refresh()}}
 $('add').onsubmit=e=>{e.preventDefault();start({label:e.target.label.value.trim()})};refresh();setInterval(refresh,1800)
 </script></html>
-

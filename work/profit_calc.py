@@ -1,0 +1,204 @@
+"""Reconcile merchant reports in integer cents. Missing evidence stays unknown."""
+from collections import defaultdict
+import datetime as dt
+from decimal import Decimal, InvalidOperation
+import json
+
+from profit_store import cash
+
+TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+def cents(value, *, signed=False):
+    """Read an already-denominated amount without coercing None or bool."""
+    return value if type(value) is int and (signed or value >= 0) else None
+
+
+def yuan(value):
+    try:
+        return cash(value)
+    except (ValueError, InvalidOperation):
+        return None
+
+
+def count(value):
+    try:
+        number = Decimal(str(value))
+        if number.is_finite() and 0 <= number <= 2**63 - 1 and number == int(number):
+            return int(number)
+    except InvalidOperation:
+        pass
+    return None
+
+
+def known_sum(values):
+    total = 0
+    for value in values:
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def grouped(rows):
+    result = defaultdict(list)
+    for row in rows:
+        if row['day']:
+            result[row['day']].append(row)
+    return result
+
+
+def valid_coverage(row, size):
+    # An otherwise complete mid-day snapshot cannot prove a settled day.
+    return bool(row and row['status'] == 'complete' and row['row_count'] == size and row['settled'])
+
+
+def report(trade):
+    try:
+        raw = json.loads(trade or '{}')
+    except (TypeError, ValueError):
+        raw = {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def report_gaps(trade, day, orders, refund, refund_orders):
+    raw = report(trade)
+    gaps = []
+    if raw.get('stateDate', day) != day or yuan(raw.get('payOrdrAmt')) is None:
+        gaps.append('交易日报待补采')
+    paid_orders = count(raw.get('payOrdrCnt'))
+    if paid_orders is None:
+        gaps.append('支付单数待核')
+    elif paid_orders != orders:
+        gaps.append(f'支付 {paid_orders} 单，明细 {orders} 单')
+    reported = yuan(raw.get('sucRfOrdrAmt1d'))
+    if reported is None:
+        gaps.append('退款日报待核')
+    elif refund is not None and reported != refund:
+        gaps.append(f'退款日报与明细相差 ¥{abs(reported - refund)/100:.2f}')
+    # Multiple after-sales references may belong to the same order.
+    if raw.get('sucRfOrdrCnt1d') is not None and count(raw['sucRfOrdrCnt1d']) != refund_orders:
+        gaps.append('退款单数与日报不符')
+    return gaps
+
+
+def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, costs, today, inc):
+    gaps = []
+    if day >= today:
+        gaps.append('当日尚未结算' if day == today else '日期尚未到达')
+    if not valid_coverage(coverage.get(('daily', day)), 1):
+        gaps.append('交易日报待补采')
+    raw = report(trade)
+
+    def imported(kind):
+        return any(lo <= day <= hi for lo, hi in loaded.get(kind, ()))
+
+    if not imported('orders'):
+        gaps.append('缺订单报表')
+    orders = {row['sn'] for row in sales}
+    if not all(orders) or len(orders) != len(sales):
+        gaps.append('订单号缺失或重复')
+    paid_orders = count(raw.get('payOrdrCnt'))
+
+    income = known_sum(cents(row['income']) for row in sales)
+    if income is None:
+        gaps.append('商家实收待核')
+    cost = missing = unmatched = 0
+    for row in sales:
+        sku, qty = row['sku'], row['qty']
+        if not sku or type(qty) is not int or qty <= 0:
+            unmatched += 1
+            continue
+        amount = next((value for since, value in costs.get(sku, ()) if since <= day), None)
+        if amount is None:
+            missing += qty
+        else:
+            cost += amount * qty
+    if unmatched:
+        gaps.append(f'{unmatched} 单的 SKU 或件数待核')
+    if missing:
+        gaps.append(f'{missing} 件缺成本')
+    if missing or unmatched:
+        cost = None
+    if not sales and (not imported('orders') or paid_orders != 0):
+        income = cost = None
+
+    if not imported('refunds'):
+        gaps.append('缺售后报表')
+    refund = known_sum(cents(row['cents']) for row in refunds)
+    if refund is None or any(row['status'] != '退款成功' or not row['sn'] or row.get('conflict') for row in refunds):
+        gaps.append('退款记录待核')
+        refund = None
+    reported = yuan(raw.get('sucRfOrdrAmt1d'))
+    coupon = inc.get('refund_coupon', 0) if inc else 0
+    if coupon:
+        # Only reclassify the verified amount. The original after-sales record
+        # includes the coupon, also booked once in other operating deductions.
+        if refund is not None and refund - coupon == reported and inc['bill_ready']:
+            refund -= coupon
+        else:
+            gaps.append('退款与退券金额待核')
+    gaps.extend(report_gaps(trade, day, len(orders), refund, len({r['sn'] for r in refunds})))
+    if not refunds and (not imported('refunds') or reported != 0):
+        refund = None
+
+    spend = known_sum(yuan(row['spend_yuan']) for row in promos)
+    if not valid_coverage(coverage.get(('promotion', day)), len(promos)) or spend is None:
+        spend = None
+        gaps.append('推广消耗待补采')
+    fee, fee_source = manual, 'manual' if manual is not None else None
+    other = None
+    if inc:
+        if inc['bill_ready']:
+            other = inc['other']
+            if manual is None:
+                fee, fee_source = inc['fee'], 'bill'
+        else:
+            gaps.append('资金流水有待分类项目' if inc['unclassified'] else '资金流水待补采')
+        if inc['refundGap']:
+            gaps.append('账单与售后待核')
+    if fee is None:
+        gaps.append('平台净费用待填')
+
+    profit = None if gaps else income - cost - refund - spend - fee - (other or 0)
+    return dict(day=day, income=income, cost=cost, refund=refund, spend=spend, orders=len(orders),
+                fee=fee, fee_source=fee_source, other=other, profit=profit, estimated=False,
+                refund_coupon=coupon,
+                gaps=list(dict.fromkeys(gaps)))
+
+
+def reconcile(data, today=None):
+    """One result per observed day. The UI flags unobserved days in the range."""
+    today = today or dt.datetime.now(TZ).date().isoformat()
+    sales, refunds, promos = (grouped(data[key]) for key in ('sales', 'refunds', 'promo'))
+    pending = [r for r in data['refunds'] if r['status'] == '退款成功' and not r['day']]
+    daily = {row['day']: row['payload'] for row in data['daily']}
+    fees = {row['day']: cents(row['cents'], signed=True) for row in data['fees']}
+    coverage = {(r['kind'], r['day']): r for r in data['coverage']}
+    days = set(daily) | set(sales) | set(refunds) | set(promos) | set(fees) | {d for _, d in coverage}
+    costs = defaultdict(list)
+    for row in data['costs']:
+        costs[row['sku']].append((row['since'], cents(row['cents'])))
+    for versions in costs.values():
+        versions.sort(key=lambda version: version[0], reverse=True)
+
+    loaded = defaultdict(list)
+    for row in data['loaded']:
+        if row['lo'] and row['hi'] and count(row['rows']) is not None:
+            loaded[row['kind']].append((row['lo'], row['hi']))
+
+    incremental = data.get('incremental', {}).get('days', {})
+    summaries = [
+        calculate_day(day, sales[day], refunds[day], promos[day], fees.get(day), daily.get(day),
+                      coverage, loaded, costs, today, incremental.get(day))
+        for day in sorted(days)
+    ]
+    # An undated success cannot be charged to a guessed day. Settled history
+    # checks the independently reported daily refund amount before computing.
+    selected = dict(incremental)
+    for row in summaries:
+        day = row['day']
+        if row['profit'] is not None or day not in incremental:
+            selected[day] = row
+    return dict(today=today, reconciliation=summaries, selected=selected, pending_refunds=len(pending),
+                pending_amount=known_sum(cents(r['cents']) for r in pending))

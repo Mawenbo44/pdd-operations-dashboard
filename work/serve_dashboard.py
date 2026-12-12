@@ -6,6 +6,9 @@ import account_manager
 import profit_store
 import today_profit
 from decimal import InvalidOperation
+import signal
+import sqlite3
+from incremental_profit import write_json
 import subprocess
 import sys
 import threading
@@ -22,39 +25,82 @@ if not PRIMARY:
     REPORT=COPY=Path(os.environ['PDD_ACCOUNT_DIR'])/'dashboard.html'
 HOST=f'127.0.0.1:{PORT}'
 LOCK = threading.Lock()
-state = {'busy': False, 'message': '', 'revision': 0}
+STATUS = REPORT.with_name('sync-status.json')
+state = {'busy': False, 'message': '', 'revision': 0, 'ok':None}
+if STATUS.is_file():
+    try:
+        state.update(json.loads(STATUS.read_text(encoding='utf8')))
+    except (OSError,ValueError):
+        pass
+    if state['busy']:
+        state.update(busy=False,ok=False,message='上次更新中断，请重新同步')
+
+def persist():
+    if not PRIMARY:
+        try:
+            write_json(STATUS,state)
+        except OSError:
+            print('同步状态写入失败',file=sys.stderr)
+
+def finish(ok,message,failed=()):
+    with LOCK:
+        state.update(busy=False,ok=ok,message=message,failed=list(failed),revision=state['revision']+1,
+                     finished=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds'))
+        persist()
+
 
 def update(**values):
     with LOCK:
         state.update(values)
+        persist()
+
+def run_stage(args):
+    command=[sys.executable,'-X','utf8',str(ROOT/'outputs/pdd-local.py'),*args]
+    if os.name!='posix':
+        subprocess.run(command,cwd=ROOT,check=True,timeout=900)
+        return
+    with subprocess.Popen(command,cwd=ROOT,start_new_session=True) as proc:
+        try:code=proc.wait(timeout=900)
+        except subprocess.TimeoutExpired:
+            try:os.killpg(proc.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            proc.wait()
+            raise
+        if code:raise subprocess.CalledProcessError(code,command)
 
 def sync(full,only_today=False):
-    started=time.monotonic()
-    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    yesterday = today - dt.timedelta(days=1)
-    stages = [
-        ('日交易、商品/SKU、推广', ['details','--shop','新店铺','--start',str(yesterday),'--end',str(today)]),
-        ('全量订单商品及售后报表', ['profit-refresh']) if full else ('近期订单及售后变动', ['quick-sync']),
-        ('生成看板', ['report'])]
-    if only_today: stages=[('今日订单、退款及推广', ['today-sync'])]
-    failed = []
     try:
-        for label,args in stages:
-            update(message='正在同步：'+label)
-            try:
-                subprocess.run([sys.executable,'-X','utf8',str(ROOT/'outputs/pdd-local.py'),*args], cwd=ROOT,check=True,timeout=900)
-            except (subprocess.SubprocessError,OSError):
-                failed.append(label)
-        if not only_today and '生成看板' not in failed and COPY!=REPORT:
-            temp=COPY.with_suffix('.sync.tmp')
-            temp.write_bytes(REPORT.read_bytes())
-            temp.replace(COPY)
-        message='同步完成' if not failed else '以下步骤未完成：'+'、'.join(failed)+'。请检查专用浏览器的登录状态。'
+        with account_manager.account_operation(os.getenv('PDD_ACCOUNT_DIR')):
+            if not PRIMARY and account_manager.get(os.environ['PDD_ACCOUNT_ID'])['status']!='ready':
+                raise ValueError('店铺无法同步，请返回店铺列表')
+            sync_stages(full,only_today)
+    except ValueError as err:
+        finish(False,str(err))
     except Exception:
-        message='更新看板文件失败，请重试。'
-    finally:
-        with LOCK:
-            state.update(busy=False,message=message+'（'+str(round(time.monotonic()-started))+' 秒）',revision=state['revision']+1)
+        finish(False,'无法启动同步，请检查店铺绑定和服务状态')
+
+def plan(today,full,only_today):
+    if only_today:
+        return [('今日订单、退款和资金流水',['today-sync']),('生成看板',['report'])]
+    stages = [('交易日报、商品和推广',['details','--shop','新店铺','--start',str(today-dt.timedelta(days=1)),
+              '--end',str(today),'--backfill-days','89' if full else '0'])]
+    if full:
+        stages.extend([('官方订单报表',['profit-refresh']),('售后分页核对',['refund-refresh'])])
+    stages.extend([('订单、售后和资金增量',['quick-sync']),('生成看板',['report'])])
+    return stages
+
+def sync_stages(full,only_today):
+    started=time.monotonic()
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    failed=[]
+    for label,args in plan(today,full,only_today):
+        update(message='正在同步：'+label)
+        try:
+            run_stage(args)
+        except (subprocess.SubprocessError,OSError):
+            failed.append(label)
+    message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
+    finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)
 
 def account_page(name):
     template=(ROOT/'work'/f'{name}.html').read_text(encoding='utf-8-sig')
@@ -70,7 +116,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def registered(self):
+        if PRIMARY:return True
+        try:account_manager.get(os.environ['PDD_ACCOUNT_ID'])
+        except ValueError:return False
+        return True
+
     def do_GET(self):
+        if not self.registered():return self.send_error(410)
         if self.headers.get('Host')!=HOST: return self.send_error(403)
         if self.path=='/account-id':return self.reply(200,os.environ.get('PDD_ACCOUNT_ID','main').encode(),'text/plain')
         if self.path=='/accounts' and PRIMARY:return self.reply(200,(ROOT/'work/accounts.html').read_bytes(),'text/html; charset=utf-8')
@@ -79,14 +132,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(303);self.send_header('Location','/accounts');self.end_headers();return
         if self.path=='/': return self.reply(200,COPY.read_bytes(),'text/html; charset=utf-8')
         if self.path=='/today': return self.reply(200,account_page('today'),'text/html; charset=utf-8')
-        if self.path=='/today/data': return self.reply(200,json.dumps(today_profit.snapshot()).encode(),'application/json')
+        if self.path in ('/today/data','/profit/data'):
+            try:
+                data=today_profit.snapshot() if self.path=='/today/data' else profit_store.data()
+                return self.reply(200,json.dumps(data,ensure_ascii=False,allow_nan=False).encode(),'application/json; charset=utf-8')
+            except (ValueError,OSError,sqlite3.Error):
+                return self.reply(409,json.dumps({'error':'数据或店铺身份待核，请重新同步'}).encode(),'application/json')
         if self.path=='/profit': return self.reply(200,account_page('profit'),'text/html; charset=utf-8')
-        if self.path=='/profit/data': return self.reply(200,json.dumps(profit_store.data(),ensure_ascii=False).encode(),'application/json; charset=utf-8')
         if self.path=='/status':
             with LOCK: body=json.dumps(state).encode()
             return self.reply(200,body,'application/json')
         self.send_error(404)
     def do_POST(self):
+        if not self.registered():return self.send_error(410)
         if self.path not in ('/sync','/sync/full','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
             return self.send_error(403)
         if self.path.startswith('/accounts/'):
@@ -108,9 +166,11 @@ class Handler(BaseHTTPRequestHandler):
                 msg=str(e) if isinstance(e,ValueError) else '请填写完整有效的金额、日期和数量'
                 return self.reply(400,json.dumps({'error':msg}).encode(),'application/json')
         with LOCK:
-            if not state['busy']:
-                state.update(busy=True,message='正在连接店铺')
-                threading.Thread(target=sync,args=(self.path=='/sync/full',self.path=='/sync/today'),daemon=True).start()
+            if state['busy']:
+                return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
+            state.update(busy=True,message='正在连接店铺',ok=None,failed=[])
+            persist()
+            threading.Thread(target=sync,args=(self.path=='/sync/full',self.path=='/sync/today'),daemon=True).start()
         self.reply(202,b'{}','application/json')
 
 if __name__=='__main__':

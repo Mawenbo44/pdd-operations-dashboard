@@ -1,11 +1,101 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>今日经营利润</title><style>body{background:#f5f4ef;color:#243b32;font:16px/1.6 system-ui,sans-serif;max-width:800px;margin:32px auto;padding:0 18px}article{background:white;border:1px solid #d6ddd5;border-radius:12px;padding:20px;margin-top:14px}h1{font-size:25px}strong{font-size:32px}button{font:inherit;background:#185f46;color:white;padding:7px 15px;border:0;border-radius:6px;cursor:pointer}a{color:#185f46}dl{display:grid;grid-template-columns:1fr auto}dd{text-align:right}small{color:#57665d}</style><a href="http://127.0.0.1:18764/accounts">添加新账号</a>　<a href="/">店铺看板</a>　<a href="/profit">历史利润与 SKU 成本</a><h1>今日经营利润</h1><button id="refresh">刷新今日数据</button>　<span id="status" role="status"></span><article><small id="stamp"></small><p>预计经营利润<br><strong id="result">读取中</strong></p><p id="gap"></p><dl id="breakdown"></dl><p id="orders"></p></article><small>北京时间。已对账订单使用官方实收，新成交订单按商品总价＋邮费－店铺优惠估算。成功退款按完成日扣，推广取今天的商品推广消耗。</small>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>今日经营利润</title><style>body{background:#f5f4ef;color:#243b32;font:16px/1.6 system-ui,sans-serif;max-width:800px;margin:32px auto;padding:0 18px}article{background:white;border:1px solid #d6ddd5;border-radius:12px;padding:20px;margin-top:14px}h1{font-size:25px}strong{font-size:32px}button{font:inherit;background:#185f46;color:white;padding:7px 15px;border:0;border-radius:6px;cursor:pointer}a{color:#185f46}dl{display:grid;grid-template-columns:1fr auto}dd{text-align:right}small{color:#57665d}</style><style id="folio-theme">
+:root{color-scheme:light}
+body{color:#1c1e29;background:#faf9f6;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body>nav[aria-label="店铺导航"]{display:none}
+main:not(.layout),body.blue-today{max-width:1420px;margin:auto;padding:0 clamp(16px,3vw,48px) 48px}
+.blue-nav{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(12px,2.8vw,42px);padding:17px 0;border-bottom:2px solid #202333}
+.blue-nav strong{font:800 23px/1.2 system-ui;margin-right:auto;color:#15182c}.blue-nav strong:before{content:"";display:inline-block;width:17px;height:17px;margin:0 13px 0 5px;transform:rotate(45deg);background:linear-gradient(135deg,#7182ff 48%,#253fe9 49% 77%,#142998 78%)}
+.blue-nav a{color:#404455;text-decoration:none;font-weight:650}.blue-nav a:hover,.blue-nav [aria-current]{color:#253fe9;text-decoration:underline;text-underline-offset:6px}
+h1{font:800 clamp(32px,3.7vw,54px)/1.15 system-ui;letter-spacing:-.045em;margin:32px 0 24px}
+h2{font:720 22px/1.4 system-ui;color:#1c1e29}
+section:not(.story,.portal),body.blue-today article{border:0;border-top:1px solid #b6bbc8;border-radius:0;padding:22px 0;background:transparent}
+body :is(input,select,button){box-sizing:border-box;max-width:100%;border-radius:3px;border:1px solid #b4b9c8;font:inherit}
+body :is(input,select){background:white;color:#202334;padding:7px 10px}body button{background:#253fe9;color:white;border-color:#253fe9;padding:8px 14px;cursor:pointer}
+body :focus-visible{outline:3px solid #6376fb;outline-offset:2px}a{color:#1d36cb}.note,small{color:#535768}
+body th{background:#eaedfc;color:#202844}body td{border-color:#d6d7e0}.scroll{max-width:100%;overflow-x:auto}
+#total,#result{background:#253fe9;color:white;display:block;width:fit-content;max-width:100%;padding:14px 24px;font:700 clamp(28px,3.1vw,48px)/1.25 system-ui;letter-spacing:-.035em}
+.blue-section-nav{display:flex;gap:20px;overflow:auto;white-space:nowrap;padding:6px 0 10px}.blue-section-nav a{font-weight:650}
+body:has(#shops) main{display:grid;grid-template-columns:minmax(230px,0.85fr) minmax(0,1.8fr);column-gap:clamp(28px,5vw,80px);align-items:start}
+body:has(#shops) main>:is(nav,h1,#window){grid-column:1/-1}
+body:has(#shops) section:has(#add){background:#253fe9;color:white;padding:24px;border:0}
+#add label,#add input{display:block;width:100%}#add input{margin:9px 0}#add button{background:white;color:#2039bf}
+body:has(#shops) article{padding:16px 0;border-color:#c5c7d2}body:has(#shops) article strong{font-size:20px}
+body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-color:#dcaaa1}
+.blue-today article{max-width:920px}.blue-today dl{gap:0}.blue-today :is(dt,dd){padding:7px 0;border-bottom:1px solid #d0d2db}
+@media(max-width:700px){body:has(#shops) main{display:block}.blue-nav{gap:14px}.blue-nav strong{font-size:19px}.blue-nav a{font-size:14px}h1{margin:22px 0 18px}body:has(#shops) article button{margin:6px 2px}section:not(.story,.portal){padding:14px 0}#days,#catalog,#detail{overflow:auto}#total,#result{padding:12px 16px}}
+
+#gap{color:#935220}dd{white-space:nowrap}button:disabled{opacity:.55}</style><body class="blue-today"><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a href="/">经营</a><a href="/profit">利润对账</a><a href="/today" aria-current="page">今日快算</a><a href="/accounts">店铺</a></nav><h1>今日经营利润</h1><button id="refresh">刷新今日数据</button>　<span id="status" role="status"></span><article><small id="stamp"></small><p>预计经营利润<br><strong id="result">读取中</strong></p><p id="gap"></p><dl id="breakdown"></dl><p id="orders"></p></article><small>北京时间。已对账订单使用官方实收，新成交订单按商品总价＋邮费－店铺优惠估算。成功退款按完成日扣，推广取今天的商品推广消耗。</small>
 <script>
-const el=id=>document.getElementById(id),money=v=>v==null?'待补':'¥'+(v/100).toFixed(2);
-async function read(){const r=await fetch('/today/data');if(!r.ok)throw Error();const d=await r.json();el('stamp').textContent=d.day+(d.time?' · 数据截至 '+d.time:'');el('result').textContent=!d.time?'尚无今日快照':money(d.profit);if(!d.time)return;
-el('orders').textContent='成交 '+d.orders+' 笔，其中 '+d.exact+' 笔使用官方对账实收；今日成功退款 '+d.refunds+' 笔。';
-el('breakdown').replaceChildren();for(const [label,key] of [['预计商家实收','income'],['今日成功退款','refund'],['今日商品推广消耗','spend'],['扣退款和推广后余额（未扣成本及平台费）','before'],['SKU 综合成本','cost'],['平台净费用','fee']]){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=money(d[key]);el('breakdown').append(dt,dd)}
-el('gap').textContent=[d.unknown?'有订单缺收入字段':'',d.unmatched?d.unmatched+' 笔订单的 SKU 或件数待核':'',d.missing?d.missing+' 件商品未填成本':'',d.fee==null?'今日平台净费用未填':'',d.spend==null?'推广金额待核':''].filter(Boolean).join('；');}
-let rev;async function poll(){const r=await fetch('/status');const s=await r.json();el('refresh').disabled=s.busy;el('status').textContent=s.message;if(rev!==s.revision){rev=s.revision;await read()}}
-el('refresh').onclick=async()=>{el('refresh').disabled=true;try{const r=await fetch('/sync/today',{method:'POST',headers:{'X-Dashboard':'sync'}});if(!r.ok)throw Error();await poll()}catch{el('refresh').disabled=false;el('status').textContent='刷新失败，请重试'}};
-poll().catch(()=>el('status').textContent='本地服务不可用');setInterval(()=>poll().catch(()=>{}),1500);window.addEventListener('focus',()=>read().catch(()=>{}));
+const el=id=>document.getElementById(id), money=v=>v==null?'待核':'¥'+(v/100).toFixed(2);
+function clearDetails() {
+  el('orders').textContent=el('gap').textContent='';
+  el('breakdown').replaceChildren();
+}
+async function read(){
+  const response=await fetch('/today/data',{cache:'no-store'});
+  const d=await response.json();
+  if(!response.ok) throw Error(d.error || '今日数据不可用');
+  clearDetails();
+  el('stamp').textContent=d.day+(d.time?' · 订单快照截至 '+d.time:'');
+  el('result').textContent=!d.time?'尚无今日快照':d.profit==null?'待核算':money(d.profit);
+  if(!d.time) {
+    el('gap').textContent='请刷新今日数据。如为首次使用，请先到店铺首页全量对账。';
+    return;
+  }
+  el('orders').textContent='成交 '+d.orders+' 笔，其中 '+d.exact+' 笔使用官方对账实收。'+
+    (d.incremental ? '已核实入账 '+d.matched+' 笔。' : '')+'已确认今日成功退款 '+d.refunds+' 笔。';
+  const labels = d.incremental ? [
+    ['成交实收估算','income'],['货款入账（含券）','cash'],['成功退款','refund'],['商品推广消耗','spend'],
+    ['SKU 综合成本','cost'],[d.fee_source==='manual'?'平台净费（手填）':'净技术服务费（账单）','fee'],
+    ['其他经营扣款','other'],['申诉补回（单列）','appeal']
+  ] : [['预计商家实收','income'],['今日成功退款','refund'],['今日商品推广消耗','spend'],['扣退款和推广后余额（未扣成本及平台费）','before'],['SKU 综合成本','cost'],['平台净费用','fee']];
+  if(d.incremental && d.omit && d.before_cost!=null && d.gaps.length===1)
+    labels.push(['扣商品成本前余额','before_cost']);
+  for(const [label,key] of labels) {
+    const dt=document.createElement('dt'), dd=document.createElement('dd');
+    dt.textContent=label;
+    dd.textContent=money(d[key]);
+    el('breakdown').append(dt,dd);
+  }
+  el('gap').textContent=[d.error,...(d.gaps || [])].filter(Boolean).join('；');
+}
+let rev, day, polling=false;
+const localDay=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+async function poll(force=false){
+  if(polling) return;
+  polling=true;
+  try {
+    const r=await fetch('/status',{cache:'no-store'});
+    if(!r.ok) throw Error('无法获取同步状态');
+    const s=await r.json();
+    el('refresh').disabled=s.busy;
+    el('status').textContent=s.message;
+    if(force || rev!==s.revision || day!==localDay()) {
+      await read();
+      rev=s.revision;
+      day=localDay();
+    }
+  } catch(e) {
+    rev=undefined;
+    el('stamp').textContent='';
+    el('result').textContent='数据暂不可用';
+    clearDetails();
+    el('status').textContent=e.message;
+    el('refresh').disabled=false;
+  } finally {polling=false}
+}
+el('refresh').onclick=async()=>{
+  el('refresh').disabled=true;
+  try {
+    const r=await fetch('/sync/today',{method:'POST',headers:{'X-Dashboard':'sync'}});
+    if(!r.ok) throw Error();
+    await poll();
+  } catch {
+    el('refresh').disabled=false;
+    el('status').textContent='刷新失败，请重试';
+  }
+};
+poll();
+setInterval(()=>poll(),2000);
+window.addEventListener('focus',()=>poll(true));
 </script></html>

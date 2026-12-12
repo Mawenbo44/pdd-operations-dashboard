@@ -306,8 +306,27 @@ def add_shop(name, port=None, label=None):
                 "cdp_port": int(port) if port else _next_free_port(shops),
                 "profile_dir": os.path.join(DATA_DIR, "profiles", name)}
         is_new = True
+    if existing and probe(shop["cdp_port"]):
+        # Move the account's own browser from the collector display to the login display.
+        if os.name=='posix' and os.path.isdir('/proc'):
+            profile=os.fsencode('--user-data-dir='+shop['profile_dir'])
+            portarg=os.fsencode('--remote-debugging-port='+str(shop['cdp_port']))
+            owned=False
+            for pid in os.listdir('/proc'):
+                if not pid.isdigit():continue
+                try:
+                    with open('/proc/'+pid+'/cmdline','rb') as fh:argv=fh.read().split(b'\0')
+                except OSError:continue
+                if profile in argv and portarg in argv:
+                    owned=True
+                    break
+            if not owned:raise ValueError('浏览器端口与店铺档案不符')
+        if not shutdown_chrome(shop['cdp_port']):raise ValueError('专用浏览器仍在使用，请稍后重试')
     ensure_chrome(shop, first_url=MMS_LOGIN)          # 已登录态下会直接复用
     mall_id = detect_mall_id(shop["cdp_port"], timeout_s=600)
+    if mall_id and shop.get('mall_id') and str(shop['mall_id'])!=str(mall_id):
+        shutdown_chrome(shop['cdp_port'])
+        raise ValueError('登录的店铺与原绑定店铺不符')
     if mall_id and not shop.get("mall_id"):
         shop["mall_id"] = int(mall_id)
 

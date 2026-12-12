@@ -5,11 +5,136 @@
 :root{--bg:#FBF8F2;--paper:#fff;--ink:#211810;--green:#1E3D2F;--gold:#A87F2E;--line:#E4DDCF;--muted:#72695c;--warn:#865819}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 90% 0,#ece7d777,transparent 60%),var(--bg);color:var(--ink);font:14px/1.65 "Noto Sans SC","Microsoft YaHei",sans-serif}.wrap{max-width:1440px;margin:auto;padding:34px 28px}header{display:flex;justify-content:space-between;align-items:end;border-bottom:2px solid var(--green);padding-bottom:18px;gap:20px}h1,h2{font-family:"Noto Serif SC","Songti SC",serif;color:var(--green)}h1{font-size:30px;margin:0}h2{font-size:19px;margin:0 0 10px}.eyebrow{color:var(--gold);font-size:11px;letter-spacing:3px}.meta,.hint{font-size:12px;color:var(--muted)}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:14px;margin:22px 0}.filters label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:12px}select,input,button{font:inherit;border:1px solid var(--line);background:var(--paper);padding:8px 12px;border-radius:3px;color:var(--ink)}input[type=search]{min-width:220px}button{cursor:pointer}button:hover,button:focus-visible{border-color:var(--green)}button.primary{background:var(--green);color:#fff}a{color:var(--green)}.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin:0 0 22px}.kpi{background:var(--paper);padding:18px}.kpi b{display:block;color:var(--green);font-size:28px;font-variant-numeric:tabular-nums}.kpi span{font-size:12px;color:var(--muted)}.panel{background:var(--paper);border:1px solid var(--line);padding:20px;margin-bottom:22px}.section-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:12px}.scroll{overflow:auto;max-height:540px}table{border-collapse:collapse;min-width:100%;white-space:nowrap;font-size:13px}th,td{padding:11px 13px;border-bottom:1px solid var(--line);text-align:left}th{position:sticky;top:0;background:#f5f2eb;color:var(--muted);z-index:1;font-weight:500}th button{padding:0;background:transparent;border:0;font-size:12px;text-align:left;white-space:nowrap}td.num{text-align:right;font-variant-numeric:tabular-nums}.name{max-width:290px;white-space:normal;min-width:130px}tbody tr:hover{background:#faf8f2}.tabs{display:flex;gap:8px;border-bottom:1px solid var(--line);margin:24px 0 16px;overflow:auto;padding-bottom:12px}.tab{white-space:nowrap}.tab.active{background:var(--green);color:#fff}.hidden{display:none!important}.empty{padding:40px 20px;text-align:center;color:var(--muted);white-space:normal}.notice{padding:12px 16px;border-left:3px solid var(--gold);background:#f1eadb;margin:14px 0;font-size:12px;color:#5c4b31}.status{font-size:11px;padding:3px 7px;border-radius:3px;background:#eef3ee;color:var(--green)}.status.warn{background:#faf0dc;color:var(--warn)}.status.fail{background:#f7e6df;color:#9c3d20}.coverage{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.coverage article{border:1px solid var(--line);padding:12px}.coverage article b{display:block;margin-bottom:6px}.coverage p{margin:4px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}.chart{width:100%;height:245px;display:block}.chart text{fill:var(--muted);font-size:11px}.chart circle{cursor:pointer;fill:var(--green)}.chart circle:hover{r:6;fill:var(--gold)}.pager{display:flex;align-items:center;justify-content:end;gap:12px;margin-top:12px;font-size:12px}.pager button:disabled{opacity:.4;cursor:default}footer{border-top:1px solid var(--line);margin-top:24px;padding:16px 0;color:var(--muted);font-size:12px}.error{background:#f7e6df;padding:12px;color:#912f18}details{white-space:normal;max-width:430px}details pre{max-height:220px;overflow:auto;font-size:11px;white-space:pre-wrap}.mobile-only{display:none}
 @media(max-width:760px){.wrap{padding:20px 12px}header{align-items:start;flex-direction:column}h1{font-size:26px}.kpis{grid-template-columns:repeat(2,1fr)}.kpi:last-child{grid-column:span 2}.filters{gap:10px}.filters label{flex:1;min-width:135px}input,select{width:100%;min-width:0!important}.panel{padding:14px}.section-head{align-items:start}.chart{height:200px}.coverage{grid-template-columns:1fr}.mobile-only{display:inline}}
+#checks{max-width:none;margin:0 0 20px;padding:12px 16px;background:#fff;border:1px solid var(--line)}
+#checks summary{cursor:pointer;font-weight:600;color:var(--green)}
+#checks.needs-work{background:#fcf3e2;border-color:#e3ca98}
+#checks.needs-work summary{color:var(--warn)}
+#checks .scroll{max-height:310px}
+#checks table{background:white}
+#checks td:last-child{min-width:140px;white-space:normal}
+#quick-preview{max-width:none}
+.ledger-on .wrap:not(.sync-view) #checks{display:none}
 @media(prefers-reduced-motion:no-preference){.wrap{animation:appear .35s ease-out}@keyframes appear{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}}
-</style></head><body><main class="wrap">
+</style><style>
+#ledger[hidden],.ledger-on [hidden]{display:none!important}
+body.ledger-on{--pine:#153d29;--ivory:#faf8f1;--rule:#c9c5b5;background:var(--ivory);color:#243729;font:17px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+.ledger-on>nav[aria-label="店铺导航"]{display:none}
+#ledger{--rail:clamp(192px,16.7vw,258px);padding-left:var(--rail);font-variant-numeric:tabular-nums}
+#ledger h1,#ledger h2,.ledger-brand,.ledger-total,.ledger-side a{font-family:"Noto Serif CJK SC","Songti SC","SimSun",Georgia,serif}
+.ledger-side{position:fixed;inset:0 auto 0 0;width:var(--rail);padding:22px 12px;background:#143a28;color:#fffdf0;z-index:3}
+.ledger-brand{display:flex;gap:12px;align-items:center;font-size:clamp(22px,2vw,30px);font-weight:bold;margin:0 8px 22px;border-bottom:1px solid #68806b;padding-bottom:23px}.ledger-icon{width:23px;height:23px;flex:none}.ledger-brand .ledger-icon{width:38px;height:38px}
+.ledger-side a{display:flex;align-items:center;gap:14px;color:inherit;text-decoration:none;padding:13px;margin:6px 0;border-radius:4px;font-size:clamp(16px,1.45vw,22px)}.ledger-side a[aria-current],.ledger-side a:hover{background:#3b6042}
+.ledger-top{min-height:76px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px clamp(16px,2vw,32px);border-bottom:1px solid var(--rule)}
+#ledger :is(button,select,input){border:1px solid #aaa998;border-radius:4px;font:inherit;background:#fffdf7;padding:8px 12px;color:#193d29}#ledger .ledger-primary{background:#1d4931;color:white;border-color:#1d4931;display:inline-flex;align-items:center;gap:8px}
+#ledger :is(a,button,select,input):focus-visible{outline:3px solid #ae791a;outline-offset:2px}#ledger button:disabled{opacity:.6}
+.ledger-top select{width:min(30vw,490px);min-width:190px}.ledger-top .ledger-primary{margin-left:auto}.ledger-dates{display:flex;align-items:center;gap:6px}
+.ledger-body{max-width:1600px;margin:auto;padding:14px clamp(16px,2vw,32px) 32px}
+.ledger-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}.ledger-heading h1{font-size:clamp(34px,3.45vw,54px);letter-spacing:-.03em}.ledger-stamp{color:#667063;font-size:12px}
+.ledger-pair{display:grid;grid-template-columns:1.16fr 1fr;gap:14px}
+.ledger-card{border:1px solid #aba997;border-radius:5px;background:#fffdf8;padding:clamp(14px,1.45vw,23px);margin-bottom:15px}
+#ledger h2{font-size:clamp(21px,1.85vw,28px);line-height:1.25;color:#183d29;margin:0 0 10px}
+.ledger-hero{background:#e1e8d6}.ledger-hero h2{border-bottom:1px solid #a4ae96;padding-bottom:10px}
+.ledger-total{display:block;color:#143d28;font-size:clamp(38px,4.4vw,65px);line-height:1.15;margin:18px 0 6px;overflow-wrap:anywhere}.ledger-hero p{margin:6px 0 12px}.ledger-hero .ledger-primary{text-decoration:none;padding:8px 18px;border-radius:3px}
+.ledger-break{margin:0}.ledger-break>div{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding:3px 0}.ledger-break{font-family:"SimSun",Georgia,serif;font-size:clamp(17px,1.4vw,22px)}.ledger-break dd{margin:0;font-weight:600}
+.ledger-graph{width:100%;height:clamp(180px,19vh,235px);display:block}.ledger-chart-hint{min-height:18px;margin:0;color:#586958;font-size:12px}
+.ledger-table{max-height:320px;overflow:auto}#ledger table{font-family:"SimSun",Georgia,serif;font-size:16px;width:100%;white-space:normal}#ledger td,#ledger th{padding:9px 10px;border-color:var(--rule)}#ledger th{background:#e5e9d9;color:#314232}#ledger td:last-child{text-align:right}#ledger .ledger-small{padding:3px 9px}
+#ledger dialog{width:min(400px,92vw);border:1px solid #aaa998;border-radius:6px;background:#fffdf6;padding:24px;color:var(--pine)}#ledger dialog::backdrop{background:#10291b66}#ledger dialog label{display:block;margin:12px 0}#ledger dialog input{width:100%}.ledger-buttons{display:flex;justify-content:flex-end;gap:8px}
+.ledger-on .wrap{margin-left:clamp(192px,16.7vw,258px);padding-top:16px}.ledger-on .wrap header h1{font-size:22px}
+@media(max-width:880px){#ledger{padding-left:0}.ledger-side{position:static;width:auto;padding:8px 12px;display:flex;align-items:center;gap:7px;overflow:auto}.ledger-brand{font-size:17px;border:0;margin:0 8px 0 0;padding:0;white-space:nowrap}.ledger-brand .ledger-icon{width:24px}.ledger-side a{font-size:14px;padding:7px;gap:5px;margin:0;white-space:nowrap}.ledger-side a .ledger-icon{width:16px}.ledger-on .wrap{margin:0}.ledger-top{gap:8px}.ledger-top select{min-width:0}.ledger-dates input{min-width:0;width:135px}}
+@media(max-width:620px){.ledger-brand{display:none}.ledger-side{justify-content:space-around}.ledger-side a{font-size:13px;padding:7px 3px}.ledger-side a .ledger-icon{display:none}.ledger-pair{grid-template-columns:1fr;gap:0}.ledger-dates{order:3;width:100%}.ledger-dates input{flex:1}.ledger-body{padding:12px}.ledger-top{padding:10px 12px}.ledger-top select{flex:1}.ledger-table td{overflow-wrap:anywhere}.ledger-total{font-size:40px}.ledger-card{padding:14px}.ledger-top .ledger-primary{white-space:nowrap}}
+</style>
+<style id="folio-theme">
+:root{--bg:#faf9f6;--paper:#fff;--ink:#191b25;--green:#253fe9;--gold:#253fe9;--line:#d4d5dd;--muted:#555968;--warn:#9d3422}
+body,body.ledger-on{background:#faf9f6;color:#191b25;--pine:#253fe9;--rule:#d4d5dd;--ivory:#faf9f6;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+#ledger{--rail:0px;padding:0;max-width:1552px;margin:auto}
+.ledger-side{position:static;display:flex;align-items:center;gap:clamp(10px,3vw,48px);width:auto;overflow:auto;background:transparent;color:#1c2032;margin:0 clamp(14px,3vw,44px);border-bottom:2px solid #202333;padding:14px 0 0}
+.ledger-brand{display:inline-flex;align-items:center;gap:10px;margin:0 auto 10px 0;border:0;padding:0;white-space:nowrap}
+.diamond{display:inline-block;width:21px;height:21px;transform:rotate(45deg);background:linear-gradient(135deg,#6377ff 0 48%,#253fe9 49% 74%,#122581 75%);flex:none}
+#ledger .ledger-brand{font:800 25px/1.2 system-ui,sans-serif}
+#ledger .ledger-side a{display:block;white-space:nowrap;font:600 15px/1.3 system-ui,sans-serif;padding:12px 0 15px;margin:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;color:#4d5060}
+#ledger .ledger-side a:is(:hover,[aria-current]){color:#253fe9;border-color:#253fe9}
+.ledger-top,.ledger-body{padding-left:clamp(14px,3vw,44px);padding-right:clamp(14px,3vw,44px)}
+.ledger-top{border:0;min-height:60px}.ledger-body{padding-top:6px}
+#ledger h1,.wrap h1{font:800 clamp(32px,3.45vw,52px)/1.15 system-ui,sans-serif;letter-spacing:-.05em;color:#151723;margin:8px 0}
+#ledger h2,.wrap h2{font:700 clamp(18px,1.55vw,24px)/1.3 system-ui,sans-serif;color:#202232}.ledger-heading{margin-bottom:18px}
+#ledger :is(input,select,button){color:#1c2032;border-color:#bfc2cb;background:#fff;border-radius:3px}
+#ledger :is(a,button,select,input):focus-visible,.wrap :focus-visible{outline:3px solid #596ffc;outline-offset:2px}
+#ledger .ledger-primary,.wrap .primary,.wrap .tab.active{background:#253fe9;color:#fff;border-color:#253fe9}
+.ledger-pair{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:clamp(22px,3.5vw,58px);align-items:start}
+.ledger-card{background:transparent;border:0;border-radius:0;padding:20px 0;margin:0 0 18px;border-top:1px solid #bfc1cc}
+.ledger-hero{background:#253fe9;color:white;padding:clamp(22px,2.3vw,37px);border:0;min-height:280px;display:flex;flex-direction:column;align-items:start}
+#ledger .ledger-hero h2{color:white;border:0;margin:0;font-size:19px;padding:0}
+#ledger .ledger-total{font:700 clamp(36px,4.5vw,72px)/1.12 Arial,system-ui,sans-serif;letter-spacing:-.045em;color:white;margin:24px 0;overflow-wrap:anywhere}
+.ledger-hero p{border-top:1px solid #9daaff;color:white;width:100%;padding-top:12px;margin-top:auto;font-size:14px}
+#ledger .ledger-hero .ledger-primary{background:white;color:#1c33b9;text-decoration:none;font-weight:650;margin-top:5px}
+.ledger-break{font:15px/1.5 system-ui,sans-serif}.ledger-break>div{gap:10px;align-items:baseline}.ledger-break dd{text-align:right;font-variant-numeric:tabular-nums;color:#222638}.ledger-break .deduction dd{color:#a23726}
+.blue-bridge{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px;margin:12px 0 15px;text-align:center}.blue-bridge div>div{height:68px;position:relative;border-bottom:1px solid #c1c4d0}.blue-bridge i{display:block;position:absolute;left:15%;width:70%;min-height:2px;background:#253fe9}.blue-bridge .out{background:#c84531}.blue-bridge small{font:12px/1.3 system-ui;color:#4f5262;white-space:nowrap}
+.ledger-on .wrap{margin:0 auto;max-width:1552px;padding:8px clamp(14px,3vw,44px) 40px}.ledger-on .wrap>header,.ledger-on .wrap>header+p,.ledger-on .wrap>footer,.ledger-on .wrap>#kpis,.ledger-on .wrap>.panel:has(#chart,.scroll#summary),.ledger-on .wrap>#quick-preview{display:none}
+.ledger-on .wrap:not(.sync-view) .panel:has(#coverage){display:none}.ledger-on .wrap.sync-view>:is(.filters,.tabs,.panel:not(:has(#coverage))){display:none}
+.ledger-on .filters label:has(#start,.not-used,#end,#shop),.ledger-on .filters #all-dates{display:none}
+.blue-section-title{margin:12px 0 16px}.blue-sync-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.wrap :is(.filters,.panel){border-radius:0;background:transparent;border:0;border-top:1px solid #c4c7d1;box-shadow:none}
+#ledger th,.wrap th{background:#ebedfa;color:#202844}.ledger-stamp,.ledger-chart-hint{color:#505463}
+#ledger dialog{color:#242738;background:#fff;border-radius:4px;border-top:4px solid #253fe9}
+@media(max-width:720px){.ledger-side{gap:19px;justify-content:flex-start}.ledger-brand{gap:6px}.diamond{width:14px;height:14px}#ledger .ledger-brand{font-size:18px}#ledger .ledger-side a{font-size:14px}.ledger-pair{grid-template-columns:1fr;gap:0}.ledger-hero{min-height:200px}.ledger-top{gap:7px}.ledger-body{padding-top:0}.ledger-heading{margin-bottom:10px}.ledger-card{margin-bottom:13px}.ledger-break{font-size:14px}}
+
+</style></head><body>
+<!-- Lucide icons: ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+—-
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ -->
+<section id="ledger" hidden>
+<nav class="ledger-side" aria-label="主导航"><div class="ledger-brand"><i class="diamond" aria-hidden="true"></i>店账</div><a id="ledger-overview-link" href="#overview">经营</a><a id="ledger-profit-link" href="/profit">账务</a><a id="ledger-trade-link" href="#daily">交易</a><a id="ledger-detail-link" href="#catalog">商品</a><a id="ledger-promo-link" href="#promotion">推广</a><a id="ledger-sync-link" href="#sync">同步</a><a id="ledger-shops-link" href="/accounts">店铺</a></nav>
+<div class="ledger-top"><select id="ledger-switch" aria-label="切换店铺"></select><div class="ledger-dates"><input type="date" id="ledger-from" aria-label="开始日期">至<input type="date" id="ledger-to" aria-label="结束日期"></div><button class="ledger-primary" id="ledger-sync"><svg class="ledger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>更新数据</button></div>
+<div class="ledger-body" id="ledger-overview"><div class="ledger-heading"><h1>经营总览</h1><span class="ledger-stamp" id="ledger-note" role="status"></span></div>
+<div class="ledger-pair"><section class="ledger-card ledger-hero"><h2>经营利润</h2><strong class="ledger-total" id="ledger-total">读取中</strong><p id="ledger-reason"></p><a class="ledger-primary" id="ledger-action" href="/profit">查看对账</a></section>
+<section class="ledger-card"><h2>利润拆解</h2><div id="ledger-bridge" class="blue-bridge" hidden aria-hidden="true"></div><dl class="ledger-break" id="ledger-break"></dl></section></div>
+<section class="ledger-card"><h2>商家实收趋势</h2><canvas id="ledger-chart" class="ledger-graph" role="img" aria-label="所选期间每日商家实收趋势"></canvas><p id="ledger-chart-note" class="ledger-chart-hint"></p></section>
+<section id="ledger-costs" class="ledger-card"><h2>待补成本的 SKU</h2><div class="ledger-table"><table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>成本</th><th></th></tr></thead><tbody id="ledger-rows"></tbody></table></div></section></div>
+<dialog id="ledger-dialog"><form id="ledger-form"><h2>补录 SKU 成本</h2><p id="ledger-item"></p><label>生效日期<input id="ledger-since" type="date" required></label><label>每件综合成本（元）<input id="ledger-price" type="number" min="0" step=".01" required></label><p id="ledger-save-note" role="status"></p><div class="ledger-buttons"><button type="button" id="ledger-cancel">取消</button><button class="ledger-primary" id="ledger-save">保存成本</button></div></form></dialog></section><main class="wrap"><h1 class="blue-section-title" id="blue-title" hidden></h1>
 <header><div><div class="eyebrow">MULTI-SHOP / OPERATIONS</div><h1>多店经营驾驶舱</h1><div class="hint">每日交易 · 商品 / SKU · 推广 · 订单</div></div><div><div class="meta" id="generated"></div><a href="/accounts" style="margin-right:12px" id="accounts-link">添加新账号</a><a href="http://127.0.0.1:18764/today" style="margin-right:12px">今日利润快算</a><a href="http://127.0.0.1:18764/profit" style="margin-right:12px">经营利润 / SKU 成本</a><button id="sync-now" type="button">快速更新</button> <button id="sync-full" type="button">全量对账</button> <span id="sync-status" role="status"></span></div></header>
 <p class="hint">快速更新交易、商品、推广和近期订单，复查售后变动。经营利润所用的订单实收及 SKU 以「全量对账」导出的官方报表为准。</p>
-<details id="quick-preview"><summary>近期订单列表（最近 100 条）</summary><div id="quick-list" class="scroll"></div></details>
+<details id="quick-preview"><summary>近期订单列表（每店最近 100 条）</summary><div id="quick-list" class="scroll"></div></details>
 <div id="error"  class="error hidden" role="alert"></div>
 <section class="filters" aria-label="数据筛选">
 <label>店铺<select id="shop"><option value="">全部店铺</option></select></label>
@@ -18,11 +143,17 @@
 <button id="reset">重置筛选</button><button id="export" class="primary">导出当前明细 CSV</button>
 </section>
 <div class="kpis" id="kpis"></div>
-<section class="panel"><div class="section-head"><h2>各店交易对比</h2><span class="hint">按所选日期的成交金额排序 · 金额单位：元</span></div><div id="summary" class="scroll"></div></section>
-<section class="panel"><div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看数值，点击日期点可下钻到当天</span></div><div id="chart"></div><div class="hint">有记录的日期参与统计；缺失日期保留断点，不补零。最新一天可能尚未结算。</div></section>
+<details id="checks" hidden>
+  <summary id="check-summary"></summary>
+  <p id="check-hint"></p>
+  <div class="scroll" id="check-table"></div>
+  <p class="hint">各列分别核验日报和推广的采集记录、订单报表的支付笔数、售后报表的成功退款金额。SKU 成本、平台净费用和其他利润缺口请到账务页核对。</p>
+</details>
+<section class="panel"><div class="section-head"><h2>各店交易对比</h2><span class="hint">日报未齐时不显示合计 · 金额单位为元</span></div><div id="summary" class="scroll"></div></section>
+<section class="panel"><div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看数值，点击日期点可下钻到当天</span></div><div id="chart"></div><div class="hint">仅显示所选店铺均有完整交易日报的日期。缺失日期会断开。</div></section>
 <nav class="tabs" aria-label="明细类别"><button class="tab active" data-tab="daily">每日交易</button><button class="tab" data-tab="goods">商品</button><button class="tab" data-tab="skus">SKU</button><button class="tab" data-tab="promotion">推广 / 创意</button><button class="tab" data-tab="orders">单笔订单</button></nav>
 <section class="panel"><div class="section-head"><h2 id="detail-title"></h2><span id="count" class="hint"></span></div><label id="promo-filter" class="hidden">推广日期 <select id="promo-day" aria-label="推广日期"></select></label><div id="scope" class="notice"></div><label id="goods-filter" class="hidden">商品状态 <select id="sale"><option value="">全部状态</option><option value="1">在售</option><option value="0">下架</option></select></label><div id="details" class="scroll"></div><div class="pager"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
-<section class="panel"><h2>数据覆盖与同步状态</h2><p class="hint">成功、未采集、部分采集和失败分别展示。失败后保留上次成功数据；导入文件仅代表导入的范围，不表示全量。商品 / SKU 展示最新库存快照，不随交易日期回溯。</p><div id="coverage" class="coverage"></div></section>
+<section class="panel"><h2>最近一次明细采集</h2><p class="hint">同步失败时页面会保留上次的数据。订单页面采集和手动导入独立记录，官方报表覆盖请看上方逐日核验。商品和 SKU 为最新库存快照。</p><div id="coverage" class="coverage"></div></section>
 <footer>本地 SQLite 数据快照 · 所有金额均以元展示 · 订单明细只包含已采集 / 导入的记录，不从店铺汇总推算 · 本页面离线可用，更新数据后需重新生成</footer>
 </main><script id="data" type="application/json">__DASHBOARD_DATA__</script>
 <script>
@@ -39,10 +170,10 @@ daily:[['state_date','日期'],['mall_id','店铺','shop'],['pay_amt','成交金
 goods:[['mall_id','店铺','shop'],['goods_id','商品 ID'],['goods_name','商品名称'],['is_onsale','状态','sale'],['quantity','库存','num'],['price_yuan','单买价','money'],['group_price_yuan','拼单价','money'],['sold_30d','近30天销量','num'],['updated_at','更新时间','time']],
 skus:[['mall_id','店铺','shop'],['goods_id','商品 ID'],['sku_id','SKU ID'],['spec','规格'],['quantity','库存','num'],['price_yuan','单买价','money'],['group_price_yuan','拼单价','money'],['updated_at','更新时间','time']],
 promotion:[['date','日期'],['mall_id','店铺','shop'],['ad_id','推广单元 ID'],['goods_id','商品 ID'],['ad_name','推广名'],['spend_yuan','花费','money'],['gmv_yuan','归因成交','money'],['order_count','归因订单','num'],['roi','平台 ROI','num'],['impressions','曝光','num'],['clicks','点击','num'],['creative_json','创意日报','creative']],
-orders:[['mall_id','店铺','shop'],['order_sn','订单号'],['order_time','订单成交时间','time'],['goods_id','商品 ID'],['goods_name','商品名称'],['sku_spec','规格'],['quantity','件数','num'],['paid_yuan','商家实收','money'],['refund_yuan','退款','money'],['status','订单状态']]
+orders:[['mall_id','店铺','shop'],['order_sn','订单号'],['origin','数据来源'],['order_time','订单时间','time'],['goods_id','商品 ID'],['goods_name','商品名称'],['sku_spec','规格'],['quantity','件数','num'],['paid_yuan','实收 / 导入金额','money'],['refund_yuan','退款','money'],['status','订单状态']]
 };
-const titles={daily:'每日交易明细',goods:'商品明细（含下架商品）',skus:'SKU 规格明细',promotion:'推广单元与创意日报',orders:'单笔订单明细'};
-const scopes={daily:'日期按平台业务日期筛选。每店每天独立记录；支付买家跨日或跨店可能重复，不作为全周期去重买家数。转化率保留平台原值，不跨店平均。退款为当日成功退款口径，未必对应当日支付订单。',goods:'最新在售和下架商品快照；不随顶部日期筛选回溯库存。列表为空但未采集时，不代表店铺没有商品。',skus:'按店铺 + 商品 + SKU 展示规格、价格和库存；商品接口没有返回规格时标记部分采集。',promotion:'可选择单日，也可用顶部开始和结束日期查看一段时间。每行对应一天的一个商品推广单元；展开「创意日报」可看该日创意数据。',orders:'按对账报表成交日期筛选（中国时区）。订单号按字符串保存；每行一笔订单，避免按商品行重复累计实付。页面观察只覆盖实际访问的分页，金额单位未核实时保留“—”；推荐导入已核对的订单级 CSV。订单明细条数不等同于上方支付订单数。'};
+const titles={daily:'每日交易明细',goods:'商品明细（含下架商品）',skus:'SKU 规格明细',promotion:'推广单元与创意日报',orders:'订单页面采集 / 手动导入'};
+const scopes={daily:'日期按平台业务日期筛选。每店每天独立记录；支付买家跨日或跨店可能重复，不作为全周期去重买家数。转化率保留平台原值，不跨店平均。退款为当日成功退款口径，未必对应当日支付订单。',goods:'最新在售和下架商品快照；不随顶部日期筛选回溯库存。列表为空但未采集时，不代表店铺没有商品。',skus:'按店铺 + 商品 + SKU 展示规格、价格和库存；商品接口没有返回规格时标记部分采集。',promotion:'可选择单日，也可用顶部开始和结束日期查看一段时间。每行对应一天的一个商品推广单元；展开「创意日报」可看该日创意数据。',orders:'同店同单优先展示对账报表的成交时间和实收。增量预估按成交日展示，文件导入或页面采集的其他记录按原订单时间展示，可能含未成交订单。退款列仅展示已采集的订单退款，不参与利润计算。'};
 let tab='daily',page=1,sortKey='state_date',sortDir=-1,current=[];
 function dateOf(v){if(!v)return '';const text=String(v);if(/[Zz]$|[+-]\d\d:\d\d$/.test(text)){const d=new Date(text);if(!Number.isNaN(d.valueOf())){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);}}return text.slice(0,10);}
 function timeText(v){if(!v)return '—';const text=String(v);if(/[Zz]$|[+-]\d\d:\d\d$/.test(text)){const d=new Date(text);if(!Number.isNaN(d.valueOf()))return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d);}return text;}
@@ -57,13 +188,87 @@ function todayCards(shops){
   const rows=shops.map(shop=>(DATA.today_orders||[]).find(r=>r.mall_id===shop.mall_id&&r.day===beijingToday()));
   const aggregate=key=>rows.length&&rows.every(r=>r?.[key]!=null)?sum(rows,key):null;
   const fast=DATA.shops.length===1&&latestSnapshot?.day===beijingToday()&&latestSnapshot.time?latestSnapshot:null;
-  const income=fast?fast.income:aggregate('income'), refund=aggregate('refund');
-  return [[fast?'商家实收（快算）':'商家实收（已对账）',money(income==null?null:income/100)],
-          [fast?'成交订单（快算）':'成交订单（已对账）',num(fast?fast.orders:aggregate('orders'))],
-          ['今日完成退款（已对账）',money(refund==null?null:refund/100)]];
+  const income=fast?fast.income:aggregate('income'), refund=fast?fast.refund:aggregate('refund');
+  const label=fast?'快算':'报表';
+  return [['商家实收（'+label+'）',money(income==null?null:income/100)],
+          ['成交订单（'+label+'）',num(fast?fast.orders:aggregate('orders'))],
+          ['今日完成退款（'+label+'）',money(refund==null?null:refund/100)]];
 }
-function summary(){const daily=selectedDaily(),shops=DATA.shops.filter(chosen);const amounts=shops.map(s=>{const rows=daily.filter(r=>r.mall_id===s.mall_id);return {mall_id:s.mall_id,pay_amt:total(rows,'pay_amt'),pay_cnt:total(rows,'pay_cnt'),rf_amt:total(rows,'rf_amt'),days:rows.length};}).sort((a,b)=>(b.pay_amt??-1)-(a.pay_amt??-1));$('summary').innerHTML=table(amounts,[['mall_id','店铺','shop'],['pay_amt','成交金额','money'],['pay_cnt','支付订单','num'],['rf_amt','退款金额','money'],['days','有记录天数','num']]);const orderRows=DATA.orders.filter(r=>chosen(r)&&inDate(dateOf(r.order_time)));const metrics=$('start').value===beijingToday()&&$('end').value===beijingToday()&&daily.every(r=>r.pay_amt==null&&r.pay_cnt==null&&r.rf_amt==null)?todayCards(shops):[['成交金额',money(total(daily,'pay_amt'))],['支付订单',num(total(daily,'pay_cnt'))],['退款金额',money(total(daily,'rf_amt'))]];const k=[['店铺',shops.length],...metrics,['已采集订单明细',orderRows.length]];$('kpis').innerHTML=k.map(([label,v])=>`<div class="kpi"><b>${esc(v)}</b><span>${label}</span></div>`).join('');chart(daily);}
-function chart(rows){const days=new Map();for(const r of rows){if(!days.has(r.state_date))days.set(r.state_date,[]);days.get(r.state_date).push(r);}const all=[...days].sort((a,b)=>a[0].localeCompare(b[0]));if(!all.length){$('chart').innerHTML='<div class="empty">所选日期没有日交易记录</div>';return;}const points=all.map(([date,r])=>({date,value:total(r,'pay_amt'),shops:r.length}));const min=Date.parse(points[0].date+'T00:00:00Z'),max=Date.parse(points.at(-1).date+'T00:00:00Z');const width=1100,height=230,left=64,right=25,top=16,bottom=34;const values=points.filter(p=>p.value!=null).map(p=>p.value);const ceiling=Math.max(1,...values)*1.08;const x=p=>left+(Date.parse(p.date+'T00:00:00Z')-min)/Math.max(86400000,max-min)*(width-left-right),y=p=>height-bottom-p.value/ceiling*(height-top-bottom);const selectedCount=DATA.shops.filter(chosen).length;let prev=null,path='';for(const p of points){if(p.value==null||p.shops!==selectedCount){prev=null;continue;}const continuous=prev&&(Date.parse(p.date)-Date.parse(prev.date)===86400000);path+=`${continuous?'L':'M'}${x(p)},${y(p)} `;prev=p;}let svg=`<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日成交金额折线图"><title>每日成交金额；悬停数据点查看各日覆盖</title>`;for(let i=0;i<=4;i++){const v=ceiling*i/4,yy=height-bottom-v/ceiling*(height-top-bottom);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="#E4DDCF"/><text x="${left-8}" y="${yy+4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;}svg+=`<path d="${path}" fill="none" stroke="#2E7D52" stroke-width="2"/>`;for(const [i,p] of points.entries()){if(p.value!=null)svg+=`<circle data-day="${p.date}" cx="${x(p)}" cy="${y(p)}" r="3.5" tabindex="0"><title>${p.date}：¥${money(p.value)}；覆盖 ${p.shops}/${selectedCount} 店</title></circle>`;if(i===0||i===points.length-1||i%Math.max(1,Math.ceil(points.length/6))===0)svg+=`<text x="${x(p)}" y="${height-7}" text-anchor="middle">${p.date.slice(5)}</text>`;}svg+='</svg>';$('chart').innerHTML=svg;}
+const checkFields=['daily','promotion','orders','refunds'];
+function checkRange(shops){
+  const records=(DATA.checks||[]).filter(chosen);
+  const days=records.map(r=>r.day).sort();
+  const lo=$('start').value||days[0]||$('end').value||beijingToday();
+  const hi=$('end').value||days.at(-1)||lo;
+  const first=Date.parse(lo),last=Date.parse(hi),dayMs=86400000;
+  const iso=t=>new Date(t).toISOString().slice(0,10);
+  const result=[];
+  for(const shop of shops){
+    let cursor=first;
+    // Collapse a contiguous absence into one line, including very long ranges.
+    function gap(end){
+      if(end<cursor)return;
+      result.push({mall_id:shop.mall_id,day:iso(cursor),through:iso(end),days:1+(end-cursor)/dayMs});
+    }
+    for(const r of records.filter(r=>r.mall_id===shop.mall_id&&inDate(r.day)).sort((a,b)=>a.day.localeCompare(b.day))){
+      const stamp=Date.parse(r.day);
+      if(!Number.isFinite(stamp))continue;
+      gap(stamp-dayMs);
+      result.push({...r,days:1});
+      cursor=stamp+dayMs;
+    }
+    gap(last);
+  }
+  return result.sort((a,b)=>b.day.localeCompare(a.day));
+}
+function showChecks(rows,fast){
+  const partial=rows.filter(r=>checkFields.some(k=>!r[k]?.ok));
+  const size=items=>items.reduce((n,r)=>n+r.days,0);
+  const box=$('checks');
+  box.hidden=!rows.length;
+  box.classList.toggle('needs-work',!!partial.length);
+  const count=size(rows);
+  $('check-summary').textContent=(fast?'今日快算截至 '+fast.time+' · ':'')+
+    (partial.length?'逐日核验 · '+size(partial)+' / '+count+' 条待核对，展开查看缺口和处理建议':'逐日核验 · '+count+' 条记录通过四项核验');
+  $('check-hint').textContent=partial.length
+    ?'每家店按天核对，连续缺失的日期合并展示。缺少日报时汇总显示“—”，原始记录仍可在下方明细中查看。'
+    :'所选范围的交易、推广、订单笔数和退款金额已核对。';
+  function rowHTML(r){
+    const when=r.through&&r.days>1?r.day+' 至 '+r.through:r.day;
+    const cells=checkFields.map(k=>'<td><span class="status '+(r[k]?.ok?'':'warn')+'">'+esc(r[k]?.label||'缺记录')+'</span></td>').join('');
+    let next='已核对';
+    if(r.day===beijingToday()&&r.days===1)next=fast?'当日快算，次日再对账':'更新数据，次日再对账';
+    else if(!r.daily?.ok||!r.promotion?.ok)next='执行全量对账，核查可采日期';
+    else if(!r.orders?.ok||!r.refunds?.ok)next='全量对账后核对订单及售后报表';
+    return '<tr><td>'+esc(name(r.mall_id))+'</td><td>'+esc(when)+'</td>'+cells+'<td>'+next+'</td></tr>';
+  }
+  $('check-table').innerHTML='<table><thead><tr><th>店铺</th><th>日期</th><th>交易日报</th><th>推广消耗</th><th>订单</th><th>成功退款</th><th>下一步</th></tr></thead><tbody>'+rows.map(rowHTML).join('')+'</tbody></table>';
+}
+function summary(){
+  const daily=selectedDaily(),shops=DATA.shops.filter(chosen);
+  const checks=checkRange(shops);
+  const verified=new Set(checks.filter(r=>r.daily?.ok).map(r=>r.mall_id+'|'+r.day));
+  const complete=daily.filter(r=>verified.has(r.mall_id+'|'+r.state_date));
+  const amounts=shops.map(s=>{
+    const rows=complete.filter(r=>r.mall_id===s.mall_id);
+    const expected=checks.filter(r=>r.mall_id===s.mall_id).reduce((n,r)=>n+r.days,0);
+    const metric=k=>rows.length===expected?total(rows,k):null;
+    return {mall_id:s.mall_id,pay_amt:metric('pay_amt'),pay_cnt:metric('pay_cnt'),rf_amt:metric('rf_amt'),days:rows.length+' / '+expected};
+  }).sort((a,b)=>(b.pay_amt??-1)-(a.pay_amt??-1));
+  $('summary').innerHTML=table(amounts,[['mall_id','店铺','shop'],['pay_amt','成交金额','money'],['pay_cnt','支付订单','num'],['rf_amt','退款金额','money'],['days','日报已核 / 所选天数']]);
+  const orderRows=DATA.orders.filter(r=>chosen(r)&&inDate(dateOf(r.order_time)));
+  const today=$('start').value===beijingToday()&&$('end').value===beijingToday();
+  const fast=today&&DATA.shops.length===1&&latestSnapshot?.day===beijingToday()&&latestSnapshot.time?latestSnapshot:null;
+  const metric=k=>amounts.length&&amounts.every(r=>r[k]!=null)?total(amounts,k):null;
+  const metrics=today&&metric('pay_amt')==null?todayCards(shops):
+    [['成交金额',money(metric('pay_amt'))],['支付订单',num(metric('pay_cnt'))],['退款金额',money(metric('rf_amt'))]];
+  const k=[['店铺',shops.length],...metrics,['已采集订单明细',orderRows.length]];
+  $('kpis').innerHTML=k.map(([label,v])=>`<div class="kpi"><b>${esc(v)}</b><span>${label}</span></div>`).join('');
+  showChecks(checks,fast);
+  chart(complete);
+  renderQuick();
+}
+function chart(rows){const days=new Map();for(const r of rows){if(!days.has(r.state_date))days.set(r.state_date,[]);days.get(r.state_date).push(r);}const all=[...days].sort((a,b)=>a[0].localeCompare(b[0]));if(!all.length){$('chart').innerHTML='<div class="empty">所选日期暂无可核验的交易日报</div>';return;}const points=all.map(([date,r])=>({date,value:total(r,'pay_amt'),shops:r.length}));const min=Date.parse(points[0].date+'T00:00:00Z'),max=Date.parse(points.at(-1).date+'T00:00:00Z');const width=1100,height=230,left=64,right=25,top=16,bottom=34;const values=points.filter(p=>p.value!=null&&p.shops===DATA.shops.filter(chosen).length).map(p=>p.value);const ceiling=Math.max(1,...values)*1.08;const x=p=>left+(Date.parse(p.date+'T00:00:00Z')-min)/Math.max(86400000,max-min)*(width-left-right),y=p=>height-bottom-p.value/ceiling*(height-top-bottom);const selectedCount=DATA.shops.filter(chosen).length;let prev=null,path='';for(const p of points){if(p.value==null||p.shops!==selectedCount){prev=null;continue;}const continuous=prev&&(Date.parse(p.date)-Date.parse(prev.date)===86400000);path+=`${continuous?'L':'M'}${x(p)},${y(p)} `;prev=p;}let svg=`<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日成交金额折线图"><title>每日成交金额；悬停数据点查看各日覆盖</title>`;for(let i=0;i<=4;i++){const v=ceiling*i/4,yy=height-bottom-v/ceiling*(height-top-bottom);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="#E4DDCF"/><text x="${left-8}" y="${yy+4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;}svg+=`<path d="${path}" fill="none" stroke="#2E7D52" stroke-width="2"/>`;for(const [i,p] of points.entries()){if(p.value!=null&&p.shops===selectedCount)svg+=`<circle data-day="${p.date}" cx="${x(p)}" cy="${y(p)}" r="3.5" tabindex="0"><title>${p.date}：¥${money(p.value)}；覆盖 ${p.shops}/${selectedCount} 店</title></circle>`;if(i===0||i===points.length-1||i%Math.max(1,Math.ceil(points.length/6))===0)svg+=`<text x="${x(p)}" y="${height-7}" text-anchor="middle">${p.date.slice(5)}</text>`;}svg+='</svg>';$('chart').innerHTML=svg;}
 function filtered(){const search=$('search').value.trim().toLocaleLowerCase();return DATA[tab].filter(r=>chosen(r)&&(tab==='daily'?inDate(r.state_date):tab==='promotion'?inDate(r.date):tab==='orders'?inDate(dateOf(r.order_time)):true)&&(tab!=='goods'||!$('sale').value||String(r.is_onsale)===$('sale').value)&&(!search||cols[tab].some(([key,,type])=>String(type==='shop'?name(r[key]):r[key]??'').toLocaleLowerCase().includes(search))));}
 function promoDatePicker(){
   $('promo-filter').classList.toggle('hidden',tab!=='promotion');
@@ -80,9 +285,64 @@ $('promo-day').onchange=()=>{
   $('start').value=$('end').value=date==='all'?'':date;
   page=1;render();
 };
-function renderDetails(){promoDatePicker();current=filtered();const numeric=cols[tab].find(c=>c[0]===sortKey)?.[2];current.sort((a,b)=>{const av=a[sortKey],bv=b[sortKey];if(av==null&&bv==null)return 0;if(av==null)return 1;if(bv==null)return -1;return sortDir*(['num','money'].includes(numeric)?Number(av)-Number(bv):String(av).localeCompare(String(bv),'zh-CN',{numeric:true}));});const pages=Math.max(1,Math.ceil(current.length/50));page=Math.min(page,pages);$('detail-title').textContent=titles[tab];$('scope').textContent=scopes[tab]+(tab==='daily'&&current.some(r=>r.legacy)?' 提示：旧版采集曾将部分缺失字段写为 0；运行扩展采集后可保留原始缺失状态。':'');const runs=DATA.shops.filter(chosen).map(s=>DATA.runs.find(r=>r.mall_id===s.mall_id&&r.kind===tab));const uncertain=runs.some(r=>r?.status!=='complete');$('count').textContent=current.length?`${current.length.toLocaleString()} 条记录`:(uncertain?'暂无可核验的匹配记录':'当前筛选无匹配记录');$('details').innerHTML=table(current.slice((page-1)*50,page*50),cols[tab],true);$('page').textContent=`第 ${page} / ${pages} 页`;$('prev').disabled=page<=1;$('next').disabled=page>=pages;$('goods-filter').classList.toggle('hidden',tab!=='goods');}
+function renderDetails(){promoDatePicker();current=filtered();const numeric=cols[tab].find(c=>c[0]===sortKey)?.[2];current.sort((a,b)=>{const av=a[sortKey],bv=b[sortKey];if(av==null&&bv==null)return 0;if(av==null)return 1;if(bv==null)return -1;return sortDir*(['num','money'].includes(numeric)?Number(av)-Number(bv):String(av).localeCompare(String(bv),'zh-CN',{numeric:true}));});const pages=Math.max(1,Math.ceil(current.length/50));page=Math.min(page,pages);$('detail-title').textContent=tab==='orders'?'单笔订单明细':titles[tab];$('scope').textContent=scopes[tab]+(tab==='daily'&&current.some(r=>r.legacy)?' 提示：旧版采集曾将部分缺失字段写为 0；运行扩展采集后可保留原始缺失状态。':'');const runs=DATA.shops.filter(chosen).map(s=>DATA.runs.find(r=>r.mall_id===s.mall_id&&r.kind===tab));const uncertain=runs.some(r=>r?.status!=='complete');$('count').textContent=current.length?`${current.length.toLocaleString()} 条记录`:(uncertain?'暂无可核验的匹配记录':'当前筛选无匹配记录');$('details').innerHTML=table(current.slice((page-1)*50,page*50),cols[tab],true);$('page').textContent=`第 ${page} / ${pages} 页`;$('prev').disabled=page<=1;$('next').disabled=page>=pages;$('goods-filter').classList.toggle('hidden',tab!=='goods');}
 function coverage(){const statuses={complete:['已采集',''],partial:['部分采集','warn'],imported:['文件导入','warn'],failed:['采集失败','fail'],pending:['未采集','warn']};$('coverage').innerHTML=DATA.shops.filter(chosen).map(shop=>{return `<article><b>${esc(shop.label)} <span class="hint">${shop.mall_id}</span></b>${['daily',...Object.keys(cols).filter(k=>k!=='daily')].map(kind=>{const run=DATA.runs.find(r=>r.mall_id===shop.mall_id&&r.kind===kind);const daily=DATA.daily.filter(r=>r.mall_id===shop.mall_id);const status=run?.status||(kind==='daily'&&daily.length?'partial':'pending');const [label,cl]=statuses[status]||statuses.pending;return `<p>${esc(titles[kind])} <span class="status ${cl}">${label}</span>${run?.row_count!=null?' · '+num(run.row_count)+' 条':''}</p>${run?`<p>${esc(run.scope)} · ${esc(timeText(run.finished_at))}${run.message?'<br>'+esc(({'transient: endpoint unavailable; see local health state':'后台请求未完成，可稍后刷新。','timed out':'后台读取超时。','Original fields retained; missing values remain unknown':'已保留源数据中的缺失字段。','Visited pages only; use CSV for full coverage and verified monetary units':'仅覆盖已访问的订单页。'})[run.message]||run.message):''}</p>`:kind==='daily'&&daily.length?'<p>已存 '+daily.length+' 天；旧版字段缺失状态待更新</p>':''}`;}).join('')}</article>`;}).join('');}
 function render(){const invalid=$('start').value&&$('end').value&&$('start').value>$('end').value;$('error').classList.toggle('hidden',!invalid);$('error').textContent=invalid?'开始日期不能晚于结束日期，请调整筛选。':'';if(invalid)return;summary();renderDetails();coverage();}
+// Overview and ledger use the same per-day result from /profit/data.
+// Missing dates never contribute zero, even if other dates were complete.
+function ledgerRange(db,lo,hi){
+  const known=new Map(),issues=new Set(),points=[],unpriced=new Map();
+  const costs=new Map(),catalog=new Map(db.catalog.map(r=>[r.sku,r]));
+  for(const v of db.costs){
+    if(!costs.has(v.sku))costs.set(v.sku,[]);
+    costs.get(v.sku).push(v);
+  }
+  const at=(sku,day)=>costs.get(sku)?.find(v=>v.since<=day&&Number.isSafeInteger(v.cents));
+  const needCost=(sku,day)=>{
+    if(sku&&(!unpriced.has(sku)||day<unpriced.get(sku)))unpriced.set(sku,day);
+  };
+  for(const r of db.sales){
+    if(!r.day||r.day<lo||r.day>hi||!r.sku)continue;
+    if(!catalog.has(r.sku))catalog.set(r.sku,{sku:r.sku,name:r.goods,spec:r.spec});
+    if(!at(r.sku,r.day))needCost(r.sku,r.day);
+  }
+  function include(label,value){
+    if(!Number.isSafeInteger(value))return;
+    const subtotal=known.get(label)||{sum:0,days:0};
+    subtotal.sum+=value;subtotal.days++;known.set(label,subtotal);
+  }
+  const daily=new Map(db.daily.map(r=>[r.day,r.payload]));
+  const components=[['商家实收','income'],['商品成本','cost'],['成功退款','refund'],['推广消耗','spend'],['平台费用','fee'],['其他经营扣款','other']];
+  let profit=0,incrementDays=0,matched=0,orderCount=0,missingDays=0,manualDays=0;
+  for(let t=Date.parse(lo);t<=Date.parse(hi);t+=86400000){
+    const day=new Date(t).toISOString().slice(0,10);
+    const row=db.selected?.[day];
+    let raw;
+    try{raw=JSON.parse(daily.get(day)||'{}')}catch{raw=null}
+    const trade=Number.isFinite(raw?.payOrdrAmt)?Math.round(raw.payOrdrAmt*100):null;
+    include('日报成交金额',trade);
+    if(Number.isFinite(raw?.sucRfOrdrAmt1d))include('日报退款金额',Math.round(raw.sucRfOrdrAmt1d*100));
+    points.push({day,value:Number.isSafeInteger(row?.income)?row.income:null,trade});
+    if(!row){issues.add('缺少经营数据，请在同步页全量对账');missingDays++;continue}
+    for(const [label,key] of components)include(label,row[key]);
+    if(row.estimated){
+      incrementDays++;
+      matched+=row.matched||0;orderCount+=row.orders||0;
+      for(const sku of row.unpriced||[])needCost(sku,day);
+      include('货款入账（含券）',row.cash);
+      include('其中已核实入账',row.matchedAmount);
+      include('申诉补回（单列）',row.appeal);
+    }
+    const manualOnly=!row.estimated&&row.fee_source==='manual'&&row.other==null;
+    if(manualOnly)manualDays++;
+    const incomplete=components.some(([,key])=>!(manualOnly&&key==='other')&&!Number.isSafeInteger(row[key]));
+    if(row.gaps?.length||!Number.isSafeInteger(row.profit)||incomplete){
+      missingDays++;
+      for(const gap of row.gaps?.length?row.gaps:['利润明细待核'])issues.add(gap);
+    }else profit+=row.profit;
+  }
+  return {known,issues,points,profit:missingDays?null:profit,incrementDays,manualDays,matched,orderCount,missingDays,unpriced,catalog,at};
+}
 function reset(){$('shop').value='';$('start').value=$('end').value=beijingToday();$('search').value='';$('sale').value='';page=1;render();}
 for(const s of DATA.shops){const o=document.createElement('option');o.value=String(s.mall_id);o.textContent=s.label;$('shop').append(o);}
 $('generated').textContent='生成于 '+timeText(DATA.generated_at)+'（北京时间）';
@@ -93,7 +353,10 @@ $('details').addEventListener('click',e=>{const b=e.target.closest('[data-sort]'
 $('chart').addEventListener('click',e=>{const p=e.target.closest('[data-day]');if(p){$('start').value=$('end').value=p.dataset.day;page=1;render();}});$('chart').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const p=e.target.closest('[data-day]');if(p){e.preventDefault();p.dispatchEvent(new MouseEvent('click',{bubbles:true}));}}});
 $('prev').addEventListener('click',()=>{page--;renderDetails();});$('next').addEventListener('click',()=>{page++;renderDetails();});
 $('export').addEventListener('click',()=>{if($('start').value&&$('end').value&&$('start').value>$('end').value)return;const safe=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const lines=[cols[tab].map(c=>safe(c[1])).join(','),...current.map(r=>cols[tab].map(([key,,type])=>safe(type==='shop'?name(r[key]):r[key])).join(','))];const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`pdd-${tab}-${$('start').value}-${$('end').value}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
-$('quick-preview').ontoggle=()=>{if($('quick-preview').open)$('quick-list').innerHTML=table(DATA.quick||[],[['ordered','下单时间','time'],['sn','订单号'],['goods','商品'],['spec','规格'],['qty','数量','num'],['status','状态']]);};
+function renderQuick(){
+  if($('quick-preview').open)$('quick-list').innerHTML=table((DATA.quick||[]).filter(chosen),[['mall_id','店铺','shop'],['ordered','下单时间','time'],['sn','订单号'],['goods','商品'],['spec','规格'],['qty','数量','num'],['status','状态']]);
+}
+$('quick-preview').ontoggle=renderQuick;
 reset();
 if(/^https?:$/.test(location.protocol)&&DATA.shops.length===1){
   fetch('/today/data',{cache:'no-store'}).then(res=>res.ok?res.json():null).then(data=>{
@@ -130,4 +393,170 @@ if(location.origin===live){
   $('sync-full').hidden=true;syncButton.textContent='打开可同步看板';$('accounts-link').href='http://127.0.0.1:18764/accounts';
   syncButton.onclick=()=>location.assign(live+'/');
 }
-</script></body></html>
+</script><script>
+(async function ledgerWorkspace(){
+ const route=location.pathname.match(/^\/shop\/([a-f0-9]{32})\/$/);
+ if(!route || DATA.shops.length!==1)return;
+ const el=name=>document.getElementById('ledger-'+name);
+ const shop=DATA.shops[0],legacy=document.querySelector('main.wrap');
+ const currency=cents=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(cents/100);
+ const DAY=86400000, iso=t=>new Date(t).toISOString().slice(0,10);
+ const today=beijingToday();
+ let db=null,chart=[],missing=[],editing=null;
+ const select=el('switch');
+ select.add(new Option(shop.label,route[1]));
+ const params=new URLSearchParams(location.search);
+ const from=params.get('from')||'',to=params.get('to')||'';
+ const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&iso(Date.parse(s))===s;
+ const resume=validDate(from)&&validDate(to)&&to>=from&&Date.parse(to)-Date.parse(from)<=366*DAY;
+ el('from').value=resume?from:today;el('to').value=resume?to:today;
+ document.body.classList.add('ledger-on');document.getElementById('ledger').hidden=false;
+ document.title=shop.label+' · 经营工作台';
+ function mode(){
+  const views = {daily:['daily','交易明细','trade-link'],orders:['orders','单笔订单','trade-link'],catalog:['goods','商品与 SKU','detail-link'],skus:['skus','SKU 明细','detail-link'],promotion:['promotion','推广与创意','promo-link'],sync:[null,'数据同步','sync-link']};
+  const view=views[location.hash.slice(1)], syncing=view?.[2]==='sync-link';
+  legacy.hidden=!view;el('overview').hidden=!!view;
+  legacy.classList.toggle('sync-view',syncing);
+  $('blue-title').hidden=!view;
+  for(const a of document.querySelectorAll('.ledger-side a')){
+   if(a===el(view?view[2]:'overview-link'))a.setAttribute('aria-current','page');
+   else a.removeAttribute('aria-current');
+  }
+  if(view){
+   $('blue-title').textContent=view[1];
+   $('start').value=el('from').value;$('end').value=el('to').value;
+   if(view[0])document.querySelector('[data-tab="'+view[0]+'"]').click();
+   render();
+  }
+ }
+ window.addEventListener('hashchange',mode);mode();
+ const tabHash={goods:'catalog',skus:'skus',daily:'daily',orders:'orders',promotion:'promotion'};
+ $('reset').textContent='清除筛选';
+ $('reset').addEventListener('click',()=>{ $('start').value=el('from').value;$('end').value=el('to').value;render() });
+ document.querySelector('.tabs').addEventListener('click',ev=>{
+  const target=ev.target.closest('[data-tab]');
+  if(ev.isTrusted && target)location.hash=tabHash[target.dataset.tab];
+ });
+ const actions=document.createElement('div');actions.className='blue-sync-actions';
+ $('coverage').before(actions);actions.append($('sync-full'),$('sync-status'));
+
+ fetch('/accounts/data',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(rows=>{
+  const ready=rows.filter(r=>r.status==='ready'&&/^[a-f0-9]{32}$/.test(r.id));
+  if(ready.some(r=>r.id===route[1])){select.replaceChildren(...ready.map(r=>new Option(r.label,r.id)));select.value=route[1]}
+  select.add(new Option('管理店铺…','accounts'));
+ }).catch(()=>select.add(new Option('管理店铺…','accounts')));
+ select.onchange=()=>location.assign(select.value==='accounts'?'/accounts':`/shop/${select.value}/`);
+ el('sync').onclick=()=>$('sync-now').click();
+ function syncState(){el('sync').disabled=$('sync-now').disabled;el('note').textContent=$('sync-status').textContent||$('generated').textContent}
+ new MutationObserver(syncState).observe($('sync-status'),{childList:true,characterData:true,subtree:true});
+ new MutationObserver(syncState).observe($('sync-now'),{attributes:true,attributeFilter:['disabled']});syncState();
+ function draw(){
+  const canvas=el('chart'),w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+  const scale=window.devicePixelRatio||1;canvas.width=w*scale;canvas.height=h*scale;
+  const g=canvas.getContext('2d');g.scale(scale,scale);
+  const x0=74,x1=w-20,y0=12,y1=h-27;
+  const peak=chart.reduce((m,r)=>Math.max(m,r.value??0),100);
+  const step=Math.pow(10,Math.floor(Math.log10(peak/4)));
+  const top=Math.ceil(peak/4/step)*step*4;
+  const x=i=>chart.length<2?(x0+x1)/2:x0+i*(x1-x0)/(chart.length-1);
+  const y=v=>y1-v/top*(y1-y0);
+  g.font='12px system-ui';g.fillStyle='#4f5262';g.textAlign='right';
+  for(let i=0;i<=4;i++){const yy=y(top*i/4);g.strokeStyle='#deded1';g.beginPath();g.moveTo(x0,yy);g.lineTo(x1,yy);g.stroke();g.fillText('¥'+(top*i/400).toLocaleString('zh-CN'),x0-8,yy+4)}
+  g.textAlign='center';chart.forEach((r,i)=>{if(i===0||i===chart.length-1||i%Math.max(1,Math.ceil(chart.length/(w<500?3:7)))===0)g.fillText(r.day.slice(5).replace('-',String.fromCharCode(47)),x(i),h-5)});
+  for(let i=0;i<chart.length;){
+   if(chart[i].value===null){i++;continue}
+   let end=i;while(end+1<chart.length&&chart[end+1].value!==null)end++;
+   g.beginPath();g.moveTo(x(i),y1);for(let j=i;j<=end;j++)g.lineTo(x(j),y(chart[j].value));g.lineTo(x(end),y1);g.closePath();g.fillStyle='#e1e5ff';g.fill();
+   g.beginPath();for(let j=i;j<=end;j++){const yy=y(chart[j].value);if(j===i)g.moveTo(x(j),yy);else g.lineTo(x(j),yy)}g.lineWidth=2;g.strokeStyle='#253fe9';g.stroke();
+   for(let j=i;j<=end;j++){if(chart.length>35&&j!==end)continue;g.beginPath();g.arc(x(j),y(chart[j].value),3.5,0,Math.PI*2);g.fillStyle='#ffffff';g.fill();g.stroke()}i=end+1;
+  }
+ }
+ new ResizeObserver(draw).observe(el('chart'));
+ el('chart').onpointermove=e=>{if(!chart.length)return;const w=el('chart').clientWidth;
+  const i=Math.max(0,Math.min(chart.length-1,Math.round((e.offsetX-74)/Math.max(1,w-94)*(chart.length-1))));const r=chart[i];el('chart-note').textContent=r.day+' · '+(r.value===null?'当日暂无已核数据':currency(r.value))};
+ function showRange(){
+  const lo=el('from').value,hi=el('to').value,n=(Date.parse(hi)-Date.parse(lo))/DAY;
+  const valid=Number.isInteger(n)&&n>=0&&n<=366;
+  const profitLink=new URL('profit',location.href);
+  if(valid){profitLink.searchParams.set('from',lo);profitLink.searchParams.set('to',hi)}
+  el('profit-link').href=profitLink.href;
+  el('bridge').hidden=true;el('bridge').replaceChildren();chart=[];missing=[];el('rows').replaceChildren();el('break').replaceChildren();el('action').href=el('profit-link').href;el('action').textContent='查看对账';
+  el('chart').closest('section').querySelector('h2').textContent='商家实收趋势';
+  if(!valid||!db){el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';el('chart-note').textContent='暂无可展示数据';draw();return}
+  const {known,issues,points,profit,incrementDays,manualDays,matched,orderCount,missingDays,unpriced,catalog,at}=ledgerRange(db,lo,hi);
+  chart=points;
+  el('total').textContent=profit==null?'待核算':currency(profit);
+  el('total').closest('section').querySelector('h2').textContent=incrementDays?'预估经营利润':'经营利润';
+  if(profit!=null){
+   const steps=[['成交',known.get('商家实收').sum],['成本',-known.get('商品成本').sum],
+                ['退款',-known.get('成功退款').sum],['推广',-known.get('推广消耗').sum],
+                ['平台费',-known.get('平台费用').sum],['其他',-(known.get('其他经营扣款')?.sum??0)]];
+   let balance=0;
+   const bars=steps.map(([label,change])=>{const before=balance;balance+=change;return {label,before,after:balance}});
+   bars.push({label:'利润',before:0,after:balance});
+   const low=Math.min(0,...bars.map(b=>Math.min(b.before,b.after))), high=Math.max(0,...bars.map(b=>Math.max(b.before,b.after)));
+   if(high>low){
+    for(const [i,b] of bars.entries()){
+     const col=document.createElement('div'),plot=document.createElement('div'),bar=document.createElement('i'),label=document.createElement('small');
+     label.textContent=b.label;bar.style.bottom=(100*(Math.min(b.before,b.after)-low)/(high-low))+'%';
+     bar.style.height=(100*Math.abs(b.after-b.before)/(high-low))+'%';
+     bar.className=(i===0||i===bars.length-1)?'balance':(b.after<b.before?'out':'in');
+     plot.append(bar);col.append(plot,label);el('bridge').append(col);
+    }
+    el('bridge').hidden=false;
+   }
+  }
+  const notes=[...issues].slice(0,3);
+  if(missingDays)notes.unshift(missingDays+' 天待核算');
+  if(issues.size>3)notes.push('其余缺口请看账务明细');
+  if(manualDays)notes.push(manualDays+' 天采用手填平台费用，未计入其他经营扣款');
+  if(incrementDays){
+   const stamp=db.incremental?.stamp?.slice(0,16).replace('T',' ');
+   notes.push((stamp?'增量数据截至 '+stamp+' · ':'')+incrementDays+' 天为预估，成交 '+orderCount+' 笔，已核实入账 '+matched+' 笔');
+  }
+  if(db.incremental?.error)notes.push(db.incremental.error);
+  el('reason').textContent=notes.join(' · ')||'所选期间资料齐全';
+  const labels=['商家实收','商品成本','成功退款','推广消耗','平台费用'];
+  if(incrementDays||known.get('其他经营扣款')?.sum)labels.push('其他经营扣款');
+  if(incrementDays){labels.push('货款入账（含券）','其中已核实入账');if(known.get('申诉补回（单列）')?.sum)labels.push('申诉补回（单列）')}
+  if((known.get('商家实收')?.days||0)<n+1&&known.has('日报成交金额'))labels.push('日报成交金额');
+  if((known.get('成功退款')?.days||0)<n+1&&known.has('日报退款金额'))labels.push('日报退款金额');
+  for(const label of labels){
+   const subtotal=known.get(label);
+   const row=document.createElement('div'),t=document.createElement('dt'),v=document.createElement('dd');t.textContent=label==='商家实收'&&incrementDays?'成交实收（含预估）':label;v.textContent=subtotal?currency(subtotal.sum)+(subtotal.days<n+1?'（已覆盖 '+subtotal.days+' 天，共 '+(n+1)+' 天）':''):'待核';if(['商品成本','成功退款','推广消耗','平台费用','其他经营扣款'].includes(label)&&subtotal?.sum>0)row.className='deduction';row.append(t,v);el('break').append(row)}
+  missing=[...new Set([...unpriced.keys(),...catalog.keys()])].filter(s=>unpriced.has(s)||!at(s,hi));
+  if(unpriced.size){el('action').textContent='去补成本 →';el('action').href='#ledger-costs'}
+  for(const sku of missing){const r=catalog.get(sku),tr=el('rows').insertRow();
+   for(const value of [[r?.name,r?.spec].filter(Boolean).join(' / ')||'未命名商品',sku,'待补录'])tr.insertCell().textContent=value;
+   const b=document.createElement('button');b.textContent='补录';b.className='ledger-small';tr.insertCell().append(b);
+   b.onclick=()=>{editing=sku;el('item').textContent=[r?.name,r?.spec,sku].filter(Boolean).join(' / ');el('since').value=unpriced.get(sku)||hi;el('price').value='';el('save-note').textContent='';el('dialog').showModal();el('price').focus()}}
+  if(!missing.length){const cell=el('rows').insertRow().insertCell();cell.colSpan=4;cell.textContent='当前没有待补成本的 SKU'}
+  const useTrade=!known.has('商家实收')&&known.has('日报成交金额');
+  if(useTrade)for(const point of chart)point.value=point.trade;
+  const title=useTrade?'日报成交金额趋势':'商家实收趋势';
+  el('chart').closest('section').querySelector('h2').textContent=title;
+  el('chart').setAttribute('aria-label',title);
+  el('chart-note').textContent=useTrade?'来自交易日报，缺失日期留空':chart.some(r=>r.value!==null)?(incrementDays?'按成交日汇总，含增量估算':'仅统计官方报表覆盖日期'):'所选期间暂无已覆盖的订单报表';draw();
+ }
+ async function refreshFinance(){const res=await fetch('/profit/data',{cache:'no-store'});if(!res.ok)throw Error('对账数据读取失败');db=await res.json();showRange()}
+ el('from').onchange=el('to').onchange=()=>{
+  const lo=el('from').value,hi=el('to').value;
+  if(validDate(lo)&&validDate(hi)&&hi>=lo&&Date.parse(hi)-Date.parse(lo)<=366*DAY){
+   const url=new URL(location.href);url.searchParams.set('from',lo);url.searchParams.set('to',hi);
+   history.replaceState(null,'',url);
+  }
+  showRange();if(!legacy.hidden)mode()
+ };
+ el('cancel').onclick=()=>el('dialog').close();
+ el('form').onsubmit=async e=>{
+  e.preventDefault();if(!editing||el('save').disabled)return;
+  el('save').disabled=true;el('save-note').textContent='正在保存…';
+  try{const res=await fetch('/profit/save',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify({kind:'cost',sku:editing,day:el('since').value,cost:el('price').value})});
+   if(!res.ok){const out=await res.json();throw Error(out.error||'保存失败')}el('dialog').close();
+   try{await refreshFinance();el('note').textContent='成本已保存'}catch{db=null;showRange();el('note').textContent='成本已保存，请刷新页面读取最新数据'}
+  }catch(err){el('save-note').textContent=err.message}finally{el('save').disabled=false}
+ };
+ try{await refreshFinance()}catch{db=null;showRange()}
+})();
+</script>
+</body></html>

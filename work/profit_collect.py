@@ -6,40 +6,53 @@ DATA=Path(os.environ.get('PDD_ACCOUNT_DIR',ROOT/'work/live-data'))
 os.environ.update(PDD_DATA_DIR=str(DATA),PDD_DB_PATH=str(DATA/'pdd.db'),PDD_HEALTH_PATH=str(DATA/'health.json'),PDD_BUG_REPORT='0')
 from collect_details import CM,DS,connect_shop,post,resolve_mall_id
 TZ=dt.timezone(dt.timedelta(hours=8))
+
 def run():
-    shop=CM.find_shop('新店铺')
-    c,mid=connect_shop(shop)
-    db=DS.connect()
-    end=int(dt.datetime.now(TZ).timestamp())
-    start=int((dt.datetime.now(TZ).replace(hour=0,minute=0,second=0,microsecond=0)-dt.timedelta(days=91)).timestamp())
+    """Collect the platform's after-sales list with a stable total, including open cases."""
+    from profit_import import connect, save_refunds
+    from incremental_profit import midnight
+    from contextlib import closing
+    shop = CM.find_shop('新店铺')
+    c,mid = connect_shop(shop)
+    now = dt.datetime.now(TZ)
+    today = now.date()
+    since = today - dt.timedelta(days=89)
+    start, end = midnight(since),int(now.timestamp())
+    fields = 'id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus closeTime createdAt refundAmount goodsNumber goodsSpec goodsName'.split()
     try:
-        for kind,path,key,totalkey,params,fields,pk in [
-            ('orders','/mangkhut/mms/recentOrderList','pageItems','totalItemNum',dict(orderType=0,afterSaleType=0,remarkStatus=-1,urgeShippingStatus=-1,groupStartTime=start,groupEndTime=end,hideRegionBlackDelayShipping=False),'order_sn order_time goods_id goods_name spec out_sku_sn goods_number order_amount goods_amount pay_status shipping_time order_status_str','order_sn'),
-            ('refunds','/mercury/mms/afterSales/queryList','list','total',dict(orderByCreatedAtDesc=True,startCreatedTime=start,endCreatedTime=end),'id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus closeTime createdAt refundAmount goodsNumber goodsSpec goodsName','id')]:
-            if kind=='orders':continue  # Orders come from the official reconciliation report.
-            items={}
-            page=1
-            while True:
-                data=post(c,shop['name'],path,dict(params,pageNumber=page,pageSize=50),lambda x:isinstance(x,dict) and isinstance(x.get(key),list) and isinstance(x.get(totalkey),int))
-                if page==1: total=data[totalkey]
-                if data[totalkey]!=total:raise RuntimeError('分页总数变化')
-                for r in data[key]:
-                    row={k:r.get(k) for k in fields.split()}
-                    if kind=='orders':
-                        row['has_extra']=bool(r.get('extraGoodsList') or r.get('supplementItems'))
-                    items[str(r[pk])]=row
-                if len(items)==total:break
-                if not data[key] or page>math.ceil(total/max(1,len(data[key])))+2:raise RuntimeError('分页未取得全部记录')
-                page+=1
-                if page%10==0:print(kind,len(items),total,flush=True)
-            resolve_mall_id(c,[],mid)
-            with db:
-                db.execute('create table if not exists profit_source(shop integer,kind text,id text,data text,primary key(shop,kind,id))')
-                db.executemany('insert or replace into profit_source values(?,?,?,?)',[(mid,kind,k,json.dumps(v,ensure_ascii=False)) for k,v in items.items()])
-                db.execute('create table if not exists profit_scope(shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))')
-                db.execute('insert or replace into profit_scope values(?,?,?,?,?)',(mid,kind,start,end,total))
-            print(kind,total,flush=True)
-    finally:c.close();db.close()
-if __name__=='__main__':run()
+        items = {}
+        for page in range(1,1001):
+            data = post(c,shop['name'],'/mercury/mms/afterSales/queryList',
+                        dict(orderByCreatedAtDesc=True,startCreatedTime=start,endCreatedTime=end,
+                             pageNumber=page,pageSize=50),
+                        lambda x:isinstance(x,dict) and isinstance(x.get('list'),list) and type(x.get('total')) is int)
+            if page == 1:
+                total = data['total']
+            if data['total'] != total:
+                raise ValueError('售后分页总数变化')
+            for row in data['list']:
+                key = str(row.get('id') or '').strip()
+                if not key or key in items:
+                    raise ValueError('售后分页重复或缺少编号')
+                items[key] = {k:row.get(k) for k in fields}
+            if len(items) == total:
+                break
+            if not data['list'] or len(items) > total:
+                raise ValueError('售后分页不完整')
+        else:
+            raise ValueError('售后列表超出本次采集上限')
+        resolve_mall_id(c,[],mid)
+        with closing(connect()) as db, db:
+            db.execute('create table if not exists profit_source(shop integer,kind text,id text,data text,primary key(shop,kind,id))')
+            db.executemany('insert or replace into profit_source values(?,?,?,?)',
+                           [(mid,'refunds',k,json.dumps(v,ensure_ascii=False)) for k,v in items.items()])
+            db.execute('create table if not exists profit_scope(shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))')
+            db.execute('insert or replace into profit_scope values(?,?,?,?,?)',(mid,'refunds',start,end,total))
+            # Scope is by application date. Closed-day amounts still need the daily cross-check.
+            save_refunds(db,mid,items,str(since),str(today-dt.timedelta(days=1)))
+        print('售后列表行数',total,flush=True)
+    finally:
+        c.close()
 
-
+if __name__=='__main__':
+    run()

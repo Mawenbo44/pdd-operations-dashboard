@@ -1,0 +1,366 @@
+"""One daily profit calculation for the overview, profit ledger and today's view."""
+import datetime as dt
+import json
+import os
+import tempfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from profit_calc import TZ, cents, count, known_sum, report, report_gaps, yuan
+from profit_store import has_table
+
+def midnight(day):
+    return int(dt.datetime.combine(day,dt.time(),TZ).timestamp())
+
+def day_of(stamp):
+    if type(stamp) is not int or stamp <= 0:
+        raise ValueError('有效业务时间缺失')
+    return dt.datetime.fromtimestamp(stamp/1000 if stamp>10**12 else stamp,TZ).date().isoformat()
+
+def write_json(path,data):
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=path.parent,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            json.dump(data,f,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def read_cache(directory,mid):
+    path=directory/'incremental-v1.json'
+    if not path.exists():
+        return None
+    data=json.loads(path.read_text(encoding='utf8'))
+    if data['mid']!=mid:
+        raise ValueError('店铺缓存身份不符')
+    return data
+
+def save_cache(directory,data):
+    write_json(directory/'incremental-v1.json',data)
+
+def refund_records(cache, db):
+    """Keep at most one record for each case, and never lose a confirmed close date."""
+    rows = {}
+    mid = cache['mid']
+    for ref, sn, status, day, amount, kind in db.execute(
+            'select ref,sn,status,day,cents,kind from p_ref where mid=?', (mid,)):
+        rows[ref] = dict(mid=mid, ref=ref, sn=sn, status=status, day=day, cents=amount, kind=kind)
+    for ref, (_, closed, sn, amount, status) in cache['refunds'].items():
+        old = rows.get(ref)
+        item = dict(mid=mid, ref=ref, sn=sn, status=status,
+                    day=closed if status == '退款成功' else None, cents=amount,
+                    kind=old['kind'] if old else '增量售后')
+        if old and old['status'] == '退款成功':
+            if old['sn'] != sn or (status == '退款成功' and
+                    ((closed and old['day'] and closed != old['day']) or
+                     (amount is not None and old['cents'] is not None and amount != old['cents']))):
+                old['conflict'] = True
+                continue
+            if old['day'] or status != '退款成功':
+                continue
+        rows[ref] = item
+    return list(rows.values())
+
+
+def _coupon_matches(cache, db, records):
+    """Prove each split by order and date, then reconcile the whole day's principal."""
+    coupons, payments, refunds = defaultdict(list), defaultdict(list), defaultdict(list)
+    for day, sn, amount, kind, detail, _ in cache['bills'].values():
+        if detail == '退款退优惠券':
+            coupons[day, sn].append((kind, amount))
+        elif kind == '退款':
+            payments[day, sn].append((detail, amount))
+    if not coupons:
+        return {}, set()
+    totals = Counter()
+    order_sets = defaultdict(set)
+    rejected = set()
+    for row in records:
+        if row['status'] != '退款成功' or not row['day']:
+            continue
+        day, sn = row['day'], row['sn']
+        amount = cents(row['cents'])
+        if amount is None or not sn or row.get('conflict'):
+            rejected.add(day)
+            continue
+        refunds[day, sn].append(amount)
+        totals[day] += amount
+        order_sets[day].add(sn)
+    candidates = defaultdict(dict)
+    for (day, sn), coupons_for_order in coupons.items():
+        bills, cases = payments[day, sn], refunds[day, sn]
+        if not sn or len(coupons_for_order) != 1 or len(bills) != 1 or len(cases) != 1:
+            rejected.add(day)
+            continue
+        kind, coupon = coupons_for_order[0]
+        detail, principal = bills[0]
+        # In some stores the after-sales line already excludes coupon returns.
+        # The separate coupon is still a bill deduction, never subtract it twice.
+        if (kind == '优惠券结算' and detail == '退款' and type(coupon) is int and
+                type(principal) is int and coupon < 0 and principal < 0 and -principal == cases[0]):
+            continue
+        if (kind != '优惠券结算' or detail != '退款' or type(coupon) is not int or
+                type(principal) is not int or coupon >= 0 or principal >= 0 or
+                -coupon - principal != cases[0]):
+            rejected.add(day)
+            continue
+        candidates[day][sn] = -coupon
+    mid = cache['mid']
+    today = dt.datetime.now(TZ).date().isoformat()
+    verified = {}
+    for day, by_order in candidates.items():
+        if (day in rejected or day >= today or
+                any(key in cache and day not in cache[key] for key in ('bill_days', 'refund_days')) or
+                not has_table(db, 'detail_daily')):
+            rejected.add(day)
+            continue
+        row = db.execute('select payload from detail_daily where mall_id=? and state_date=?',
+                         (mid, day)).fetchone()
+        raw = report(row[0]) if row else {}
+        if (raw.get('stateDate', day) != day or
+                yuan(raw.get('sucRfOrdrAmt1d')) != totals[day] - sum(by_order.values()) or
+                (raw.get('sucRfOrdrCnt1d') is not None and
+                 count(raw['sucRfOrdrCnt1d']) != len(order_sets[day]))):
+            rejected.add(day)
+            continue
+        if has_table(db, 'detail_coverage') and not db.execute("""
+                select 1 from detail_coverage where mall_id=? and kind='daily' and day=?
+                and status='complete' and row_count=1 and date(updated_at,'+8 hours')>day""",
+                (mid, day)).fetchone():
+            rejected.add(day)
+            continue
+        verified[day] = by_order
+    return verified, rejected & {day for day, _ in coupons}
+
+
+def refund_coupon_offsets(cache, db):
+    """Verified positive cents already booked under other deductions."""
+    if not cache or not cache.get('bills') or not has_table(db, 'p_ref'):
+        return {}
+    verified, _ = _coupon_matches(cache, db, refund_records(cache, db))
+    return {day: sum(matches.values()) for day, matches in verified.items()}
+
+
+def sku_mapping(db, mid):
+    mapping = defaultdict(set)
+    sources = [('p_sale', 'goods_id,spec,sku', 'mid')]
+    if has_table(db, 'detail_skus'):
+        sources.append(('detail_skus', 'goods_id,spec,sku_id', 'mall_id'))
+    for table, columns, owner in sources:
+        for gid, spec, sku in db.execute(f'select distinct {columns} from {table} where {owner}=?', (mid,)):
+            if gid and sku:
+                mapping[str(gid), str(spec or '')].add(str(sku))
+    return mapping
+
+
+def promotion_amounts(cache, db, today):
+    """Only a verified zero-row day or a complete monetary snapshot can be zero."""
+    from detail_store import verified_promotion_days
+    amounts, updated_at = {}, {}
+    cache_stamp = dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ)
+    mid = cache['mid']
+    if has_table(db, 'detail_promotion'):
+        verified = verified_promotion_days(db, mid)
+        values = defaultdict(list)
+        for day, raw in db.execute('select date,spend_yuan from detail_promotion where mall_id=?',(mid,)):
+            if day in verified:
+                values[day].append(yuan(raw))
+        for day, updated in verified.items():
+            stamp = dt.datetime.fromisoformat(updated).astimezone(TZ)
+            if day == today or stamp.date().isoformat() > day:
+                amounts[day] = known_sum(values[day])
+                updated_at[day] = stamp
+    # An old carry-forward amount may represent only part of a historical day.
+    ads = cache.get('ads', {})
+    available = set(cache.get('ad_days', [] if cache.get('promotion_note') else ads.keys()))
+    failed = set(cache.get('ad_failed', ()))
+    if today in failed and updated_at.get(today, cache_stamp) <= cache_stamp:
+        amounts.pop(today, None)
+    for day in available - failed:
+        value = cents(ads.get(day))
+        newer_today = day == today and updated_at.get(day, cache_stamp) <= cache_stamp
+        historical = day < cache_stamp.date().isoformat() and day not in amounts
+        if value is not None and (newer_today or historical):
+            amounts[day] = value
+    return amounts
+
+
+def summarize(cache, db):
+    mid = cache['mid']
+    today = dt.datetime.now(TZ).date().isoformat()
+    day = dt.date.fromisoformat(cache['since'])
+    end = dt.date.fromisoformat(cache['through'])
+    days = {}
+    while day <= end:
+        days[str(day)] = dict(day=str(day), estimated=True, income=0, orders=0, refund=0, refunds=0,
+                              spend=None, fee=0, other=0, cash=0, appeal=0, exact=0, matched=0,
+                              matchedAmount=0, cost=0, omit=False, unknown=False, unclassified=False,
+                              refundGap=False, refund_coupon=0, unpriced=[], gaps=[])
+        day += dt.timedelta(days=1)
+    received, cases = Counter(), Counter()
+    refund_orders = defaultdict(set)
+    pending = 0
+    records = refund_records(cache, db)
+    offsets, rejected = _coupon_matches(cache, db, records)
+    for date in rejected:
+        if date in days:
+            days[date]['refundGap'] = True
+            days[date]['gaps'].append('退款与退券金额待核')
+    for r in records:
+        if r['status'] != '退款成功':
+            continue
+        closed, amount, sn = r['day'], cents(r['cents']), r['sn']
+        if not closed:
+            pending += 1
+            continue
+        coupon = offsets.get(closed, {}).get(sn, 0)
+        if coupon:
+            amount -= coupon
+        cases[sn, amount] += 1
+        if closed in days:
+            d = days[closed]
+            if amount is None or not sn or r.get('conflict'):
+                d['refundGap'] = True
+            else:
+                d['refund'] += amount
+                d['refund_coupon'] += coupon
+            d['refunds'] += 1
+            refund_orders[closed].add(sn)
+
+    for date, sn, amount, kind, detail, desc in cache['bills'].values():
+        d = days[date]
+        if cents(amount, signed=True) is None:
+            d['unclassified'] = True
+        elif detail == '退款退优惠券':
+            d['other'] -= amount
+        elif kind in ('交易收入', '优惠券结算'):
+            received[sn] += amount
+            d['cash'] += amount
+        elif kind == '退款':
+            key = (sn, -amount)
+            if cases[key] > 0:
+                cases[key] -= 1
+            else:
+                d['refundGap'] = True
+        elif detail in ('技术服务费', '技术服务费返还') or desc == '技术服务费-技术服务费':
+            d['fee'] -= amount
+        elif kind == '扣款':
+            d['other'] -= amount
+        elif desc == '其他收入-申诉补回':
+            d['appeal'] += amount
+        elif (kind,detail,desc) == ('转账','转账支出','转账-广告账户') and amount < 0:
+            # Funding a promotion balance is not consumption. Only spend reduces profit.
+            d['ad_transfer'] = d.get('ad_transfer',0) - amount
+        elif kind != '提现':
+            d['unclassified'] = True
+
+    costs = defaultdict(list)
+    for sku, since, price in db.execute('select sku,since,cents from p_cost where mid=? order by since desc',(mid,)):
+        costs[str(sku)].append((since, cents(price)))
+    mapping = sku_mapping(db, mid)
+    sales = {}
+    for sn, (date, amount, gid, spec, qty) in cache['sales'].items():
+        skus = mapping[str(gid), str(spec or '')]
+        sku = next(iter(skus)) if len(skus) == 1 else None
+        sales[sn] = date, amount, sku, qty, False
+    # The export controls the sale day as well as the amount. A missing
+    # official amount cannot fall back to a positive estimate.
+    for sn, date, amount, sku, qty in db.execute(
+            'select sn,day,income,sku,qty from p_sale where mid=? and day is not null', (mid,)):
+        if date in days or sn in sales:
+            if sn in sales and sales[sn][4] and date in days:
+                days[date]['gaps'].append('订单号重复')
+            sales[sn] = date, amount, sku, qty, True
+    for sn, (date, amount, sku, qty, official) in sales.items():
+        if date not in days:
+            continue
+        d = days[date]
+        d['orders'] += 1
+        if cents(amount) is None or not sn:
+            d['unknown'] = True
+        else:
+            d['exact'] += int(official)
+            d['income'] += amount
+            if sn in received and received[sn] == amount:
+                d['matched'] += 1
+                d['matchedAmount'] += amount
+        price = next((v for since, v in costs[sku] if since <= date), None)
+        if not sku or price is None or type(qty) is not int or qty <= 0:
+            d['omit'] = True
+            if sku and price is None and sku not in d['unpriced']:
+                d['unpriced'].append(sku)
+        else:
+            d['cost'] += price * qty
+
+    spend = promotion_amounts(cache, db, today)
+    fees = dict(db.execute('select day,cents from p_fee where mid=?', (mid,)))
+    daily = dict(db.execute('select state_date,payload from detail_daily where mall_id=?', (mid,))) if has_table(db, 'detail_daily') else {}
+    partial = set()
+    if has_table(db, 'detail_coverage'):
+        partial = {day for day, in db.execute("""select day from detail_coverage
+                    where mall_id=? and kind='daily' and
+                    (status!='complete' or row_count is not 1 or date(updated_at,'+8 hours')<=day)""", (mid,))}
+    # Legacy v1 files published all three sources together. Once any day list
+    # exists, the absence of an explicit day is a gap, even for a zero-row day.
+    scopes = {key:set(cache.get(key, days)) for key in ('order_days', 'refund_days', 'bill_days')}
+    for date, d in days.items():
+        gaps = d['gaps']
+        recorded_refund = d['refund']
+        if date not in scopes['order_days']:
+            gaps.append('订单尚未采全')
+            d['unknown'] = True
+        if d['unknown']:
+            d['income'] = None
+            gaps.append('商家实收待核')
+        if d['omit']:
+            d['cost'] = None
+            gaps.append('SKU 成本或件数待核')
+        if date not in scopes['refund_days']:
+            d['refundGap'] = True
+            gaps.append('售后尚未采全')
+        if pending and date == today:
+            d['refundGap'] = True
+            gaps.append(f'{pending} 笔成功退款待确认完成日')
+        if d['refundGap']:
+            d['refund'] = None
+            gaps.append('账单与售后待核')
+        d['spend'] = spend.get(date)
+        if d['spend'] is None:
+            gaps.append('推广消耗待补采')
+        d['bill_ready'] = date in scopes['bill_days'] and not d['unclassified']
+        if not d['bill_ready']:
+            d['other'] = d['fee'] = d['cash'] = d['appeal'] = None
+            gaps.append('资金流水有待分类项目' if d['unclassified'] else '资金流水待补采')
+        d['fee_source'] = 'bill' if d['bill_ready'] else None
+        if date in fees:
+            d['fee'] = cents(fees[date], signed=True)
+            d['fee_source'] = 'manual'
+            if d['fee'] is None:
+                gaps.append('平台净费用待核')
+        if date < today:
+            gaps.extend(report_gaps(daily.get(date), date, d['orders'], recorded_refund, len(refund_orders[date])))
+            if date in partial and '交易日报待补采' not in gaps:
+                gaps.append('交易日报待补采')
+        d['before_cost'] = None
+        d['profit'] = None
+        if None not in (d['income'], d['refund'], d['spend'], d['fee'], d['other']):
+            d['before_cost'] = d['income'] - d['refund'] - d['spend'] - d['fee'] - d['other']
+            if not gaps:
+                d['profit'] = d['before_cost'] - d['cost']
+    return days
+
+
+def financials(db,mid,directory,cache=None):
+    state=directory/'incremental-status.json'
+    status=json.loads(state.read_text(encoding='utf8')) if state.exists() else {}
+    if cache is None:cache=read_cache(directory,mid)
+    if cache is not None and cache['mid'] != mid:
+        raise ValueError('店铺缓存身份不符')
+    return dict(days=summarize(cache,db) if cache else {},stamp=cache['stamp'] if cache else '',
+                error=status.get('error','') if status.get('mid')==mid else '')

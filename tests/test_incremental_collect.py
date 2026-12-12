@@ -1,0 +1,126 @@
+"""Offline incremental sync and partial failure tests."""
+import datetime as dt
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
+import collect_details
+import detail_store
+import incremental_collect as ic
+from incremental_profit import read_cache, save_cache
+
+
+class IncrementalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.today = dt.datetime.now(ic.TZ).date()
+        self.yesterday = self.today-dt.timedelta(days=1)
+        self.days = sorted([str(self.yesterday),str(self.today)])
+        self.prior = dict(mid=1,since=self.days[0],through=self.days[1],sales={},refunds={},bills={},
+                          ads={},stamp=dt.datetime.now(ic.TZ).isoformat())
+        self.mock(ic,'find_pdd_page',dict(url='https://mms.pinduoduo.com/',webSocketDebuggerUrl='stub'))
+        self.mock(ic,'CDP',Mock())
+        self.identity = self.mock(ic,'resolve_mall_id',1)
+        self.mock(ic.time,'sleep',None)
+        self.pages = self.mock(ic,'merchant_pages',{})
+        self.bills = self.mock(ic,'read_bills',{})
+        self.ads = self.mock(collect_details,'promotions',[])
+
+    def mock(self, module, key, result):
+        m = patch.object(module,key,return_value=result)
+        self.addCleanup(m.stop)
+        return m.start()
+
+    def collect(self):
+        save_cache(self.root,self.prior)
+        return ic.collect(self.root,1,0)
+
+    def test_legacy_zero_and_complete_days(self):
+        result = self.collect()
+        for key in ('order_days','refund_days','bill_days','ad_days'):
+            self.assertEqual(result[key],self.days)
+        self.assertEqual(result['ads'],dict.fromkeys(self.days,0))
+        self.assertEqual(result['errors'],[])
+
+    def test_order_failure_preserves_cache_and_bills_still_publish(self):
+        self.prior['sales'] = {'x':[self.days[0],1300,'g','s',1]}
+        self.bills.return_value = {'b':[self.days[1],'x',1300,'交易收入','','']}
+        result = self.collect()
+        self.assertEqual(result['sales'],self.prior['sales'])
+        self.assertEqual(result['order_days'],[])
+        self.assertEqual(result['refund_days'],self.days)
+        self.assertEqual(result['bill_days'],self.days)
+        self.assertEqual(read_cache(self.root,1)['bills'],self.bills.return_value)
+        self.assertIn('订单',result['errors'][0])
+
+    def test_bills_missing_old_id_and_refund_exception_do_not_invent_zeros(self):
+        self.prior['bills'] = {'b':[self.days[0],'x',-8,'扣款','','']}
+        self.pages.side_effect = [{},ValueError('not public')]
+        result = self.collect()
+        self.assertEqual(result['order_days'],self.days)
+        self.assertEqual(result['refund_days'],[])
+        self.assertEqual(result['bill_days'],[])
+        self.assertEqual(result['bills'],self.prior['bills'])
+        self.assertNotIn('not public',str(result['errors']))
+
+    def test_stale_ad_does_not_survive_failed_refresh_as_verified(self):
+        self.prior['through'] = self.days[0]
+        self.prior['ads'] = {self.days[0]:120}
+        self.ads.side_effect = RuntimeError('frequency: endpoint unavailable')
+        result = self.collect()
+        self.assertEqual(result['ad_days'],[])
+        self.assertEqual(result['ad_failed'],self.days)
+        self.assertEqual(result['ads'],self.prior['ads'])
+        self.assertEqual(self.ads.call_count,1)
+
+    def test_reuse_verified_zero_and_ignore_incomplete_promotion_day(self):
+        db = detail_store.connect(self.root/'pdd.db')
+        try:
+            detail_store.save_promotion_day(db,1,self.yesterday,[],'api')
+            detail_store.mark_days(db,1,'promotion',[self.today],'missing')
+        finally:
+            db.close()
+        self.ads.return_value = ['1.23',0.5]
+        result = self.collect()
+        self.assertEqual(self.ads.call_count,1)
+        self.assertEqual(result['ads'],{self.days[1]:173})
+        self.assertEqual(result['ad_days'],[self.days[1]])
+        self.assertEqual(result['ad_failed'],[])
+
+    def test_missing_historical_bill_window_retried_independently(self):
+        first = self.today-dt.timedelta(days=6)
+        self.prior.update(since=str(first),bill_days=sorted(ic.calendar_days(first+dt.timedelta(days=1),self.today)))
+        self.bills.side_effect = [{},ValueError('partial')]
+        result = self.collect()
+        self.assertNotIn(str(first),result['bill_days'])
+        self.assertIn(str(first),result['order_days'])
+        self.assertEqual(self.bills.call_count,2)
+        self.assertEqual(self.pages.call_count,2)
+        self.bills.side_effect = None
+        updated = ic.collect(self.root,1,0)
+        self.assertIn(str(first),updated['bill_days'])
+        self.assertEqual(updated['errors'],[])
+
+    def test_shop_change_aborts_entire_publish(self):
+        self.identity.side_effect = [1,ValueError('mall_id_mismatch')]
+        with self.assertRaisesRegex(ValueError,'mall_id_mismatch'):
+            self.collect()
+        self.assertEqual(read_cache(self.root,1),self.prior)
+
+    def test_first_attempt_failure_has_explicit_empty_coverage(self):
+        self.pages.side_effect = ValueError('partial')
+        self.bills.side_effect = ValueError('partial')
+        self.ads.side_effect = RuntimeError('cooldown')
+        result = ic.collect(self.root,1,0)
+        for key in ('order_days','refund_days','bill_days','ad_days'):
+            self.assertEqual(result[key],[])
+        self.assertEqual(len(result['errors']),4)
+
+
+if __name__ == '__main__':
+    unittest.main()
