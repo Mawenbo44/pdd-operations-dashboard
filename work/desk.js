@@ -438,7 +438,7 @@ async function tableFor(shop,key){
   })
  }else if(key==='tasks'){
   f=columns('最近同步 同步状态 可用资金天数 日报天数 推广天数 流量天数 提示');
-  rows=[[a.sync.finished?.slice(0,19).replace('T',' ')||'暂无记录',a.sync.busy?'同步中':a.sync.ok?'已完成':'部分待补',a.coverage.bills,a.coverage.trade,a.coverage.ad_account,a.coverage.traffic,a.sync.message]]
+  rows=[[a.sync.finished?.slice(0,19).replace('T',' ')||'暂无记录',a.sync.busy?'同步中':a.sync.waiting?'待平台发布':a.sync.ok?'已完成':'部分待补',a.coverage.bills,a.coverage.trade,a.coverage.ad_account,a.coverage.traffic,a.sync.message]]
  }else{
   let tab;
   if(fullSet.has(key))tab=fullRows(await detail(shop,'items'),key,daily);
@@ -588,8 +588,13 @@ async function render(){
  const keys={sales:['gmv','income','orders','buyers','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','refund','income'],profit:['income','beforeCost','cost','profit']}[page];
  const opts=tabs[page],links=`<div class="tabs" aria-label="明细类别">${Object.entries(opts).map(([k,v])=>`<button class="${k===tab?'active':''}" data-go="${page}" data-tab="${k}">${v}</button>`).join('')}</div>`;
  const heading=keys?metrics(keys,a,prev):'';
+ const snapshot=tab==='traffic'?chosen().map(s=>{
+  const report=byShop.get(s.id)?.productTraffic;
+  if(!report?.through)return s.label+' 暂无快照';
+  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 件商品，'+report.published+' 条记录披露访客和浏览量'+(report.waiting?'，昨日数据待发布':'')
+ }).join('。'):'';
  const panels=page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;
- v.innerHTML=heading+panels+links+(messages[tab]?note(messages[tab]):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';
+ v.innerHTML=heading+panels+links+(messages[tab]?note(messages[tab]+snapshot):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';
  focusTab(v);
  mountTrend();
  try{

@@ -25,6 +25,19 @@ class OperationsStatus(unittest.TestCase):
         self.assertTrue(old['spentWithoutNet'])
         self.assertFalse(any(x['spentWithoutNet'] for x in changed))
 
+    def test_publish_wait_does_not_hide_other_failures(self):
+        sync=dict(failed=['昨日交易与流量复查'],busy=False)
+        s=dict(sync=sync,days=[{},{}],coverage=dict(trade=1,traffic=0))
+        ops.show_waiting(s)
+        self.assertNotIn('waiting',sync)
+        s['coverage']['traffic']=1
+        sync['failed'].append('生成看板')
+        ops.show_waiting(s)
+        self.assertNotIn('waiting',sync)
+        sync['failed'].pop()
+        ops.show_waiting(s)
+        self.assertTrue(sync['waiting'])
+
     def test_no_double_charge_and_action_links(self):
         row=['2026-12-05','r','sale',None,1,700,None,0,None,'退款','退款成功']
         tables={'returns':{'rows':[row]},'cash':{'rows':[]}}

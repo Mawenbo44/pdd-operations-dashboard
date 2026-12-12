@@ -80,6 +80,11 @@ def run():
                 ledger.mark(folder,mid,'trade_display','error','昨日交易日报尚未核实。')
                 failed=True
         pending=due(folder,mid,day)
+        if not failed and pending==(False,False,True):
+            with closing(ledger.connect(folder,True)) as db:
+                if db.execute("""select 1 from source_state where mid=? and source='product_traffic'
+                        and status='waiting'""",(mid,)).fetchone():
+                    return 3
         return int(failed or any(pending))
     finally:cdp.close()
 

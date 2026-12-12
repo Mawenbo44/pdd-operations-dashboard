@@ -128,6 +128,7 @@ def sync_stages(full,only_today):
         except (sqlite3.Error,OSError):
             print('任务历史暂时不可写',file=sys.stderr)
     job=journal(job_history.begin,mode)
+    waiting=False
     queue=plan(today,full,only_today)
     if full=='repair' and needs_trade_refresh(folder,today):
         day=str(today-dt.timedelta(days=1))
@@ -141,10 +142,15 @@ def sync_stages(full,only_today):
         except subprocess.TimeoutExpired:
             result='超时'
             failed.append(label)
-        except (subprocess.SubprocessError,OSError):
-            result='未完整'
+        except (subprocess.SubprocessError,OSError) as exc:
+            waiting=args==['review-daily'] and getattr(exc,'returncode',None)==3
+            result='待平台发布' if waiting else '未完整'
             failed.append(label)
         if job:journal(job_history.finish,job,n,result)
+    if waiting and len(failed)==1:
+        if job:journal(job_history.finish,job,0,'待平台发布')
+        finish(False,'店铺日报已核，昨日商品流量待平台发布',failed)
+        return
     if job:journal(job_history.finish,job,0,'部分完成' if failed else '完成')
     message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
     finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)

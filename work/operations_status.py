@@ -30,6 +30,14 @@ def source_health(folder,mid,summary,now=None):
     stamps=dict(summary['stamps'])
     with closing(connect(folder,True)) as db:
         sources={r['source']:r for r in db.execute('select * from source_state where mid=?',(mid,))}
+        if db.execute("select 1 from sqlite_master where name='traffic'").fetchone():
+            current=db.execute("""select min(day),max(day),count(distinct gid),count(*),
+                sum(case when uv is not null and pv is not null then 1 else 0 end)
+                from traffic where mid=? and gid<>'' and day>=? and day<?""",
+                (mid,summary['first'],summary['today'])).fetchone()
+            summary['productTraffic']=dict(first=current[0],through=current[1],goods=current[2],
+                lines=current[3],published=current[4] or 0,waiting=bool('product_traffic' in sources
+                and sources['product_traffic']['status']=='waiting'))
         stamps['traffic']=db.execute("""select max(stamp) from source_days
             where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')""",(mid,)).fetchone()[0]
         if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
@@ -71,7 +79,10 @@ def source_health(folder,mid,summary,now=None):
             result='正常' if source['status']=='ok' else '需核对'
             if source['status']=='denied':result='实时权限受限，历史使用官方账单'
             if k=='product_traffic':
-                if source['status']=='waiting':result='昨日尚未发布，等待补采'
+                if source['status']=='waiting':
+                    through=summary.get('productTraffic',{}).get('through')
+                    result=('记录至 '+through+'，' if through else '')+'昨日尚未发布'
+                    show_waiting(summary)
                 if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     window=sources.get('order_window')
@@ -80,6 +91,14 @@ def source_health(folder,mid,summary,now=None):
                      '需核对' if window['status']=='error' else '沿用已核记录'])
         summary['orderWindow']=window['msg']
     return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
+
+
+def show_waiting(summary):
+    sync=summary.get('sync',{})
+    if (not sync.get('busy') and sync.get('failed')==['昨日交易与流量复查']
+            and all(summary['coverage'].get(k)==len(summary['days'])-1 for k in ('traffic','trade'))):
+        sync['waiting']=True
+        sync['message']='交易日报、店铺流量已核。昨日商品流量尚未发布，等待后续补采。'
 
 
 def quiet_ad_days(days,today):
