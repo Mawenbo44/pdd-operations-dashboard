@@ -177,6 +177,24 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(404)
         if post and (role=='viewer' or (endpoint=='/profit/save' and role!='owner')):
             return self.send_error(403)
+        if post and endpoint=='/desk/care':
+            if role!='owner' or self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Dashboard")!="sync":
+                return self.send_error(403)
+            try:
+                import aftercare
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=4096:return self.send_error(413)
+                body=json.loads(self.rfile.read(n))
+                if not isinstance(body,dict):return self.send_error(400)
+                with accounts.account_operation(accounts.BASE/key):
+                    row=accounts.get(key)
+                    if row['status']!='ready' or row['workspace']!=workspace:return self.send_error(404)
+                    aftercare.save(accounts.BASE/key,int(row['mall']),body)
+                return self.send(200,'{}','application/json')
+            except (ValueError,TypeError) as err:
+                return self.send(400,json.dumps({'error':str(err)}),'application/json')
+            except (OSError,sqlite3.Error):
+                return self.send(503,'{}','application/json')
         if not post and re.fullmatch('/desk/[a-z]+',endpoint):
             try:
                 row=accounts.get(key)

@@ -346,8 +346,8 @@ function ledgerRange(db,lo,hi){
       incrementDays++;
       matched+=row.matched||0;orderCount+=row.orders||0;
       for(const sku of row.unpriced||[])needCost(sku,day);
-      include('申诉补回（单列）',row.appeal);
     }
+    include('其中申诉补回（已冲抵）',row.appeal);
     const manualOnly=!row.estimated&&row.fee_source==='manual'&&row.other==null;
     if(manualOnly)manualDays++;
     const incomplete=components.some(([,key])=>!(manualOnly&&key==='other')&&!Number.isSafeInteger(row[key]));
@@ -576,12 +576,12 @@ if(location.origin===live){
   el('reason').textContent=notes.join(' · ')||'所选期间资料齐全';
   const labels=['商家实收','商品成本','成功退款','推广消耗','平台费用'];
   if(incrementDays||known.get('其他经营扣款')?.sum)labels.push('其他经营扣款');
-  if(known.get('申诉补回（单列）')?.sum)labels.push('申诉补回（单列）');
+  if(known.get('其中申诉补回（已冲抵）')?.sum)labels.push('其中申诉补回（已冲抵）');
   if((known.get('商家实收')?.days||0)<n+1&&known.has('日报成交金额'))labels.push('日报成交金额');
   if((known.get('成功退款')?.days||0)<n+1&&known.has('日报退款金额'))labels.push('日报退款金额');
   for(const label of labels){
    const subtotal=known.get(label);
-   const row=document.createElement('div'),t=document.createElement('dt'),v=document.createElement('dd');t.textContent=label==='商家实收'?(incrementDays?'成交实收（含预估）':'成交实收（按成交日）'):label;v.textContent=subtotal?currency(subtotal.sum)+(subtotal.days<n+1?'（已覆盖 '+subtotal.days+' 天，共 '+(n+1)+' 天）':''):'待核';if(['商品成本','成功退款','推广消耗','平台费用','其他经营扣款'].includes(label)&&subtotal?.sum>0)row.className='deduction';row.append(t,v);el('break').append(row)}
+   const row=document.createElement('div'),t=document.createElement('dt'),v=document.createElement('dd');t.textContent=label==='商家实收'?(incrementDays?'成交实收（含预估）':'成交实收（按成交日）'):label==='其他经营扣款'?'其他经营净扣款':label;v.textContent=subtotal?currency(subtotal.sum)+(subtotal.days<n+1?'（已覆盖 '+subtotal.days+' 天，共 '+(n+1)+' 天）':''):'待核';if(['商品成本','成功退款','推广消耗','平台费用','其他经营扣款'].includes(label)&&subtotal?.sum>0)row.className='deduction';row.append(t,v);el('break').append(row)}
   missing=[...new Set([...unpriced.keys(),...catalog.keys()])].filter(s=>unpriced.has(s)||!at(s,hi));
   if(unpriced.size){el('action').textContent='去补成本 →';el('action').href='#ledger-costs'}
   for(const sku of missing){const r=catalog.get(sku),tr=el('rows').insertRow();

@@ -217,6 +217,9 @@ def summarize(cache, db):
                               matchedAmount=0, cost=0, omit=False, unknown=False, unclassified=False,
                               refundGap=False, refund_coupon=0, unpriced=[], gaps=[])
         day += dt.timedelta(days=1)
+    from aftercare import no_fulfilment
+    care=cache.get('care',{})
+    exempt=care.get('exempt',{})
     received, cases = Counter(), Counter()
     booked, vouchers = defaultdict(Counter), Counter()
     refund_orders = defaultdict(set)
@@ -271,7 +274,7 @@ def summarize(cache, db):
             d['fee'] -= amount
         elif kind == '扣款':
             d['other'] -= amount
-        elif desc == '其他收入-申诉补回':
+        elif desc == '其他收入-申诉补回' and amount>0:
             d['appeal'] += amount
         elif (kind,detail,desc) == ('转账','转账支出','转账-广告账户') and amount < 0:
             # Funding a promotion balance is not consumption. Only spend reduces profit.
@@ -323,6 +326,9 @@ def summarize(cache, db):
             if sn in received and received[sn] == amount:
                 d['matched'] += 1
                 d['matchedAmount'] += amount
+        if official and no_fulfilment(exempt,sn,date,amount,qty):
+            d.setdefault('exempt',{})[sn]=exempt[sn]
+            continue
         price = next((v for since, v in costs[sku] if since <= date), None)
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
@@ -405,9 +411,19 @@ def summarize(cache, db):
             gaps.extend(report_gaps(daily.get(date), date, d['orders'], recorded_refund, len(refund_orders[date])))
             if date in partial and '交易日报待补采' not in gaps:
                 gaps.append('交易日报待补采')
+        adjustment=care.get('adjustments',{}).get(date,{})
+        d['care_gaps']=adjustment.get('gaps',[])
+        gaps.extend(d['care_gaps'])
+        d['recovery']=adjustment.get('recovery',0)
+        d['extra']=adjustment.get('extra',0)
+        d['other_gross']=d['other']
+        if d['bill_ready']:
+            # Explicit credits reduce charges on their actual posting date only.
+            d['other']+=d['extra']-d['recovery']-d['appeal']
         d['before_cost'] = None
         d['profit'] = None
-        if None not in (d['income'], d['refund'], d['spend'], d['fee'], d['other']):
+        if (not any(g!='SKU 成本或件数待核' for g in gaps)
+                and None not in (d['income'], d['refund'], d['spend'], d['fee'], d['other'])):
             d['before_cost'] = d['income'] - d['refund'] - d['spend'] - d['fee'] - d['other']
             if not gaps:
                 d['profit'] = d['before_cost'] - d['cost']
@@ -423,5 +439,5 @@ def financials(db,mid,directory,cache=None,proof=None):
     from business_ledger import enrich
     augmented=enrich(cache,directory,mid)
     if augmented and proof:augmented=dict(augmented,trade_proof=proof)
-    return dict(days=summarize(augmented,db) if augmented else {},stamp=cache['stamp'] if cache else '',
+    return dict(days=summarize(augmented,db) if augmented else {},care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
                 error=status.get('error','') if status.get('mid')==mid else '')

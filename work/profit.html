@@ -27,9 +27,9 @@ body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-
 @media(max-width:700px){body:has(#shops) main{display:block}.blue-nav{gap:14px}.blue-nav strong{font-size:19px}.blue-nav a{font-size:14px}h1{margin:22px 0 18px}body:has(#shops) article button{margin:6px 2px}section:not(.story,.portal){padding:14px 0}#days,#catalog,#detail{overflow:auto}#total,#result{padding:12px 16px}}
 
 #days td:last-child{white-space:normal;min-width:220px}#days td:nth-child(8){font-weight:600}#gap,#pending{color:#935220}button:disabled{opacity:.55}label{flex-wrap:wrap}</style><main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><h1>经营利润</h1><nav class="blue-section-nav" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav><div id="msg" role="status"></div>
-<section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="value"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
+<section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="value"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
 <section id="costs"><h2>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll"></div></section>
-<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><button id="feeSave">保存费用</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营扣款按账单单列，请勿重复填写。</p></section>
+<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><button id="feeSave">保存费用</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
 <section id="orders"><h2>订单商品与售后明细</h2><div class="bar"><select id="which"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail"></div></section>
 </main><script>
 const $ = id => document.getElementById(id);
@@ -76,7 +76,7 @@ function daily() {
     if (r?.refund_coupon) notes.push('退券 ¥'+money(r.refund_coupon)+' 已计入其他扣款，成功退款仅列实际退款');
     if (inc) {
       if (inc.cash!=null) notes.push('货款入账 ¥'+money(inc.cash)+' · '+inc.matched+' / '+inc.orders+' 笔成交已核实入账');
-      if (inc.appeal) notes.push('申诉补回 ¥'+money(inc.appeal)+' 单列');
+      if (inc.appeal) notes.push('申诉补回 ¥'+money(inc.appeal)+' 已冲抵经营扣款');
       if (inc.omit && inc.before_cost!=null && inc.gaps.length===1)
         notes.push('扣商品成本前余额 ¥'+money(inc.before_cost));
     }
@@ -93,7 +93,7 @@ function daily() {
     D.incremental.stamp ? '增量数据截至 '+D.incremental.stamp.replace('T',' ').slice(0,19) : '',
     missing ? missing+' 天资料不全或对账有差异，补齐后再汇总。' : '',
     estimates ? estimates+' 天使用增量估算。' : '',
-    manualOnly ? manualOnly+' 天仅登记了平台净费，未计入其他经营扣款。' : ''
+    manualOnly ? manualOnly+' 天仅登记了平台净费，未计入其他经营净扣款。' : ''
   ].filter(Boolean).join(' · ');
   $('days').innerHTML = table(['日期','商家实收','SKU 成本','成功退款','推广消耗','平台净费','其他扣款','经营利润','核对结果'],rows);
 }

@@ -226,6 +226,13 @@ def enrich(cache,folder,mid):
             if not all(d in complete and v<0 and (k,t) in (('退款','退款'),('优惠券结算','退款退优惠券'))
                        for d,v,k,t in official[sn]):continue
             out['principal_orders'][sn]=Counter((r['day'],r['amount']) for r in rs)
+        from aftercare import policy,reviews
+        def closed(source):
+            return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d}
+        care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
+                    db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
+                    complete,closed('orders'),closed('refunds'))
+        out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and matched[r['ref']][0] is None}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
         return out

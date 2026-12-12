@@ -14,7 +14,7 @@ import zipfile
 import account_manager as am
 from business_ledger import TZ
 
-FILES=('pdd.db','collection.db','incremental-v1.json','incremental-status.json','sync-status.json','jobs.db')
+FILES=('pdd.db','collection.db','incremental-v1.json','incremental-status.json','sync-status.json','jobs.db','aftercare.db')
 ROOT=am.ROOT.parent/'shop-snapshots'
 FORMAT='store-snapshot-v1'
 STORE_ID=re.compile('[a-f0-9]{32}')

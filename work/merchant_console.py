@@ -10,6 +10,7 @@ import time
 
 from business_ledger import TZ, connect
 import collection_report
+import aftercare
 import profit_store
 from profit_calc import yuan
 
@@ -25,7 +26,9 @@ def day_model(selected, flows, trade, audit, ad):
                 reportedOrders=trade[2],refundOrders=trade[10],debited=trade[11],
                 reportedRefund=trade[5],refundPending=trade[12],
                 cash=inc.get('cash') if inc.get('bill_ready') else None,
-                cashback=inc.get('appeal') if inc.get('bill_ready') else None,
+                cashback=inc.get('appeal',0) if inc.get('bill_ready') else None,
+                otherGross=inc.get('other_gross',row.get('other')),
+                recovery=inc.get('recovery',0),extra=inc.get('extra',0),
                 coupon=inc.get('receipt_coupon'),adCash=ad[2],adAccount=ad[1],adReport=ad[4],
                 adDelta=ad[5],adCredit=ad[3],audit=audit[1],billBasis=audit[10],
                 tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
@@ -37,7 +40,8 @@ def day_model(selected, flows, trade, audit, ad):
     if item['gaps']:item['profit']=None
     item['beforeCost']=None
     amounts=[item[k] for k in ('income','refund','spend','fee','other')]
-    if all(type(v) is int for v in amounts):
+    noncost=[g for g in item['gaps'] if not (g.endswith('件缺成本') or g=='SKU 成本或件数待核')]
+    if not noncost and all(type(v) is int for v in amounts):
         item['beforeCost']=amounts[0]-sum(amounts[1:])
     return item
 
@@ -50,6 +54,10 @@ def build(folder,mid,label):
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
     days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
+    care=data['incremental'].get('care',{})
+    tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
+        if report['first']<=r[0]<=report['last']])
+    tables['expenses']=expense_table(tables['cash']['rows'],days,inc)
     state={}
     fp=folder/'sync-status.json'
     if fp.is_file():
@@ -65,9 +73,31 @@ def build(folder,mid,label):
                  sync=state,stamp=data['incremental']['stamp'],balance=latest[0] if latest else None,
                  unposted=dict(orders=len(pending),income=sum(x[2] for x in pending),
                                partial=len(tables['pending']['rows'])-len(pending)),
+                 carePending=sum('待核' in x[9] or '重新核对' in x[9] for x in tables['care']['rows']),
                  missingRefunds=sum(x[10]=='退款成功' and x[6] is None for x in tables['returns']['rows']),
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
     return summary,tables,data
+
+
+def expense_table(cash_rows,days,inc):
+    totals=defaultdict(Counter)
+    for x in cash_rows:
+        d,cat,amount=x[0],x[3],x[4]
+        if type(amount) is not int:continue
+        key={'技术服务费':'fee','技术服务费返还':'back','退款退券':'coupon','售后补偿':'service',
+             '申诉补回':'credit','平台运费补贴与服务费':'freight','平台活动服务费':'event'}.get(cat)
+        if cat.startswith('平台扣款'):key='penalty'
+        if cat.startswith(('未分类','服务消费')):key='unknown'
+        if key:totals[d][key]+=amount
+    rows=[]
+    for row in days:
+        d=row['day']
+        detail=inc.get(d,{})
+        known=detail.get('bill_ready') or detail.get('unclassified')
+        parts=totals[d]
+        values=[parts[k] if known else None for k in ('fee','back','coupon','penalty','service','freight','event','credit','unknown')]
+        rows.append([d,*values,row['fee'],row['other'],'已核账单' if detail.get('bill_ready') else '用途待核' if detail.get('unclassified') else '资金未齐'])
+    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 运费补偿¥ 活动服务¥ 申诉补回¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验'.split(),rows=rows)
 
 
 def item_tables(folder,mid,tables,data):
@@ -100,19 +130,35 @@ def item_tables(folder,mid,tables,data):
         if type(v.get('cents')) is int:versions[str(v['sku'])].append((v['since'],v['cents']))
     for costs in versions.values():costs.sort(reverse=True)
     orderRows=[]
+    exempt=data['incremental'].get('care',{}).get('exempt',{})
+    associated=defaultdict(list)
+    for case in data['incremental'].get('care',{}).get('rows',[]):
+        associated[case[2]].append(case)
     for x in orders+extra:
         d,sn,gid,sku,qty=x[:5]
         sale=sales.get(str(sn),{})
         unit=next((price for start,price in versions[str(sku)] if d and start<=d),None)
         cost=unit*qty if unit is not None and type(qty) is int and qty>0 else None
         unique=len(purchased[sn])==1
+        waived=unique and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
+        if waived:cost=0
+        claims=associated[sn]
+        refunds=[r for r in claims if r[4]=='退款成功']
+        resolved=unique and all(type(r[5]) is int for r in refunds) and ('退款成功' not in str(x[9]) or refunds)
+        principal=sum(r[5] for r in refunds) if resolved else None
+        coupon=sum(r[6] or 0 for r in refunds) if resolved else None
+        pending=any('待核' in r[9] or '重新核对' in r[9] for r in claims)
+        net=None if pending else sum((r[8] or 0)-(r[7] or 0) for r in claims)
+        reason=('多商品分摊待核' if not unique else '退款扣账待核' if not resolved else
+                '售后成本待核' if pending else '发货前全额退款' if waived else
+                '缺商品成本' if cost is None else '已核关联扣账' if claims else '无已知退款')
         label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
         orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
             x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
-            x[8] if unique else None,cost,x[9],x[10]])
+            x[8] if unique else None,cost,x[9],x[10],principal,coupon,net,reason])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
-    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验',orderRows),
+    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明',orderRows),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
                 catalog=table('商品ID 商品名称',list(names.items())))
 
@@ -124,7 +170,7 @@ _gates=defaultdict(threading.Lock)
 
 
 def fingerprint(folder):
-    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json')
+    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json',aftercare.DB)
     def signature(path):
         try:
             stat=path.stat()

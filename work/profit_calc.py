@@ -103,8 +103,11 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     income = known_sum(cents(row['income']) for row in sales)
     if income is None:
         gaps.append('商家实收待核')
+    from aftercare import no_fulfilment
     cost = missing = unmatched = 0
+    exempt=(inc or {}).get('exempt',{})
     for row in sales:
+        if no_fulfilment(exempt,row['sn'],day,row['income'],row['qty']):continue
         sku, qty = row['sku'], row['qty']
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
@@ -156,6 +159,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     fee, fee_source = manual, 'manual' if manual is not None else None
     other = None
     if inc:
+        gaps.extend(inc.get('care_gaps',[]))
         if inc['bill_ready']:
             other = inc['other']
             if manual is None:
@@ -170,7 +174,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     profit = None if gaps else income - cost - refund - spend - fee - (other or 0)
     return dict(day=day, income=income, cost=cost, refund=refund, spend=spend, orders=len(orders),
                 fee=fee, fee_source=fee_source, spend_source=inc.get("spend_source") if inc else None, other=other, profit=profit, estimated=False,
-                refund_coupon=coupon,
+                refund_coupon=coupon,appeal=(inc or {}).get('appeal'),recovery=(inc or {}).get('recovery'),extra=(inc or {}).get('extra'),
                 gaps=list(dict.fromkeys(gaps)))
 
 
