@@ -1,0 +1,95 @@
+import datetime as dt
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
+import daily_sync
+import job_history
+import merchant_console as desk
+import serve_dashboard as server
+import shop_backup as backup
+
+
+class Operations(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.key='1'*32
+        self.base=self.root/'accounts'
+        self.folder=self.base/self.key
+        self.folder.mkdir(parents=True)
+        self.store(self.base/'registry.db',"create table accounts(id,mall,status);insert into accounts values('"+self.key+"','123','ready');")
+        self.store(self.folder/'pdd.db','create table detail_daily(mall_id); insert into detail_daily values(123);')
+        self.store(self.folder/'collection.db','create table source_days(mid); insert into source_days values(123);')
+
+    @staticmethod
+    def store(file,sql):
+        db=sqlite3.connect(file)
+        db.executescript(sql)
+        db.close()
+
+    def test_backup_restore_and_scope(self):
+        dest=self.root/'snapshots'
+        (self.folder/'browser.txt').write_text('not business data')
+        (self.folder/'incremental-v1.json').write_text('{"mid":123}')
+        result=backup.create(dest,base=self.base)
+        self.assertTrue(result['verified'])
+        archive=next(dest.glob('*.zip'))
+        with zipfile.ZipFile(archive) as z:
+            self.assertFalse(any('browser' in n for n in z.namelist()))
+        self.assertEqual(backup.restore_copy(archive,self.root/'test'),1)
+        with self.assertRaises(ValueError):backup.restore_copy(archive,self.folder)
+        (self.folder/'incremental-v1.json').write_text('{"mid":456}')
+        with self.assertRaises(ValueError):backup.create(dest,base=self.base)
+        self.assertEqual(len(list(dest.glob('*.zip'))),1)
+
+    def test_missing_snapshot_and_identity(self):
+        self.store(self.folder/'collection.db','insert into source_days values(987);')
+        with self.assertRaises(ValueError):backup.create(self.root/'snapshots',base=self.base)
+
+    def test_job_interrupt_and_result(self):
+        job=job_history.begin(self.folder,'快速更新')
+        job_history.step(self.folder,job,1,'快速更新','未结束')
+        other=job_history.begin(self.folder,'补采')
+        job_history.finish(self.folder,other,0,'完成')
+        self.assertEqual([x[4] for x in job_history.read(self.folder)['rows']],['完成','中断','中断'])
+
+    def test_only_retry_idempotent_reads(self):
+        with patch.object(daily_sync.time,'sleep'),patch.object(daily_sync,'request',side_effect=[
+                TimeoutError(),dict(busy=False,revision=1),{},ConnectionError(),dict(busy=False,revision=2,ok=True)]) as req:
+            self.assertEqual(daily_sync.refresh(self.key),'ok')
+            self.assertEqual(sum(c.args[-1]=='/sync/full' for c in req.call_args_list),1)
+        with patch.object(daily_sync,'request',side_effect=[dict(busy=False,revision=1),TimeoutError()]) as req:
+            with self.assertRaises(TimeoutError):daily_sync.refresh(self.key)
+            self.assertEqual(req.call_count,2)
+
+    def test_repair_rechecks_delayed_report(self):
+        self.store(self.folder/'pdd.db',"""create table detail_coverage(mall_id,day,kind,status,row_count,updated_at);
+            insert into detail_coverage values(123,'2026-12-12','daily','complete',1,'2026-12-12T21:01:00+00:00');""")
+        with patch.object(server.account_manager,'get',return_value={'mall':'123'}):
+            self.assertFalse(server.needs_trade_refresh(self.folder,dt.date(2026,12,13)))
+            self.assertTrue(server.needs_trade_refresh(self.folder,dt.date(2026,12,14)))
+
+
+class Desk(unittest.TestCase):
+    def test_payments_and_order_income_are_separate(self):
+        d='2026-12-11'
+        row=dict(income=0,orders=0,profit=-1089,cost=0,spend=967,fee=122,other=0,refund=0,gaps=[])
+        inc={d:dict(cash=20460,receipt_coupon=491,bill_ready=True)}
+        trade=[d,0,0,0,0,0,0,58,75,0,0,None,None,None]
+        audit=[d,'核心核验通过']+[None]*10
+        ad=[d,967,967,0,967,0]
+        a=desk.day_model({d:row},inc,trade,audit,ad)
+        self.assertEqual((a['gmv'],a['cash'],a['beforeCost'],a['profit']),(0,20460,-1089,-1089))
+        trade[2]=1
+        a=desk.day_model({d:row},inc,trade,audit,ad)
+        self.assertIsNone(a['profit'])
+        self.assertIsNone(a['gmv'])
+        self.assertFalse(desk.day_model({},inc,trade,audit,ad)['beforeCost'])

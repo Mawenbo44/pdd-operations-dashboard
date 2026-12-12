@@ -135,6 +135,9 @@ def fingerprint(folder):
 
 def fetch(folder,mid,label,section):
     folder=Path(folder).resolve()
+    if section=='history':
+        from job_history import read
+        return read(folder)
     key=(str(folder),int(mid),label)
     with _lock:gate=_gates[key]
     with gate:

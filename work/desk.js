@@ -39,7 +39,7 @@ const tabs={
  funds:{receipts:'分笔回款',pending:'待核回款',cash:'资金流水',charges:'平台费用',moves:'提现划转',balance:'余额快照',limits:'资金限制',deposits:'保证金'},
  profit:{profits:'利润明细',orderMargin:'订单核算',costGaps:'待核成本'},
  health:{daily:'逐日核验',evidence:'日报补核',exceptions:'退款复核',ads:'推广核验',changes:'订单变化'},
- tasks:{tasks:'同步状态'}
+ tasks:{tasks:'同步状态',history:'执行历史'}
 };
 const fmt=(v,type='n')=>!Number.isFinite(v)?'—':type==='money'?(v<0?'−':'')+'¥'+(Math.abs(v)/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}):type==='percent'?(v*100).toFixed(2)+'%':type==='roi'?v.toFixed(2):v.toLocaleString('zh-CN');
 const money=v=>fmt(v,'money'), ok=Number.isFinite;
@@ -318,7 +318,7 @@ async function tableFor(shop,key){
   if(fullSet.has(key))tab=fullRows(await detail(shop,'items'),key);
   else{
    const raw=await detail(shop,key==='charges'?'cash':key);
-   tab={fields:raw.fields,rows:raw.rows.filter(x=>between(x[0])&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
+   tab={fields:raw.fields,rows:raw.rows.filter(x=>(key==='history'||between(x[0]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }

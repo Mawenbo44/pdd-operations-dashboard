@@ -21,8 +21,19 @@ def request(key, path):
         return json.load(response)
 
 
+def read_status(key):
+    # A read is safe to retry. Never replay an ambiguous sync POST.
+    for attempt in range(3):
+        try:return request(key,'/status')
+        except HTTPError as error:
+            if error.code not in (502,503,504) or attempt==2:raise
+        except (TimeoutError,ConnectionError,OSError):
+            if attempt==2:raise
+        time.sleep(2**attempt)
+
+
 def refresh(key, repair=False):
-    initial=request(key,'/status')
+    initial=read_status(key)
     if initial['busy']:
         return 'busy'
     try:
@@ -33,7 +44,7 @@ def refresh(key, repair=False):
         raise
     deadline=time.monotonic()+4800
     while time.monotonic()<deadline:
-        status=request(key,'/status')
+        status=read_status(key)
         if not status['busy']:
             if status['revision']<=initial['revision']:
                 return 'interrupted'
@@ -45,6 +56,7 @@ def refresh(key, repair=False):
 def main():
     repair=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).hour==11
     failed=False
+    skipped=[]
     for index,row in enumerate(account_manager.listing(),1):
         if row['status']!='ready':
             continue
@@ -53,10 +65,20 @@ def main():
         except (ValueError,KeyError,OSError):
             status='error'
         print('店铺序号',index,status,flush=True)
+        if status=='busy':skipped.append((index,row['id']))
         if status not in ('ok','partial','busy'):
             failed=True
         if status=='timeout':
             break
+    if skipped and not failed:
+        time.sleep(45)
+        for index,key in skipped:
+            try:
+                status=refresh(key,repair)
+            except (ValueError,KeyError,OSError):
+                status='error'
+            print('忙碌店铺复查',index,status,flush=True)
+            if status not in ('ok','partial'):failed=True
     return int(failed)
 
 

@@ -3,6 +3,7 @@ import json
 from html import escape
 import os
 import account_manager
+import job_history
 import profit_store
 import today_profit
 from decimal import InvalidOperation
@@ -93,16 +94,54 @@ def plan(today,full,only_today):
     stages.append(('生成看板',['report']))
     return stages
 
+def needs_trade_refresh(folder,today):
+    """Reread yesterday only if the morning job did not produce a usable daily report."""
+    if not folder:return False
+    yesterday=str(today-dt.timedelta(days=1))
+    try:
+        from contextlib import closing
+        import trade_proof
+        mid=int(account_manager.get(Path(folder).name)['mall'])
+        path=(Path(folder)/'pdd.db').resolve()
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            row=db.execute("""select status,row_count,date(updated_at,'+8 hours') from detail_coverage
+                where mall_id=? and day=? and kind='daily'""",(mid,yesterday)).fetchone()
+            if not row or row[1]!=1 or not row[2] or row[2]<=yesterday:return True
+            if row[0]=='complete':return False
+            return not trade_proof.lookup(db,Path(folder),mid).get(yesterday,{}).get('complete')
+    except (ValueError,KeyError,OSError,sqlite3.Error):
+        return True
+
+
 def sync_stages(full,only_today):
     started=time.monotonic()
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     failed=[]
-    for label,args in plan(today,full,only_today):
+    mode='补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
+    folder=os.getenv('PDD_ACCOUNT_DIR')
+    def journal(fn,*args):
+        try:return fn(folder,*args)
+        except (sqlite3.Error,OSError):
+            print('任务历史暂时不可写',file=sys.stderr)
+    job=journal(job_history.begin,mode)
+    queue=plan(today,full,only_today)
+    if full=='repair' and needs_trade_refresh(folder,today):
+        day=str(today-dt.timedelta(days=1))
+        queue.insert(0,('昨日交易补采',['details','--shop','新店铺','--start',day,'--end',day,'--backfill-days','0']))
+    for n,(label,args) in enumerate(queue,1):
         update(message='正在同步：'+label)
+        if job:journal(job_history.step,job,n,mode,label)
+        result='完成'
         try:
             run_stage(args)
-        except (subprocess.SubprocessError,OSError):
+        except subprocess.TimeoutExpired:
+            result='超时'
             failed.append(label)
+        except (subprocess.SubprocessError,OSError):
+            result='未完整'
+            failed.append(label)
+        if job:journal(job_history.finish,job,n,result)
+    if job:journal(job_history.finish,job,0,'部分完成' if failed else '完成')
     message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
     finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)
 

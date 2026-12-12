@@ -1,0 +1,8 @@
+[Unit]
+Description=Verify a private backup after scheduled shop reconciliation
+[Timer]
+OnCalendar=*-*-* 07:30:00 Asia/Shanghai
+Unit=pdd-operations-backup.service
+Persistent=true
+[Install]
+WantedBy=timers.target

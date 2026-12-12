@@ -1,0 +1,16 @@
+[Unit]
+Description=Create and test a private snapshot of bound shops
+After=local-fs.target
+[Service]
+Type=oneshot
+User=pdd-dashboard
+Group=pdd-dashboard
+WorkingDirectory=/var/lib/pdd-dashboard/pdd-dashboard
+ExecStart=/var/lib/pdd-dashboard/pdd-dashboard/.runtime/bin/python -B work/shop_backup.py
+UMask=0077
+TimeoutStartSec=8min
+Restart=on-failure
+RestartSec=10min
+[Unit]
+StartLimitBurst=3
+StartLimitIntervalSec=1h
