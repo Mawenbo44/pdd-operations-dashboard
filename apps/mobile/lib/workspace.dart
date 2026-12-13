@@ -287,7 +287,8 @@ class _WorkspaceState extends State<Workspace> {
                             ])),
                       Expanded(child: content()),
                     ])))),
-        bottomNavigationBar: report == null
+        bottomNavigationBar: report == null ||
+                MediaQuery.viewInsetsOf(context).bottom > 0
             ? null
             : NavigationBar(
                 elevation: 0,

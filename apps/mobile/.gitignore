@@ -12,3 +12,12 @@ coverage/
 *.keystore
 key.properties
 local.properties
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.cer
+*.key
+ExportOptions.plist

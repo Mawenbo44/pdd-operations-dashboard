@@ -1,6 +1,11 @@
-# 店账移动端 Android 内测
+# 店账移动端 Android 与 iOS 内测
 
-此目录独立构建 Flutter 应用。现有业务程序、采集进程和迁移脚本都不依赖移动端。测试包的应用 ID 为 `cn.aitianhui.dianzhang_mobile.pilot`，最低 Android API 24。构建采用测试签名，只供内部验证。商店发布前需配置正式包名和签名。
+此目录独立构建 Flutter 应用。两端共用登录、筛选、决策和问答代码。现有业务程序、采集进程和迁移脚本都不依赖移动端。
+
+| 目标 | 最低版本 | 内测应用 ID | 分发 |
+| --- | --- | --- | --- |
+| Android | API 24 | `cn.aitianhui.dianzhang_mobile.pilot` | 测试签名 APK |
+| iPhone、iPad | iOS 15 | `cn.aitianhui.dianzhangMobile.pilot` | 模拟器构建免签。真机和 TestFlight 需 Apple 签名 |
 
 ## 验收顺序
 
@@ -39,3 +44,10 @@ flutter build apk --release
 `tool/check_web.py` 需要仓库 Web 测试所用的 Python 环境和 PATH 上的 Dart。它在回环地址随机端口启动临时服务，以合成只读成员调用现有登录和工作台处理代码。使用临时数据库、替代的采集结果和禁用的模型调用，检查不同工作空间、三店 49 条与单店 17 条判断、金额、回答依据和退出。该测试不覆盖外部 HTTPS 代理、手机输入法或真实模型服务。
 
 通用 APK 位于 `build/app/outputs/flutter-apk/app-release.apk`。本机 SDK 路径、构建缓存、签名文件和安装包不入库。
+
+### iOS 验证与分发
+
+1. 任意开发机上运行 `python3 tool/check_ios.py` 核对项目标识、启动页和图标。`flutter test` 含三组 iOS 布局与键盘测试。两项检查均无法代替 Xcode 编译。
+2. 在已装 Xcode 和 iPhone 模拟器的 Mac 上运行 `bash tool/test_ios.sh`。脚本按锁文件安装依赖，创建临时模拟器，安装并启动应用，保留登录截图及模拟器包到 `build/ios-check/`，然后编译无签名 Release。脚本退出时删除它创建的模拟器。锁文件的包源为国内镜像。切换包源时只调整源地址，保留版本与校验值。
+3. 真机调试在 Xcode 打开 `ios/Runner.xcworkspace`，为 Runner 选择有权使用应用 ID 的团队和目标设备。核对键盘、系统返回手势、后台切回、弱网、登录过期与退出后清空。使用新版本号打包前核对隐私披露和服务端地址。
+4. 获得分发授权后，按 [Flutter iOS 发布说明](https://docs.flutter.dev/deployment/ios) 在 Mac 上执行 `flutter build ipa --release` 并验证归档，在 App Store Connect 选择对应的内测组。不要上传证书、私钥、描述文件或 Apple 登录资料到仓库。模拟器包和未签名构建无法直接装到 iPhone。

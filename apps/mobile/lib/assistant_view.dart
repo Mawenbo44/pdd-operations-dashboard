@@ -268,6 +268,8 @@ class _AssistantViewState extends State<AssistantView> {
             Expanded(
                 child: TextField(
                     controller: box,
+                    onTapOutside: (_) =>
+                        FocusManager.instance.primaryFocus?.unfocus(),
                     enabled: pending == null,
                     minLines: 1,
                     maxLines: 4,

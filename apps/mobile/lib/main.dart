@@ -108,6 +108,8 @@ class _EntryState extends State<Entry> {
           child: SafeArea(
               child: Center(
                   child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.all(26),
                       child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 420),
@@ -135,6 +137,13 @@ class _EntryState extends State<Entry> {
                                     const SizedBox(height: 26),
                                     TextField(
                                         controller: name,
+                                        autofillHints: const [
+                                          AutofillHints.username
+                                        ],
+                                        smartDashesType: SmartDashesType.disabled,
+                                        smartQuotesType: SmartQuotesType.disabled,
+                                        onTapOutside: (_) => FocusManager
+                                            .instance.primaryFocus?.unfocus(),
                                         enabled: !busy,
                                         decoration: const InputDecoration(
                                             hintText: '成员账号',
@@ -145,6 +154,13 @@ class _EntryState extends State<Entry> {
                                     const SizedBox(height: 12),
                                     TextField(
                                         controller: password,
+                                        autofillHints: const [
+                                          AutofillHints.password
+                                        ],
+                                        smartDashesType: SmartDashesType.disabled,
+                                        smartQuotesType: SmartQuotesType.disabled,
+                                        onTapOutside: (_) => FocusManager
+                                            .instance.primaryFocus?.unfocus(),
                                         enabled: !busy,
                                         obscureText: hide,
                                         autocorrect: false,
