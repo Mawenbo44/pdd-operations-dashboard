@@ -13,10 +13,10 @@ permissions:
   contents: read
 concurrency:
   group: ios-pilot-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     defaults:
       run:
@@ -29,11 +29,6 @@ jobs:
       - name: Select Xcode and Flutter
         run: |
           set -euo pipefail
-          xcode="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | grep -v -i beta | sort -V | tail -1 || true)"
-          if [[ -n "$xcode" ]]; then
-            export DEVELOPER_DIR="$xcode/Contents/Developer"
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          fi
           xcodebuild -version
           git clone --quiet --depth 1 --branch 3.50.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 493b58a7f990b9f69491a0116208c713946ece77
@@ -56,32 +51,6 @@ jobs:
         run: |
           flutter build ios --simulator --debug --no-pub
           ditto -c -k --keepParent build/ios/iphonesimulator/Runner.app build/pilot/simulator.zip
-      - name: Start iPhone and check app startup
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(ds,reverse=True) if "iOS" in k for d in ds[k] if d["name"].startswith("iPhone")))' )"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
-          bundle=cn.aitianhui.dianzhangMobile.pilot
-          pid="$(xcrun simctl launch "$device" "$bundle" | awk '{print $NF}')"
-          sleep 12
-          kill -0 "$pid"
-          xcrun simctl io "$device" screenshot build/pilot/login.png
-          xcrun simctl terminate "$device" "$bundle"
-          echo "DEVICE=$device" >> "$GITHUB_ENV"
-      - name: Verify native app configuration
-        timeout-minutes: 10
-        run: |
-          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
-      - name: Save empty login screen
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: login-${{ github.sha }}
-          path: apps/mobile/build/pilot/login.png
-          if-no-files-found: warn
-          retention-days: 7
       - name: Save simulator build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -98,3 +67,29 @@ jobs:
           path: apps/mobile/build/pilot/iphoneos-unsigned.zip
           if-no-files-found: warn
           retention-days: 7
+      - name: Start iPhone and check app startup
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(ds,reverse=True) if "iOS" in k for d in ds[k] if d["name"].startswith("iPhone")))' )"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
+          bundle=cn.aitianhui.dianzhangMobile.pilot
+          pid="$(xcrun simctl launch "$device" "$bundle" | awk '{print $NF}')"
+          sleep 12
+          kill -0 "$pid"
+          xcrun simctl io "$device" screenshot build/pilot/login.png
+          xcrun simctl terminate "$device" "$bundle"
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+      - name: Save empty login screen
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: login-${{ github.sha }}
+          path: apps/mobile/build/pilot/login.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify native app configuration
+        timeout-minutes: 10
+        run: |
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
