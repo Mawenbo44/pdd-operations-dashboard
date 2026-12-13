@@ -1,0 +1,79 @@
+name: iOS pilot
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/mobile-ios.yml
+      - apps/mobile/ios/**
+      - apps/mobile/lib/**
+      - apps/mobile/pubspec.*
+      - apps/mobile/test/**
+permissions:
+  contents: read
+concurrency:
+  group: ios-pilot-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/mobile
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Xcode and Flutter
+        run: |
+          set -euo pipefail
+          xcode="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | grep -v -i beta | sort -V | tail -1 || true)"
+          if [[ -n "$xcode" ]]; then
+            export DEVELOPER_DIR="$xcode/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          git clone --quiet --depth 1 --branch 3.50.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 493b58a7f990b9f69491a0116208c713946ece77
+          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          flutter config --no-analytics
+          flutter precache --ios
+          flutter pub get
+      - name: Flutter checks with synthetic data
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build unsigned iPhone and iPad release
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign --no-pub
+          mkdir -p build/pilot
+          ditto -c -k --keepParent build/ios/iphoneos/Runner.app build/pilot/iphoneos-unsigned.zip
+      - name: Build simulator app
+        run: |
+          flutter build ios --simulator --debug --no-pub
+          ditto -c -k --keepParent build/ios/iphonesimulator/Runner.app build/pilot/simulator.zip
+      - name: Start iPhone and check app startup
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(ds,reverse=True) if "iOS" in k for d in ds[k] if d["name"].startswith("iPhone")))' )"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
+          bundle=cn.aitianhui.dianzhangMobile.pilot
+          pid="$(xcrun simctl launch "$device" "$bundle" | awk '{print $NF}')"
+          sleep 12
+          kill -0 "$pid"
+          xcrun simctl io "$device" screenshot build/pilot/login.png
+          xcrun simctl terminate "$device" "$bundle"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "platform=iOS Simulator,id=$device" -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
+      - name: Keep only test binaries and the empty login screen
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: dianzhang-ios-${{ github.sha }}
+          path: apps/mobile/build/pilot/
+          if-no-files-found: warn
+          retention-days: 7
