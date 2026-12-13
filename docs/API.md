@@ -106,7 +106,7 @@
 
 ## 只读 API 试点
 
-[`backend/api.py`](../backend/api.py) 仅在独立环境使用脱敏副本验证，默认不启动，未接入生产网关。每个进程绑定一个工作空间。测试令牌不能替代成员登录和角色授权，不得打包到移动客户端。
+[`backend/api.py`](../backend/api.py) 默认不启动，未接入生产网关。API 使用与 Web 一致的成员账号、角色和工作空间规则，登录状态彼此独立。登录和退出只改变 API 进程内存。成员库、店铺注册表和经营数据库始终只读。邀请、停用、修改成本和发起同步仍走 Web。
 
 ### 本地验证
 
@@ -117,18 +117,47 @@ python -m pip install -r backend/requirements-test.txt
 python -B -X utf8 -m unittest discover -s backend/tests -v
 ```
 
-手动启动示例适用于 Linux。将 `PDD_API_ACCOUNTS` 改为包含 `registry.db` 和各账号子目录的脱敏副本。不要指向正在采集的目录。
+手动启动示例适用于 Linux。请使用同一测试环境中的合成成员库和店铺副本。`PDD_API_MEMBERS` 指向成员库文件，`PDD_API_ACCOUNTS` 指向包含 `registry.db` 和各账号子目录的目录。两者的工作空间 ID 必须对应。不要使用线上凭据或正在采集的目录。
 
 ```sh
 export PDD_API_ACCOUNTS=/tmp/pdd-demo/accounts
-export PDD_API_WORKSPACE=primary
-export PDD_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
+export PDD_API_MEMBERS=/tmp/pdd-demo/members.db
+python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991 --workers 1 --no-proxy-headers
 ```
 
-请求头 `Authorization` 的值为 `Bearer`、一个空格和本次生成的令牌。工作空间取 `primary` 或 32 位小写十六进制 ID，由服务端配置。旧注册表无 `workspace` 列时拒绝查询，不自动迁移。退出进程即可停用。
+原试点配置 `PDD_API_TOKEN` 与 `PDD_API_WORKSPACE` 已停用。只提供旧配置无法启动。旧注册表无 `workspace` 列时拒绝查询，不自动迁移。
 
-### 接口与错误
+主管理员独立于成员库。默认只启用成员库中的账号，包括独立商家店主。需要测试主管理员时，可在具备系统 `crypt` 的 Linux Python 3.12 环境额外指定 `PDD_API_ADMIN_FILE`，使用与 Web 相同的单行测试凭据格式。Windows 测试用替身验证此适配边界，真实系统校验需在目标 Linux 环境另测。
+
+### 登录与权限
+
+1. `POST /api/v1/auth/login` 提交 JSON 字符串字段 `username` 和 `password`。请求须带 `Content-Length`，最大 4096 字节。成功返回 `access_token`、`token_type=Bearer` 和以秒计的 `expires_in`。不要把密码或令牌放进 URL、日志、示例或版本库。
+2. 后续请求使用 `Authorization: Bearer <access_token>`。客户端不能指定角色或工作空间。服务端每次查询重新验证身份。成员停用、所属独立店主停用、角色或空间变更、凭据变更时，原会话下次访问失效。
+3. `POST /api/v1/auth/logout` 撤销当前 API 令牌，返回 `204`。客户端清除本地令牌和本账号缓存。其他设备与浏览器会话保留。
+
+会话最长 12 小时，服务端只保留令牌摘要与身份快照。会话与限流均在单个进程内，重启后需重新登录。每个客户端地址每分钟最多尝试登录 10 次，最多同时验证 2 次，进程最多保留 4096 个有效会话。此配置仅供单进程试点。
+
+| 已登录接口 | 店主 owner | 操作员 operator | 只读成员 viewer |
+| --- | --- | --- | --- |
+| `GET /api/v1/auth/me`、`POST /api/v1/auth/logout` | 允许 | 允许 | 允许 |
+| `GET /api/v1/shops`、`GET /api/v1/shops/{shop_id}/coverage` | 本空间 | 本空间 | 本空间 |
+| `GET /api/v1/members?limit=50&offset=0` | 本空间 | 禁止 | 禁止 |
+
+`/auth/me` 返回 `id`、`username`、`workspace`、`role` 和 `permissions`。权限只描述已开放的 API。操作员和只读成员当前都可查询店铺和覆盖，操作员在 Web 仍可发起同步。以下是合成的身份响应。
+
+```json
+{
+  "id": "11111111111111111111111111111111",
+  "username": "示例店主",
+  "workspace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "role": "owner",
+  "permissions": ["shops:read", "coverage:read", "members:read"]
+}
+```
+
+`/members` 返回同空间内除本人以外的成员，含已停用成员。每项只提供 `id`、`username`、`role` 和 `active`。按创建时间倒序、ID 升序，`limit` 为 1 至 100，`offset` 从 0 开始。即使主管理员登录，也只返回主空间同事，不列其他独立商家或邀请。
+
+### 经营数据与错误
 
 | 方法与路径 | 返回范围 |
 | --- | --- |
@@ -149,4 +178,4 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 
 `updated_at` 保留来源更新时间及原时区。`row_count` 是来源记录条数，不能当作成交订单数。空数组表示没有覆盖记录，不能推断采集完成、零成交或利润为零。查询不会刷新数据或返回原始消息和订单。
 
-`401` 表示令牌无效，`404` 表示店铺不存在或不在本空间，`409` 表示尚未就绪，`422` 表示参数校验失败，`503` 表示数据库忙、不可用或表结构不兼容。遇到 `503` 应稍后重试，禁止触发全量采集作为补救。
+`401` 表示登录失败或需重新登录，`403` 表示角色无权访问，`404` 表示店铺不存在或不在本空间，`409` 表示店铺未就绪，`413` 表示登录请求长度不合要求，`422` 表示参数校验失败。`429` 时按 `Retry-After` 等待。`503` 表示身份服务、数据或会话容量暂不可用，稍后重试，禁止触发全量采集作为补救。

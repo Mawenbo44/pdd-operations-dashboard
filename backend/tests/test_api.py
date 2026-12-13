@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from contextlib import closing
 
 from fastapi.testclient import TestClient
 from backend.api import create_app
+from deploy.login.members import Members, PRIMARY
 
 
 class ReadApi(unittest.TestCase):
@@ -38,11 +40,18 @@ class ReadApi(unittest.TestCase):
                     (43,'daily','2026-01-02','complete',1,'13:00','private'),
                     (42,'daily','2026-01-03','complete',1,'14:00','private');
             """)
+        member_path = self.root / "members.db"
+        team = Members(member_path)
+        password = secrets.token_urlsafe()
+        team.enroll(team.invite(PRIMARY, "viewer"), "test-reader", password, "reserved",
+                    expected_role="viewer")
         with patch.dict(os.environ, PDD_API_ACCOUNTS=str(self.root),
-                        PDD_API_WORKSPACE="primary", PDD_API_TOKEN="t"*32):
+                        PDD_API_MEMBERS=str(member_path), PDD_API_ADMIN_FILE=""):
             self.client = TestClient(create_app())
         self.addCleanup(self.client.close)
-        self.client.headers["Authorization"] = "Bearer " + "t"*32
+        login = self.client.post("/api/v1/auth/login", json={"username":"test-reader", "password":password})
+        self.assertEqual(login.status_code, 200)
+        self.client.headers["Authorization"] = "Bearer " + login.json()["access_token"]
 
     def test_auth(self):
         del self.client.headers["Authorization"]

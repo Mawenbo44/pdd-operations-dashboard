@@ -1,17 +1,16 @@
-"""Local, opt-in read API for one explicitly configured workspace."""
-from contextlib import closing
+"""Opt-in member API. All business and identity databases are read-only."""
 from datetime import date
 import os
 from pathlib import Path
 import re
-import secrets
-import sqlite3
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-ID = re.compile("[a-f0-9]{32}")
+from backend.auth import Auth
+from backend.directory import Actor, Directory, ID, Member, read
 
 
 class Shop(BaseModel):
@@ -33,42 +32,52 @@ class Report(BaseModel):
     sources: list[Coverage]
 
 
-def read(path: Path, query: str, params: tuple):
-    try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA query_only=ON")
-            return db.execute(query, params).fetchall()
-    except sqlite3.Error:
-        raise HTTPException(503, "data_unavailable") from None
-
-
 def create_app():
     root = Path(os.environ["PDD_API_ACCOUNTS"]).resolve(strict=True)
-    workspace = os.environ["PDD_API_WORKSPACE"]
-    token = os.environ["PDD_API_TOKEN"]
-    if not root.is_dir() or (workspace != "primary" and not ID.fullmatch(workspace)):
-        raise ValueError("Invalid account directory or workspace")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
-        raise ValueError("Use a random URL-safe API token of at least 32 characters")
-
-    def authorize(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
-        if not auth or not secrets.compare_digest(auth.credentials.encode(), token.encode()):
-            raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
-
-    app = FastAPI(dependencies=[Depends(authorize)], docs_url=None, redoc_url=None, openapi_url=None)
+    members = Path(os.environ["PDD_API_MEMBERS"]).resolve(strict=True)
+    admin = os.getenv("PDD_API_ADMIN_FILE")
+    admin_file = Path(admin).resolve(strict=True) if admin else None
+    if not root.is_dir() or not members.is_file() or (admin_file and not admin_file.is_file()):
+        raise ValueError("Invalid API data configuration")
+    directory = Directory(members, admin_file)
+    auth = Auth(directory)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(auth.routes())
     registry = root / "registry.db"
 
+    @app.middleware("http")
+    async def private_responses(request: Request, call_next):
+        if request.method == "POST" and request.url.path == "/api/v1/auth/login":
+            size = request.headers.get("content-length", "")
+            if not re.fullmatch("[0-9]{1,4}", size) or int(size) > 4096:
+                return JSONResponse({"detail": "invalid_length"}, status_code=413,
+                                    headers={"Cache-Control": "no-store"})
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # FastAPI validation details can contain the original request body.
+        return JSONResponse({"detail": "invalid_request"}, status_code=422)
+
+    @app.get("/api/v1/members")
+    def members_page(actor: Actor = Depends(auth.require("members:read")),
+                     limit: int = Query(50, ge=1, le=100),
+                     offset: int = Query(0, ge=0, le=2**31 - 1)) -> list[Member]:
+        return directory.members.team(actor, limit, offset)
+
     @app.get("/api/v1/shops")
-    def shops() -> list[Shop]:
+    def shops(actor: Actor = Depends(auth.require("shops:read"))) -> list[Shop]:
         rows = read(registry, "SELECT id,label,status FROM accounts WHERE workspace=? ORDER BY rowid",
-                    (workspace,))
+                    (actor.workspace,))
         return [Shop(**dict(row)) for row in rows]
 
     @app.get("/api/v1/shops/{shop_id}/coverage")
-    def coverage(shop_id: str, day: date) -> Report:
+    def coverage(shop_id: str, day: date,
+                 actor: Actor = Depends(auth.require("coverage:read"))) -> Report:
         rows = read(registry, "SELECT mall,status FROM accounts WHERE workspace=? AND id=?",
-                    (workspace, shop_id))
+                    (actor.workspace, shop_id))
         if not ID.fullmatch(shop_id) or not rows:
             raise HTTPException(404, "shop_not_found")
         mall, status = rows[0]
