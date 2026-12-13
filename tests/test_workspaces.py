@@ -52,6 +52,62 @@ class Registry(unittest.TestCase):
         with closing(accounts.db()) as c:
             self.assertEqual(c.execute('select workspace from removed_accounts').fetchone()[0],self.other)
 
+    def new_shop(self,workspace='primary',label=None,key=None):
+        with patch.object(accounts.threading,'Thread'):
+            return accounts.add(label,key=key,workspace=workspace)
+
+    def login(self,key,mid,name):
+        def fake_cli(env,args,timeout):
+            if args[0]=='sync':return dict(ok=True,mall_id=mid,mall_name=name)
+            if args[0]=='list':return dict(shops=[])
+            if args[0]=='report':
+                self.assertEqual(env['PDD_ACCOUNT_LABEL'],accounts.get(key)['label'])
+                return {}
+            raise AssertionError(args)
+        ready=[]
+        with patch.object(accounts,'cli',side_effect=fake_cli):
+            accounts.bind(accounts.get(key),login=lambda *_:dict(login_persisted=True),after_ready=ready.append)
+        row=accounts.get(key)
+        self.assertEqual(ready,[row] if row['status']=='ready' else [])
+        return row
+
+    def test_auto_label_after_failed_scan_restart_and_relogin(self):
+        key=self.new_shop(self.other)
+        accounts.bind(accounts.get(key),login=lambda *_:dict(login_persisted=False))
+        self.assertEqual(accounts.get(key)['status'],'retry')
+        self.new_shop(self.other,key=key)
+        row=self.login(key,77,'  青禾鲜花店  ')
+        self.assertEqual((row['label'],row['mall'],row['status']),('青禾鲜花店','77','ready'))
+        accounts.init()
+        self.new_shop(self.other,key=key)
+        self.assertEqual(self.login(key,77,'青禾新店')['label'],'青禾新店')
+        self.new_shop(self.other,key=key)
+        self.assertEqual(self.login(key,77,None)['label'],'青禾新店')
+        self.new_shop(self.other,key=key)
+        row=self.login(key,78,'另一家店')
+        self.assertEqual((row['label'],row['mall'],row['status']),('青禾新店','77','retry'))
+
+    def test_auto_label_workspace_collision_and_duplicate_id(self):
+        key=self.new_shop()
+        second=self.new_shop(self.other)
+        self.assertEqual(self.login(key,2,'花店')['label'],'花店（2）')
+        self.assertEqual(self.login(second,3,'花店')['label'],'花店')
+        dup=self.login(self.new_shop(self.other),2,'不应保存的名称')
+        self.assertEqual((dup['status'],dup['mall']),('retry',None))
+        self.assertNotIn('不应保存',dup['label'])
+        self.assertEqual(accounts.get(self.original)['label'],'花店')
+        accounts.remove_account(key)
+        with closing(accounts.db()) as c:
+            self.assertIsNone(c.execute('SELECT 1 FROM automatic_labels WHERE account_id=?',(key,)).fetchone())
+
+    def test_missing_name_fallback_and_manual_alias_preserved(self):
+        key=self.new_shop(label=' ')
+        self.assertEqual(self.login(key,5,None)['label'],'店铺 5')
+        self.new_shop(key=key)
+        self.assertEqual(self.login(key,5,'五号花店')['label'],'五号花店')
+        self.new_shop(key=self.original)
+        self.assertEqual(self.login(self.original,1,'平台全称')['label'],'花店')
+
     def test_scope_applies_to_all_business_pages(self):
         class Quiet(web.Gateway):
             def log_message(self,*args):pass

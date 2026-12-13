@@ -14,8 +14,8 @@ details{flex-basis:100%;font-size:13px}summary{cursor:pointer;color:#926420}deta
 #viewer iframe{display:block;width:100%;height:100%;border:0}#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
 @media(max-width:670px){main,header{padding:0 14px}header{min-height:72px}nav{gap:9px}.brand span{display:none}section{padding:15px}h1{font-size:23px}input{width:100%;font-size:16px}form{gap:10px}form button,article strong{width:100%;flex-basis:100%}article{gap:10px}article button{font-size:13px;padding:7px}article small{font-size:12px}article a{font-size:13px}main{padding-bottom:24px}}
 </style></head><body><header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg>店账<span>商家版</span></div><nav><a href="/team">成员与邀请</a><a href="/desk">返回工作台</a></nav></header>
-<main><h1>店铺管理</h1><p>为每家店铺取一个便于识别的名称，使用拼多多商家版 App 扫码授权。首次同步完成后即可查看经营数据。</p>
-<section><form id="add"><label>店铺名称<input name="label" maxlength="40" required placeholder="例如：二店"></label><button class="primary">添加店铺</button></form><div role="alert" id="notice"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<main><h1>店铺管理</h1><p>绑定拼多多店铺，首次同步完成后即可查看经营数据。</p>
+<section><form id="add"><div style="flex:1 1 250px"><strong>扫码绑定店铺</strong><p>使用拼多多商家版 App 扫码登录，系统会自动识别店铺名称。</p></div><button class="primary">添加店铺</button></form><div role="alert" id="notice"></div><div id="success" role="status" style="color:#067568"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
 <div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
 <button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺<span id="count"></span></h2><div id="shops" aria-live="polite"></div></section></main>
@@ -53,6 +53,10 @@ async function refresh(){
   binding=!!active;
   if(active)watched=active.id;
   const row=rows.find(r=>r.id===watched);
+  if(row?.status==='ready'){
+   $('success').textContent=row.label==='店铺 '+row.mall?'绑定成功。暂未读取到店名，已用店铺 ID '+row.mall+' 显示，重新登录时将再次识别。':'绑定成功，当前店铺为「'+row.label+'」。';
+   watched=''
+  }
   if(view&&$('screen').dataset.key!==view.id){
    $('screen').dataset.key=view.id;enlarged=true;
    $('screen').src='/bind-ui/vnc.html?autoconnect=true&resize=scale&reconnect=true&reconnect_delay=2000&path='+encodeURIComponent('bind-stream/'+view.id);
@@ -97,12 +101,23 @@ async function removeShop(row){
   const res=await fetch('/accounts/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify({id:row.id})});
   if(!res.ok){const data=await res.json();throw Error(data.error||'删除失败')}
   if(watched===row.id)watched='';
+  $('success').textContent='';
   $('notice').textContent='已删除店铺「'+row.label+'」。';
  }catch(e){$('notice').textContent=e.message}
  finally{removing.delete(row.id);await refresh()}
 }
-async function start(body){if(adding)return;adding=true;binding=true;previous='';$('add').querySelector('button').disabled=true;$('notice').textContent='正在打开登录窗口…';try{const r=await fetch('/accounts/add',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'绑定启动失败');$('add').reset();$('notice').textContent=''}catch(e){$('notice').textContent=e.message}finally{adding=false;clearTimeout(nextPoll);await poll()}}
-$('add').onsubmit=e=>{e.preventDefault();start({label:e.target.label.value.trim()})};
+async function start(body){
+ if(adding)return;
+ adding=true;binding=true;previous='';$('add').querySelector('button').disabled=true;
+ $('success').textContent='';$('notice').textContent='正在打开登录窗口…';
+ try{
+  const r=await fetch('/accounts/add',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify(body)});
+  const d=await r.json();if(!r.ok)throw Error(d.error||'绑定启动失败');
+  watched=d.id;$('notice').textContent=''
+ }catch(e){$('notice').textContent=e.message}
+ finally{adding=false;clearTimeout(nextPoll);await poll()}
+}
+$('add').onsubmit=e=>{e.preventDefault();start({})};
 let nextPoll;
 async function poll(){
  if(!document.hidden||binding)await refresh();

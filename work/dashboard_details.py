@@ -143,6 +143,8 @@ def payload(c):
     def rows(table):
         return [dict(r) for r in c.execute(f'SELECT * FROM {table} WHERE mall_id>0')] if table in tables else []
     shops={int(s['mall_id']):{'mall_id':int(s['mall_id']),'label':s.get('label') or s['name']} for s in CM.load_shops() if s.get('mall_id')}
+    if os.environ.get('PDD_ACCOUNT_ID') and os.environ.get('PDD_ACCOUNT_LABEL') and len(shops)==1:
+        next(iter(shops.values()))['label']=os.environ['PDD_ACCOUNT_LABEL']
     daily={}
     for row in rows('shop_daily'):
         row['legacy']=True

@@ -68,7 +68,7 @@ def sync_one(port=None, shop=None):
                                   if sandbox else
                                   {"type": "retry",
                                    "message": "数据写入失败。本地模式请检查磁盘；企业模式请检查 PDD_CH_URL 可达后重试"})}
-    out = {"ok": True, "mall_id": col["mall_id"], "shop": shop,
+    out = {"ok": True, "mall_id": col["mall_id"], "mall_name": col.get("mall_name"), "shop": shop,
            "collected": col["collected"], "collected_at": col["collected_at"],
            "daily_days": res.get("daily_days"), "commit_events": res.get("commit_events"),
            "pass_id_hours": col.get("pass_id_hours"), "health": col.get("health", {})}

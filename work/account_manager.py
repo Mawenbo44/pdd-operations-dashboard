@@ -62,6 +62,36 @@ def get(key):
 def update(key,status,message,mall=None):
     with closing(db()) as c,c:
         c.execute('update accounts set status=?,message=?,mall=coalesce(?,mall) where id=?',(status,message,mall,key))
+
+def available_label(c,workspace,key,base,mall=None):
+    taken={r[0] for r in c.execute('SELECT label FROM accounts WHERE workspace=? AND id<>?',(workspace,key))}
+    if base not in taken:return base
+    suffix=f'（{mall}）' if mall else ''
+    if suffix and base+suffix not in taken:return base+suffix
+    i=2
+    while f'{base}{suffix}（{i}）' in taken:i+=1
+    return f'{base}{suffix}（{i}）'
+
+def confirm_identity(key,mall,name):
+    """Reserve the verified ID and assign a name without touching existing aliases."""
+    with closing(db()) as c,c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT workspace,label,mall FROM accounts WHERE id=?',(key,)).fetchone()
+        if not row:raise ValueError('店铺不存在')
+        if row['mall'] and row['mall']!=mall:raise ValueError('登录的店铺与原绑定店铺不符')
+        if c.execute('SELECT 1 FROM accounts WHERE mall=? AND id<>?',(mall,key)).fetchone():
+            raise ValueError('该店铺已绑定，请使用原有看板或改用其他店铺扫码')
+        label=row['label']
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automatic_labels'").fetchone() and c.execute(
+                'SELECT 1 FROM automatic_labels WHERE account_id=?',(key,)).fetchone():
+            value=name.strip() if isinstance(name,str) else ''
+            if not value.isprintable() or len(value)>128:value=''
+            if value or not row['mall']:
+                label=available_label(c,row['workspace'],key,value or f'店铺 {mall}',mall)
+        c.execute("UPDATE accounts SET label=?,mall=?,message='正在生成独立店铺看板' WHERE id=?",
+                  (label,mall,key))
+        return label
+
 @contextmanager
 def account_operation(directory):
     if os.name!='posix' or directory is None:
@@ -98,7 +128,8 @@ def bind(row, login=None, after_ready=None):
         return
     if after_ready:
         try:
-            if get(row['id'])['status']=='ready':after_ready(row)
+            current=get(row['id'])
+            if current['status']=='ready':after_ready(current)
         except Exception:update(row['id'],'ready','已绑定，可进入看板点击全量对账。')
 
 def bind_account(row,login):
@@ -106,7 +137,7 @@ def bind_account(row,login):
     try:
         result=login(row,env) if login else cli(env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
         if not result.get('login_persisted'):raise ValueError('登录未完成，请点击继续绑定')
-        update(key,'binding','已保存登录，正在核对店铺身份')
+        update(key,'binding','登录完成，正在核对店铺并读取名称')
         result=cli(env,['sync','新店铺'],360)
         mall=str(result.get('mall_id') or '')
         if not result.get('ok') or not mall.isdigit() or int(mall)<=0:raise ValueError('未核实店铺身份，请继续绑定')
@@ -114,9 +145,9 @@ def bind_account(row,login):
         clean=dict(os.environ);clean.pop('PDD_ACCOUNT_DIR',None)
         main=cli(clean,['list'],20)
         with LOCK:
-            if any(str(s.get('mall_id'))==mall for s in main['shops']) or any(s['id']!=key and s['mall']==mall for s in listing()):
-                raise ValueError('该店铺已绑定，请使用原有看板；添加其他店铺请用新的账号名称')
-            update(key,'binding','正在生成独立店铺看板',mall)
+            if any(str(s.get('mall_id'))==mall for s in main['shops']):
+                raise ValueError('该店铺已绑定，请使用原有看板或改用其他店铺扫码')
+            env['PDD_ACCOUNT_LABEL']=confirm_identity(key,mall,result.get('mall_name'))
         cli(env,['report'],60)
         update(key,'ready','已绑定，可进入看板执行全量对账',mall)
     except Exception as e:
@@ -133,10 +164,12 @@ def remove_account(key,workspace='primary'):
         with account_operation(directory if directory.is_dir() else None):
             c.execute('CREATE TABLE IF NOT EXISTS removed_accounts AS SELECT * FROM accounts WHERE 0')
             c.execute('INSERT INTO removed_accounts SELECT * FROM accounts WHERE id=?',(key,))
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automatic_labels'").fetchone():
+                c.execute('DELETE FROM automatic_labels WHERE account_id=?',(key,))
             c.execute('DELETE FROM accounts WHERE id=?',(key,))
             c.commit()
 
-def add(label,key=None,worker=None,workspace='primary'):
+def add(label=None,key=None,worker=None,workspace='primary'):
     if not re.fullmatch('primary|[a-f0-9]{32}',workspace):
         raise ValueError('工作空间无效')
     with LOCK:
@@ -148,10 +181,15 @@ def add(label,key=None,worker=None,workspace='primary'):
                 if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status IN ('ready','retry')",(key,)).rowcount:
                     raise ValueError('店铺状态已变更，请刷新列表')
         else:
-            if not isinstance(label,str) or not 1<=len(label.strip())<=40 or any(ord(c)<32 for c in label):raise ValueError('请输入 1 至 40 字的账号名称')
+            if label is None:label=''
+            if not isinstance(label,str) or len(label.strip())>40 or any(ord(c)<32 for c in label):raise ValueError('店铺别名无效')
             label=label.strip();key=uuid.uuid4().hex
             with closing(db()) as c,c:
                 c.execute('BEGIN IMMEDIATE')
+                if not label:
+                    label=available_label(c,workspace,key,'待扫码店铺')
+                    c.execute('CREATE TABLE IF NOT EXISTS automatic_labels(account_id TEXT PRIMARY KEY)')
+                    c.execute('INSERT INTO automatic_labels VALUES(?)',(key,))
                 used={p for row in c.execute('select port,chrome from accounts') for p in row}
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_accounts'").fetchone():
                     used.update(p for row in c.execute('SELECT port,chrome FROM removed_accounts') for p in row)

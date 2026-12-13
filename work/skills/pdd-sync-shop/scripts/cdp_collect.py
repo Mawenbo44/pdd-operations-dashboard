@@ -71,6 +71,39 @@ def resolve_mall_id(cdp, goods, expected=None):
     return int(actual)
 
 
+def verified_mall_name(cdp, mall_id, goods=()):
+    """Read only the platform's shop display name for the verified store."""
+    try:
+        pairs = cdp.eval("""(() => {
+          if (location.hostname !== 'mms.pinduoduo.com') return [];
+          const out = [];
+          function add(shop, parentId, nested) {
+            if (!shop) return;
+            const id = shop.mall_id ?? shop.mallId ?? (nested ? shop.id : null) ?? parentId;
+            const name = shop.mall_name ?? shop.mallName ?? (nested ? shop.name : null);
+            if (id != null && typeof name === 'string') out.push([String(id), name]);
+            if (!nested) {
+              for (const info of [shop.mallInfo, shop.mall_info, shop.mall]) add(info, id, true);
+            }
+          }
+          add(window.__mms_info);
+          try { add(JSON.parse(localStorage.getItem('new_userinfo') || 'null')); } catch (_) {}
+          return out;
+        })()""")
+    except Exception:
+        pairs = []
+    def names(records):
+        return {name.strip() for mid, name in records if str(mid) == str(mall_id)
+                and isinstance(name, str) and 0 < len(name.strip()) <= 128
+                and name.strip().isprintable() and name.strip() not in ('-', '暂无', '未设置')}
+    candidates = names(x for x in (pairs if isinstance(pairs, list) else [])
+                       if isinstance(x, list) and len(x) == 2)
+    if not candidates:
+        candidates = names((g.get('mall_id') or g.get('mallId'), g.get('mall_name') or g.get('mallName'))
+                           for g in goods if isinstance(g, dict))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def find_pdd_page(port):
     for t in _http_json(f"http://localhost:{port}/json", timeout=5):
         if t.get("type") == "page" and "mms.pinduoduo.com" in t.get("url", ""):
@@ -220,6 +253,8 @@ def main():
                               'message': '无法确认当前店铺身份，已停止入库；请确认浏览器已进入正确店铺后台。'}}, ensure_ascii=False))
             sys.exit(3)
 
+        mall_name = verified_mall_name(cdp, mall_id, goods)
+
         # 2) 平台日交易历史（增强，失败不阻塞主采集）
         day_list = []
         time.sleep(INTER_CALL_SLEEP)
@@ -251,7 +286,7 @@ def main():
            "collected_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
            "goods": goods, "day_list": day_list, "commit_list": commit_list}
     json.dump(res, open(out, "w"), ensure_ascii=False)
-    out_line = {"ok": True, "collected": res["collected"], "mall_id": res["mall_id"],
+    out_line = {"ok": True, "collected": res["collected"], "mall_id": res["mall_id"], "mall_name": mall_name,
                 "collected_at": res["collected_at"], "out": out,
                 "daily_days": len(day_list), "commit_events": len(commit_list),
                 "pass_id_hours": pid_hours,
