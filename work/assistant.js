@@ -3,6 +3,18 @@
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
  let mode='auto',scope='',previous='',limit=0,turn=0,caps=null;
  const modes={standard:'DeepSeek',deep:'GPT-6.3 Astra'};
+ // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
+ const viewport=window.visualViewport;
+ const touch=window.matchMedia('(pointer: coarse)');
+ function fitPanel(){
+  if(!pane.open)return;
+  const mobile=viewport&&touch.matches&&viewport.scale===1;
+  pane.style.setProperty('--ask-height',mobile?viewport.height+'px':'100dvh');
+  pane.style.setProperty('--ask-top',mobile?viewport.offsetTop+'px':'0px');
+  pane.classList.toggle('short',mobile&&viewport.height<530);
+ }
+ viewport?.addEventListener('resize',fitPanel);
+ viewport?.addEventListener('scroll',fitPanel);
  function status(){
   if(!caps){$('askStatus').textContent='正在读取模型状态…';return}
   const enabled=Object.keys(modes).filter(k=>caps[k]&&(mode==='auto'||mode===k));
@@ -21,7 +33,7 @@
   const id=JSON.stringify([state.ids,state.lo,state.hi,state.role]);
   if(scope!==id){reset();scope=id}
   $('askScope').textContent=(chosen().length===1?chosen()[0].label:chosen().length+' 家店铺')+' · '+state.lo+(state.lo===state.hi?'':' 至 '+state.hi);
-  pane.showModal();input.focus();caps=null;status();
+  pane.showModal();fitPanel();if(!touch.matches)input.focus();caps=null;status();
   try{caps=await request('/desk/v1/assistant');status()}catch{$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
  };
  $('askClose').onclick=()=>pane.close();
@@ -39,6 +51,7 @@
   e.preventDefault();
   const q=input.value.trim();
   if(!q||send.disabled||state.noAccess)return;
+  if(touch.matches)input.blur();
   const key=++turn;
   if(!limit||limit>=12){turns.replaceChildren();limit=0}
   limit++;send.disabled=true;input.value='';
@@ -65,7 +78,7 @@
   }catch(e){
    if(key===turn){reply.textContent='这次未能读取完整数据。'+e.message;if(!input.value)input.value=q}
   }finally{
-   if(key===turn){send.disabled=false;scroll();if(pane.open)input.focus()}
+   if(key===turn){send.disabled=false;scroll();if(pane.open&&!touch.matches)input.focus()}
   }
  };
 })();

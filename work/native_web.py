@@ -121,6 +121,9 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(403)
         if role!='owner' and path in ('/accounts/add','/accounts/remove','/accounts/legacy','/accounts/manage'):
             return self.send_error(403)
+        if self.command=='GET' and path in ('/desk/desk.webmanifest','/desk/desk-180.png','/desk/desk-192.png','/desk/desk-512.png'):
+            mime='image/png' if path.endswith('.png') else 'application/manifest+json; charset=utf-8'
+            return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),mime)
         if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css'):
             suffix=path.rsplit('.',1)[1]
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),

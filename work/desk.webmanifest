@@ -1,0 +1,15 @@
+{
+  "id": "/desk",
+  "name": "店账 · 多店经营",
+  "short_name": "店账",
+  "lang": "zh-CN",
+  "start_url": "/desk?page=decisions",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#08776a",
+  "icons": [
+    {"src": "/desk/desk-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/desk/desk-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

@@ -1,7 +1,16 @@
 #askOpen{display:flex;align-items:center;white-space:nowrap;gap:3px;background:#e6f6f1;color:#006657;border:1px solid #cceae3;font-weight:650;border-radius:10px;padding:0 12px;font-size:14px;height:38px}
 #askOpen svg{margin-right:3px}
 #askPanel{width:min(510px,100vw);height:100dvh;max-height:100dvh;max-width:100vw;margin:0 0 0 auto;box-sizing:border-box;padding:0;border:0;border-radius:18px 0 0 18px;color:var(--ink);overflow:hidden}
-#askPanel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#askPanel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;top:var(--ask-top,0);bottom:auto;height:var(--ask-height,100dvh);max-height:var(--ask-height,100dvh)}
+@media(pointer:coarse){
+ #askForm #askQuestion{font-size:16px}
+ #askPanel #askForm{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+ #askPanel.short .ask-head{padding-block:5px}
+ #askPanel.short #askQuestion{height:2.6em}
+ #askPanel.short #askForm{max-height:calc(var(--ask-height) - 88px);overflow-y:auto;padding-block:6px}
+ #askPanel.short .ask-input{margin-top:6px;padding:5px}
+ #askPanel.short #askScope{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
 #askPanel::backdrop{background:#11283f55}
 .ask-head{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding:20px 22px}
 .ask-head>div{flex:1;min-width:0;overflow-wrap:anywhere}
