@@ -1,0 +1,90 @@
+# 数据库设计
+
+[架构](ARCHITECTURE.md) · [经营口径](BUSINESS_RULES.md) · [接口字段](API.md)
+
+本文是 [开发基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748) 的逻辑数据字典。实际建表和兼容逻辑分布在各 Python 模块中。部分表首次采集或确认写入后才创建。只读查询遇到缺表应说明来源尚未就绪。
+
+## 数据归属
+
+| 位置 | 内容 | 归属 |
+| --- | --- | --- |
+| `STATE_DIRECTORY/members.db` | `members`、`invitations` | 登录服务的成员身份、空间、角色和邀请 |
+| `work/accounts/registry.db` | `accounts`、`automatic_labels`、`removed_accounts` | 全局店铺登记、自动命名标记及移除历史 |
+| `work/accounts/{id}/pdd.db` | 原始明细、核算基础表、成本版本、今日快照 | 单店 |
+| 同目录 `collection.db` | 来源覆盖、独立明细、账单、流量和推广证据 | 单店 |
+| 同目录 `aftercare.db`、`jobs.db` | 人工复核和同步历史 | 单店 |
+| 同目录 `incremental-v1.json`、`incremental-status.json`、`sync-status.json` | 增量结果、时间与运行状态 | 单店，可能尚未生成 |
+
+`accounts.id` 为内部主键，`(workspace, label)` 唯一，`mall` 为绑定的平台店铺标识。单店库内 `mid` 或 `mall_id` 表示平台店铺。跨库关联在应用层完成。先用工作空间限定登记记录，再按登记 ID 选目录、按平台店铺标识过滤数据。单机脚本的默认数据路径不能代替多店路径。
+
+## pdd.db
+
+| 表 | 粒度与用途 |
+| --- | --- |
+| `detail_daily` | `(mall_id, state_date)`，平台日报 `payload` 和更新时间 |
+| `detail_coverage`、`detail_runs` | 来源逐日的状态、行数与采集运行记录。覆盖键为 `(mall_id, kind, day)` |
+| `detail_goods`、`detail_skus` | 商品和规格的当前记录，含库存、单买价与拼团价。商品含在售状态、近 30 天销量。主键没有快照日期 |
+| `detail_orders`、`detail_promotion`、`promotion_day` | 订单明细、按日推广计划、推广日完整性标记 |
+| `p_sale` | `(mid, line)` 成交行。`sn` 是订单号，`day`、`sku`、`qty`、`income` 为核算依据。同一订单可能有多行 |
+| `p_ref`、`p_return` | 退款按 `(mid, ref)` 区分，退回件数另按关联行和日期记录 |
+| `p_loaded`、`p_check`、`p_fee` | 导入区间及行数、逐日核验记录、指定日期的平台费用 |
+| `p_cost`、`p_cost_detail` | 共同使用 `(mid, sku, since)`。基础单价与分项成本按生效日匹配 |
+| `p_cost_order`、`p_cost_log` | 按 `(mid, sn)` 保存单笔核算依据，变更日志记录序号、时间、变化、影响和撤销关系 |
+| `today_snapshot`、`quick_order` | 增量快照及订单辅助信息，正式报表到达后重新核验 |
+
+重点源码为 `work/detail_store.py`、`work/profit_store.py`、`work/cost_book.py` 和 `work/quick_sync.py`。原始明细中 `*_yuan` 以元表示，不能和核算表中的整数分直接相加。原始 JSON 需要按字段转换。
+
+## collection.db
+
+| 表 | 业务键和读取规则 |
+| --- | --- |
+| `source_state`、`source_days` | 前者按 `(mid, source)` 保存最近状态，后者按 `(mid, source, day)` 保存 `status`、行数 `n`、成功时点 `stamp` 和尝试时点 `attempt` |
+| `parts` | `(mid, sn, line)`。商品 `gid`、SKU、件数、商品总价 `total`、买家实付 `paid`、平台优惠 `platform`、订单实收 `received` |
+| `cases`、`changes` | 售后按 `(mid, ref)`，订单变化按 `(mid, sn, checked)`。发现变化的时间未必是平台操作时间 |
+| `archive_lines`、`trade_display`、`order_recheck` | 历史订单行、日报展示证据与订单回查结果，辅助补核 |
+| `bills` | `(mid, bid)` 分笔流水，含 `day`、`sn`、带方向金额 `amount`、分类及原始信息。按店铺与订单、日期建索引 |
+| `traffic`、`product_checks` | 按店铺、商品和日期核对 UV、PV 与支付件数，另存商品采集状态 |
+| `ad_flow`、`promotion_report`、`ad_performance` | 推广账户流水、分天报表、归因成交与净成交等效果数据 |
+| `verified_files`、`campaign_lines`、`campaign_days` | 报表区间及摘要、推广计划行和逐日覆盖 |
+| `fund_view`、`fund_limits`、`fund_limit_checks`、`deposit_rows` | 余额快照、限制明细、限制检查和保证金记录。余额取对应时点，不能跨日累加 |
+
+查询入口见 `work/business_ledger.py`、`work/order_evidence.py`、`work/merchant_exports.py`、`work/traffic.py` 和 `work/fund_view.py`。一个订单可能关联多条商品行、多个售后和多笔入账。先分别汇总到同一粒度再连接，避免多对多连接放大金额。`p_sale.line` 与 `parts.line` 属于不同来源，不能只凭行号相等判定为同一行。
+
+## 手工核实与任务轨迹
+
+- `aftercare.db` 中 `review` 和 `service_review` 分别记录售后调整和待识别费用用途。按店铺及对应业务编号读取最新修订，保留撤销记录。费用复核同时校验原始账单是否变化。
+- `jobs.db` 中 `job_log` 保留任务和步骤的起止时间、模式与结果。同步状态文件服务于即时展示，历史排查使用执行记录结合逐日覆盖。
+
+## 示例查询
+
+以下查询用于授权的只读副本。`:mid`、`:start`、`:end`、`:sku` 和 `:day` 为绑定参数。区间含首尾两日。
+
+在 `collection.db` 中检查已登记的覆盖与失败记录。应把结果与预期日期和来源清单比较，缺行本身也是缺口。
+
+```sql
+SELECT source, day, status, n, stamp, attempt
+FROM source_days
+WHERE mid = :mid AND day BETWEEN :start AND :end
+ORDER BY day, source;
+```
+
+在 `pdd.db` 中查某天适用的基础单价。正式核算还要应用订单覆盖和分项规则。
+
+```sql
+SELECT sku, since, cents
+FROM p_cost
+WHERE mid = :mid AND sku = :sku AND since <= :day
+ORDER BY since DESC
+LIMIT 1;
+```
+
+## 写入、升级与恢复
+
+1. 以店铺、来源和完整区间为提交边界。`save_bills` 在事务中检查流水编号、日期、订单号和金额，旧流水缺失或冲突时拒绝该批次。失败标记可能和上次成功行数并存，读取时先看状态。
+2. 结构升级须兼容旧库。用临时新库和旧版副本验证重复执行、失败回退、行数、关键金额及唯一约束。分库读取要核对采集时点，禁止假定多个 SQLite 文件天然共享一个事务。
+3. `work/shop_backup.py` 备份登记库和处于 `ready` 状态店铺的指定数据文件，使用 SQLite 备份接口、完整性检查、文件摘要及临时恢复校验。成员库和浏览器授权环境需另做恢复安排。
+4. 恢复先放入新目录，核对清单、店铺对应关系、时间点、近几日对账结果和人工修订。核对通过后再按发布计划切换。保留原目录与回退路径。
+
+## 规划边界
+
+当前商品和 SKU 记录不足以还原每天的库存、在售状态和价格。后续需按店铺、商品、SKU 与采集时点追加快照。经营建议及复盘另存规则版本、窗口、证据引用和执行记录，避免写回原始流水。详见[路线图](ROADMAP.md)。
