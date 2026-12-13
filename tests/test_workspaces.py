@@ -108,6 +108,14 @@ class Registry(unittest.TestCase):
         self.new_shop(key=self.original)
         self.assertEqual(self.login(self.original,1,'平台全称')['label'],'花店')
 
+    def test_continue_a_pre_upgrade_scan_only_after_identity_check(self):
+        key=self.new_shop(self.other,label='旧版临时名')
+        accounts.update(key,'retry','扫码已过期')
+        self.new_shop(self.other,key=key)
+        self.assertEqual(accounts.get(key)['label'],'旧版临时名')
+        row=self.login(key,67,'新绑定的花店')
+        self.assertEqual((row['label'],row['mall'],row['status']),('新绑定的花店','67','ready'))
+
     def test_scope_applies_to_all_business_pages(self):
         class Quiet(web.Gateway):
             def log_message(self,*args):pass

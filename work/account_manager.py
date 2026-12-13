@@ -63,6 +63,10 @@ def update(key,status,message,mall=None):
     with closing(db()) as c,c:
         c.execute('update accounts set status=?,message=?,mall=coalesce(?,mall) where id=?',(status,message,mall,key))
 
+def auto_label(c,key):
+    c.execute('CREATE TABLE IF NOT EXISTS automatic_labels(account_id TEXT PRIMARY KEY)')
+    c.execute('INSERT OR IGNORE INTO automatic_labels VALUES(?)',(key,))
+
 def available_label(c,workspace,key,base,mall=None):
     taken={r[0] for r in c.execute('SELECT label FROM accounts WHERE workspace=? AND id<>?',(workspace,key))}
     if base not in taken:return base
@@ -180,6 +184,8 @@ def add(label=None,key=None,worker=None,workspace='primary'):
             with closing(db()) as c,c:
                 if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status IN ('ready','retry')",(key,)).rowcount:
                     raise ValueError('店铺状态已变更，请刷新列表')
+                # An incomplete pre-upgrade scan never established a store identity.
+                if r['status']=='retry' and not r['mall']:auto_label(c,key)
         else:
             if label is None:label=''
             if not isinstance(label,str) or len(label.strip())>40 or any(ord(c)<32 for c in label):raise ValueError('店铺别名无效')
@@ -188,8 +194,7 @@ def add(label=None,key=None,worker=None,workspace='primary'):
                 c.execute('BEGIN IMMEDIATE')
                 if not label:
                     label=available_label(c,workspace,key,'待扫码店铺')
-                    c.execute('CREATE TABLE IF NOT EXISTS automatic_labels(account_id TEXT PRIMARY KEY)')
-                    c.execute('INSERT INTO automatic_labels VALUES(?)',(key,))
+                    auto_label(c,key)
                 used={p for row in c.execute('select port,chrome from accounts') for p in row}
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_accounts'").fetchone():
                     used.update(p for row in c.execute('SELECT port,chrome FROM removed_accounts') for p in row)
