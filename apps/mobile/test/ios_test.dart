@@ -5,6 +5,13 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   for (final screen in [
     (
+      name: 'iPhone 横屏',
+      size: const Size(812, 375),
+      top: 0.0,
+      bottom: 21.0,
+      keyboard: 218.0,
+    ),
+    (
       name: 'iPhone SE',
       size: const Size(375, 667),
       top: 20.0,
@@ -77,6 +84,19 @@ void main() {
         tester.getBottomLeft(find.text('问答')).dy,
         lessThanOrEqualTo(screen.size.height - screen.bottom),
       );
+      await tester.scrollUntilVisible(
+        find.text('全部 17 项'),
+        110,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tap(find.text('全部 17 项'));
+      await tester.enterText(fields.first, '库存');
+      await keyboard(true);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await keyboard(false);
+      expect(find.textContaining('仅剩 12 件'), findsOneWidget);
+      Navigator.of(tester.element(find.text('全部决策'))).pop();
+      await tester.pumpAndSettle();
       await tap(find.text('问答'));
       await tester.enterText(fields, '最近利润为什么下降？');
       await keyboard(true);

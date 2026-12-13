@@ -272,7 +272,7 @@ class _AssistantViewState extends State<AssistantView> {
                         FocusManager.instance.primaryFocus?.unfocus(),
                     enabled: pending == null,
                     minLines: 1,
-                    maxLines: 4,
+                    maxLines: MediaQuery.sizeOf(context).height < 500 ? 1 : 4,
                     maxLength: 500,
                     textInputAction: TextInputAction.send,
                     onSubmitted: submit,

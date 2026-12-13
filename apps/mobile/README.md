@@ -47,7 +47,7 @@ flutter build apk --release
 
 ### iOS 验证与分发
 
-1. 任意开发机上运行 `python3 tool/check_ios.py` 核对项目标识、启动页和图标。`flutter test` 含三组 iOS 布局与键盘测试。两项检查均无法代替 Xcode 编译。
+1. 任意开发机上运行 `python3 tool/check_ios.py` 核对项目标识、启动页和图标。`flutter test` 含 iPhone 横竖屏和 iPad 的布局与键盘测试。两项检查均无法代替 Xcode 编译。GitHub Actions 的 `iOS simulator and unsigned build` 任务支持手动触发编译。
 2. 在已装 Xcode 和 iPhone 模拟器的 Mac 上运行 `bash tool/test_ios.sh`。脚本按锁文件安装依赖，创建临时模拟器，安装并启动应用，保留登录截图及模拟器包到 `build/ios-check/`，然后编译无签名 Release。脚本退出时删除它创建的模拟器。锁文件的包源为国内镜像。切换包源时只调整源地址，保留版本与校验值。
 3. 真机调试在 Xcode 打开 `ios/Runner.xcworkspace`，为 Runner 选择有权使用应用 ID 的团队和目标设备。核对键盘、系统返回手势、后台切回、弱网、登录过期与退出后清空。使用新版本号打包前核对隐私披露和服务端地址。
 4. 获得分发授权后，按 [Flutter iOS 发布说明](https://docs.flutter.dev/deployment/ios) 在 Mac 上执行 `flutter build ipa --release` 并验证归档，在 App Store Connect 选择对应的内测组。不要上传证书、私钥、描述文件或 Apple 登录资料到仓库。模拟器包和未签名构建无法直接装到 iPhone。

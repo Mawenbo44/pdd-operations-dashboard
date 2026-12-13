@@ -223,8 +223,11 @@ class _WorkspaceState extends State<Workspace> {
       'operator': '操作员',
       'viewer': '只读成员'
     }[widget.role]!;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final typing = keyboard > 0 && page == 1;
+    final compact = typing && MediaQuery.sizeOf(context).height - keyboard < 260;
     return Scaffold(
-        appBar: AppBar(
+        appBar: compact ? null : AppBar(
             titleSpacing: 18,
             automaticallyImplyLeading: false,
             title: Row(children: [
@@ -247,12 +250,12 @@ class _WorkspaceState extends State<Workspace> {
               const SizedBox(width: 8)
             ]),
         body: SafeArea(
-            top: false,
+            top: compact,
             child: Center(
                 child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 720),
                     child: Column(children: [
-                      if (ids.isNotEmpty)
+                      if (ids.isNotEmpty && !typing)
                         Padding(
                             padding: const EdgeInsets.fromLTRB(20, 10, 18, 14),
                             child: Row(children: [
@@ -287,8 +290,7 @@ class _WorkspaceState extends State<Workspace> {
                             ])),
                       Expanded(child: content()),
                     ])))),
-        bottomNavigationBar: report == null ||
-                MediaQuery.viewInsetsOf(context).bottom > 0
+        bottomNavigationBar: report == null || typing
             ? null
             : NavigationBar(
                 elevation: 0,

@@ -336,12 +336,17 @@ class _CatalogState extends State<Catalog> {
         .toList()
       ..sort((a, b) => a.id.compareTo(b.id));
     return Scaffold(
-        appBar: AppBar(title: const Text('全部决策')),
+        appBar: MediaQuery.viewInsetsOf(context).bottom > 0 &&
+                MediaQuery.sizeOf(context).height < 500
+            ? null
+            : AppBar(title: const Text('全部决策')),
         body: SafeArea(
             child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(children: [
                   TextField(
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
                       decoration: const InputDecoration(
                           hintText: '搜索指标、商品或店铺',
                           prefixIcon: Icon(Icons.search)),
