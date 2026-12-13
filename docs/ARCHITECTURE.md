@@ -1,22 +1,22 @@
 # 架构与迁移顺序
 
-基线为 191ac83。以下描述来自仓库源码，线上实际配置需在发布前核对。
+基线为 fix/daily-reconciliation 的 0983200。main 的 191ac83 是较早归档，缺少工作空间等结构。这里描述仓库源码，线上实际部署版本待核对。
 
 ## 当前调用链
 
-1. deploy/nginx/site.conf 经 deploy/login/auth.py 校验会话，将业务请求转给 work/native_web.py。deploy/systemd 管理登录、图形会话和 Web 服务。start-linux.sh 是早期启动路径。
-2. native_web.py 处理店铺列表、绑定和 /shop/{id}/ 路由。web_binding.py 与 bind_stream.py 支持交互绑定。account_manager.py 管理 work/accounts/registry.db 和各账号目录，open_account 可能启动店铺进程。
-3. work/serve_dashboard.py 提供单店页面、/today/data、/profit/data、/profit/save、/status 和三种同步入口。同步状态与锁在进程内，不能直接当作跨进程任务队列。
-4. outputs/pdd-local.py 根据 PDD_ACCOUNT_DIR 选择 pdd.db，默认目录为 work/live-data。采集代码位于 work/skills/pdd-sync-shop/scripts、collect_details.py、quick_sync.py 和 profit_collect.py。profit_refresh.py 与 profit_import.py 负责报表更新和导入。
-5. dashboard_details.py 将 SQLite 明细嵌入 HTML，dashboard_details.html 处理筛选和汇总。today_profit.py 计算今日估算。profit_store.py 提供历史明细和费用维护，profit.html 还承担历史计算。手机端不应下载全量订单复算。
+1. deploy/nginx/site.conf 经 deploy/login/auth.py 校验会话。members.py 管理成员。work/native_web.py 按工作空间和 owner、operator、viewer 角色处理请求。/desk 是工作台，/accounts/overview 提供多店概览，/accounts/manage 管理绑定。已有 Web 端无需切换接口。
+2. work/account_manager.py 管理 work/accounts/registry.db，账号对应独立目录和 pdd.db。web_binding.py、bind_stream.py 支持绑定。open_account 可能启动进程，db 可能迁移旧注册表。查询不能直接调用这两个函数。
+3. work/serve_dashboard.py 保留单店页面、今日和历史数据、费用及同步入口。outputs/pdd-local.py 负责命令分派。deploy/systemd 下还有日报、补采、复核和备份任务，新增接口不另设定时器。
+4. collect_details.py、detail_store.py 管理明细和覆盖记录。增量与报表链路包括 incremental_collect.py、quick_sync.py、profit_refresh.py、profit_import.py。排查缺数先核对 detail_coverage 和采集记录，不能仅看绑定状态。
+5. dashboard_details.py 生成看板数据。business_ledger.py、incremental_profit.py、profit_calc.py、today_profit.py 等处理账目和核算。成本版本见 cost_book.py，售后见 aftercare.py。新增经营指标先复用已验证的计算函数，避免移动端下载订单重新计算。
 
-## 第一阶段边界
+## 首期边界
 
-独立 FastAPI → 只读注册表 → 已绑定账号的 pdd.db。只覆盖 registry.db 中的店铺，未注册的默认目录不参与。既有 Web、认证、采集、进程和数据库结构不变。account_manager.db 会建目录和表，profit_store.connect 会设置日志模式并建表或补列，故新查询不调用它们。
+独立 FastAPI → 显式指定工作空间 → 只读 registry.db → 对应账号 pdd.db 的 detail_coverage。未注册的默认目录不参与。查询采用 mode=ro 与 query_only，锁等待为 200 毫秒。只读连接仍可能短暂持有读锁。生产进程不导入本服务，原有依赖、部署配置和路由不变。
 
 ## 后续顺序与验收
 
-1. 在脱敏副本核对店铺范围和今日字段。完成用户认证、按店授权、跨用户隔离测试及采集并发读写测试后，才考虑代理接入。记录查询延迟和采集锁等待，与无 API 的基线比较。
-2. 将 today_profit.snapshot 的计算抽为显式接收连接、店铺、业务日期的函数，保留原入口。逐店比对后再做多店总览。历史利润先核对 profit.html 的费用、退货和报表覆盖逻辑。
-3. Web 按页面逐个切换，保留旧数据源开关。Flutter 先接店铺和今日概览。出现差异先切回旧页面并停新进程。首期无需数据库回滚。
-4. 写操作单独设计授权、幂等和审计。同步任务先解决同店互斥、失败恢复、进度持久化，再接入新入口。按实际锁等待与数据量决定是否迁移数据库。
+1. 用脱敏副本对比工作台和新接口的店铺范围、采集状态。完成成员认证、角色授权、跨空间测试与采集并发压测后，才考虑接入网关。观察采集耗时和锁等待相对基线的变化。
+2. 复用 /accounts/overview 对应的业务查询，拆出无写入副作用的单店、单日结果，再聚合多店。逐字段比对昨日、今日、跨日退款、调价、来源缺失等场景。
+3. Web 按页面逐个切换，保留旧数据源开关。Flutter 先接店铺和概览。出现差异切回旧页面并停新进程。首期无需数据库回滚。
+4. 写操作单独设计授权、幂等和审计。同步先验证同店互斥、失败恢复与现有定时任务兼容性。根据实际锁等待与数据量决定是否迁移数据库。
