@@ -1,0 +1,105 @@
+# 工作台接口规范
+
+[架构](ARCHITECTURE.md) · [数据字典](DATABASE.md) · [业务口径](BUSINESS_RULES.md)
+
+范围为 [开发基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748) 的浏览器工作台。以 `work/native_web.py`、`work/merchant_console.py`、`deploy/login/auth.py` 为准。下文列出主要业务接口。当前没有面向第三方的版本化开放 API。
+
+## 通用约定
+
+- 使用站点同源路径。登录、加入与团队管理按页面表单提交，其余业务写入采用 JSON 并传 `X-Dashboard: sync`，由服务端检查来源和权限。客户端不提交工作空间或角色作为授权依据。
+- `{id}` 是 `/accounts/data` 返回的 32 位小写十六进制登记 ID。`mall` 是平台店铺标识。订单号、SKU 和商品 ID 应按标识符处理，避免数值转换丢失精度。
+- 日期使用北京时间 `YYYY-MM-DD`。工作台汇总和带 `¥` 表头的金额按整数分读取，成本表单使用元的十进制字符串。原始报表、比例和状态看具体字段定义。`null` 表示值不可用，不能统一替换为 `0`。
+- `owner` 能管理本空间店铺、成员、成本和人工核算。`operator` 可以读取报表与发起同步。`viewer` 可以读取报表。成员能看到所在空间内所有店铺，含页面提供的当前报表导出。整店打包及成本管理接口限店主。
+
+## 成员与店铺
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /`、`GET /desk`、`GET /accounts` | 工作台 HTML |
+| `GET /me` | 返回 `role`、`primary`，后者表示是否属于主空间 |
+| `POST /login`、`POST /join` | 登录、预览邀请或加入。加入以服务端核实的邀请类型为准 |
+| `GET /team/api`、`POST /team/api` | 查看成员与邀请，操作包括 `invite_merchant`、`invite_staff`、`revoke`、`disable` |
+| `GET /accounts/data` | 本空间店铺数组，含 `id`、`label`、`status`、`message`、`mall` 等字段，部分状态按需附带 |
+| `GET /accounts/overview?day=YYYY-MM-DD` | 旧版单日概览，缺项时注意合计是否可用 |
+| `GET /accounts/manage` | 店主使用的店铺管理页 |
+| `POST /accounts/add` | `{}` 新增，携带 `id` 时继续已有店铺的授权。受理后返回 `202` 和登记 ID |
+| `POST /accounts/remove` | 传 `id`，成功返回 `200` 和 `{}`。从列表移除，历史记录保留 |
+
+独立邀请创建空空间，内部邀请需确认 `share=all_shops` 并选择 `operator` 或 `viewer`。不要以内部邀请代替独立商家入驻。
+
+## 单店读取
+
+以下路径均加前缀 `/shop/{id}`，例如 `GET /shop/{id}/desk/summary`。
+
+| GET 后缀 | 用途与结构 |
+| --- | --- |
+| `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取 |
+| `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表 |
+| `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |
+| `/desk/export` | 店主下载整店 ZIP 报表包。与浏览器导出当前筛选表格的范围不同 |
+| `/status` | 单店同步状态，配合汇总中的 `sync` 和执行历史判断结果 |
+| `/desk/costs`、`/desk/costtemplate` | 店主读取成本账本、下载 XLSX 模板 |
+
+| 分区 | `section` |
+| --- | --- |
+| 交易与核验 | `trade`、`evidence`、`daily`、`orders`、`changes` |
+| 商品与流量 | `traffic`、`products`、`goods` |
+| 推广 | `adproducts`、`ads`、`adjustments` |
+| 退款与售后 | `returns`、`exceptions`、`care` |
+| 资金 | `cash`、`receipts`、`subsidies`、`pending`、`aging`、`balance`、`limits`、`fundchanges`、`deposits`、`moves`、`expenses` |
+| 数据健康与任务 | `sources`、`history` |
+
+`days` 中单行的**部分字段示例**，合成数据表示已知成交为零，推广费已知，另有待核项。真实响应含更多字段。
+
+```json
+{
+  "day": "2026-01-08",
+  "orders": 0,
+  "income": 0,
+  "gmv": 0,
+  "spend": 800,
+  "profit": null,
+  "gaps": ["退款日报待核"]
+}
+```
+
+客户端按 `fields` 解释每一行。`gmv`、`income`、`cash` 分别对应支付额、成交订单实收和货款入账。`estimated`、`incomeEstimated`、`gaps` 要随金额展示。商品盈亏、订单核算和多店环比等页面由已有响应派生，页面名不能直接拼成接口路径。
+
+## 单店写入
+
+以下 POST 同样加前缀 `/shop/{id}`。
+
+| 后缀 | 输入及结果 |
+| --- | --- |
+| `/sync`、`/sync/full`、`/sync/today`、`/sync/repair` | 常规、完整、今日、补采。店主或操作员可发起。`202` 表示已受理，忙时返回 `409`。结束后检查分步状态与逐日覆盖 |
+| `/desk/care` | 店主提交 `ref`、`revision`、`action`、可选 `memo`。`post` 提交 `day`、`recovery`、`extra`，金额为非负整数分。`undo` 撤销 |
+| `/desk/purpose` | 店主提交 `bid`、`signature`、`revision`、`action`、可选 `memo`。`post` 指定 `purpose` 为 `business` 或 `transfer`。`undo` 撤销 |
+| `/desk/costs` | 店主预览或确认成本版本，见下节 |
+
+售后和费用写入的请求体各限 4096 字节，成功返回 `{}`。应从最新明细读取版本和原始账单标识，冲突后重新加载核对。
+
+### 成本预览与保存
+
+1. 读取 `GET /shop/{id}/desk/costs`，取得 `today`、`catalog`、`orders`、`versions`、`log` 和 `revision`。
+2. 向同一路径 POST 预览。示例中的版本、日期和 SKU 都是占位值。`12.34` 表示每件 12.34 元。
+
+```json
+{
+  "action": "preview",
+  "op": "set",
+  "revision": "example-revision",
+  "rows": [{"sku": "123456", "day": "2026-01-08", "price": "12.34"}],
+  "memo": "采购价调整"
+}
+```
+
+3. 显示响应的 `changes` 和 `impact`。用户确认后保留同一组业务参数，改为 `action=commit`，附带预览返回的 `ticket`。服务端重新验证，成功返回 `saved` 和 `impact`。
+4. 版本变化或预览失效时重新加载、预览和确认。禁止自动重复提交旧操作。
+
+`op` 还支持 `adjust` 按 `percent` 调整全部成本或采购价，`order` 按订单号指定 `actual`、`ship` 或 `default`，`undo` 按 `event` 撤销允许撤销的记录，`import` 批量导入。成本请求体上限 1,000,000 字节，导入文件解码后上限 700,000 字节，每批最多 2,000 行。
+
+## 错误处理和兼容
+
+先判断 HTTP 状态与响应类型，再读取内容。登录过期可能跳转登录页或返回 `401`。常见的 `400` 表示参数或版本无效，`403` 表示权限或来源不符，`404` 表示店铺不可见或路径不存在，`413` 表示请求过大，`503` 表示数据暂不可读。旧路径可能返回 HTML 或空对象。遇到超时先核验写入结果，避免重复调整金额。
+
+新增经营诊断接口前应先确定指标标识、时间窗口、证据引用、覆盖状态、规则版本和角色权限。[路线图](ROADMAP.md)中的行动和复核功能尚无可调用的独立接口。
