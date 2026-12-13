@@ -1,0 +1,14 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+coverage/
+.idea/
+*.iml
+*.log
+*.symbols
+*.dSYM
+*.jks
+*.keystore
+key.properties
+local.properties

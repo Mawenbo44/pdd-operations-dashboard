@@ -1,0 +1,276 @@
+import 'dart:async';
+
+typedef Json = Map<String, dynamic>;
+typedef Transport = Future<Json> Function(DeskRequest request);
+typedef Shop = ({String id, String label});
+
+class DeskRequest {
+  final Uri uri;
+  final Json? body;
+  const DeskRequest(this.uri, [this.body]);
+  String get method => body == null ? 'GET' : 'POST';
+  Map<String, String> get headers => body == null
+      ? const {}
+      : const {'Content-Type': 'application/json', 'X-Dashboard': 'sync'};
+}
+
+String iso(DateTime d) => d.toIso8601String().substring(0, 10);
+String brief(String d) => d.substring(5, 10).replaceAll('-', '.');
+
+class Scope {
+  final List<String> ids;
+  final String first, last;
+  Scope(List<String> shops, this.first, this.last)
+      : ids = List.unmodifiable(shops) {
+    if (ids.isEmpty ||
+        ids.toSet().length != ids.length ||
+        ids.any((s) => !RegExp(r'^[a-f0-9]{32}$').hasMatch(s))) {
+      throw ArgumentError('店铺范围无效');
+    }
+    final start = DateTime.parse('${first}T00:00:00Z');
+    final end = DateTime.parse('${last}T00:00:00Z');
+    if (iso(start) != first ||
+        iso(end) != last ||
+        end.isBefore(start) ||
+        end.difference(start).inDays >= 90) throw ArgumentError('日期范围无效');
+  }
+
+  factory Scope.recent(List<String> ids, DateTime now, {int days = 7}) {
+    final cn = now.toUtc().add(const Duration(hours: 8));
+    final midnight = DateTime.utc(cn.year, cn.month, cn.day);
+    return Scope(ids, iso(midnight.subtract(Duration(days: days))),
+        iso(midnight.subtract(const Duration(days: 1))));
+  }
+  String get range =>
+      first == last ? brief(first) : '${brief(first)} – ${brief(last)}';
+}
+
+void check(bool ok) {
+  if (!ok) throw const FormatException('经营数据格式或范围不匹配');
+}
+
+String money(int? cents, {bool delta = false}) {
+  if (cents == null) return '待核';
+  final digits = (cents.abs() ~/ 100)
+      .toString()
+      .replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},');
+  final sign = cents < 0 ? '−' : (delta && cents > 0 ? '+' : '');
+  return '$sign¥$digits.${(cents.abs() % 100).toString().padLeft(2, '0')}';
+}
+
+class Finding {
+  final String? shop;
+  final String label;
+  final int id;
+  final String name,
+      status,
+      fact,
+      action,
+      checkText,
+      basis,
+      evidence,
+      sample,
+      target,
+      query;
+  final int? impact;
+  Finding(this.shop, this.label, Json data)
+      : id = data['id'],
+        name = data['name'],
+        status = data['status'],
+        fact = data['fact'],
+        action = data['action'],
+        checkText = data['check'],
+        basis = data['basis'],
+        evidence = data['evidence'] ?? '',
+        sample = data['sample'] ?? '',
+        target = data['target'],
+        query = data['query'] ?? '',
+        impact = data['impact'] {
+    check(shop == null ? id == 1 : (id >= 2 && id <= 17));
+    check(const ['待核', '关注', '增长', '稳定', '样本不足'].contains(status));
+  }
+}
+
+class ShopReport {
+  final String id, label, priorFirst, priorLast;
+  final String? stamp;
+  final List<Finding> cards;
+  final Map<String, int?> current, prior;
+  static Map<String, int?> metrics(Json row) => {
+        for (final key in ['income', 'gmv', 'profit']) key: row[key] as int?,
+      };
+  ShopReport(Json row, Scope scope)
+      : id = row['id'],
+        label = row['label'],
+        stamp = row['stamp'],
+        priorFirst = row['priorFirst'],
+        priorLast = row['priorLast'],
+        current = metrics(row['totals']['current']),
+        prior = metrics(row['totals']['prior']),
+        cards = [
+          for (final c in row['cards']) Finding(row['id'], row['label'], c)
+        ] {
+    check(scope.ids.contains(id) &&
+        row['first'] == scope.first &&
+        row['last'] == scope.last);
+    check(cards.map((c) => c.id).toSet().length == cards.length);
+  }
+}
+
+typedef Gap = ({String id, String label, String reason});
+
+class Report {
+  final Scope scope;
+  final List<ShopReport> shops;
+  final List<Gap> missing;
+  final Finding comparison;
+  final String asOf;
+  Report(this.scope, Json data)
+      : shops = [for (final s in data['shops']) ShopReport(s, scope)],
+        missing = [
+          for (final s in data['missing'])
+            (
+              id: s['id'] as String,
+              label: s['label'] as String,
+              reason: s['reason'] as String
+            )
+        ],
+        asOf = data['asOf'],
+        comparison = Finding(null, '多店对比', data['comparison']) {
+    final returned = [...shops.map((s) => s.id), ...missing.map((s) => s.id)];
+    check(data['version'] == 1 &&
+        data['selected'] == scope.ids.length &&
+        data['covered'] == shops.length);
+    check(returned.length == scope.ids.length &&
+        returned.toSet().containsAll(scope.ids));
+  }
+
+  // Only aggregate server-provided integers for a complete cohort.
+  int? total(String key, {bool prior = false}) {
+    if (missing.isNotEmpty || shops.isEmpty) return null;
+    var sum = 0;
+    for (final s in shops) {
+      final n = (prior ? s.prior : s.current)[key];
+      if (n == null) return null;
+      sum += n;
+    }
+    return sum;
+  }
+
+  int? get profitDelta {
+    final a = total('profit'), b = total('profit', prior: true);
+    return a == null || b == null ? null : a - b;
+  }
+
+  List<Finding> get all => [comparison, for (final s in shops) ...s.cards];
+  List<Finding> get priorities {
+    final list = all
+        .where((f) => f.shop != null && ['待核', '关注', '增长'].contains(f.status))
+        .toList();
+    const rank = ['待核', '关注', '增长'];
+    list.sort((a, b) {
+      final r = rank.indexOf(a.status).compareTo(rank.indexOf(b.status));
+      if (r != 0) return r;
+      final amount = (b.impact?.abs() ?? 0).compareTo(a.impact?.abs() ?? 0);
+      return amount != 0 ? amount : a.id.compareTo(b.id);
+    });
+    final seen = <int>{};
+    return list.where((f) => seen.add(f.id)).take(3).toList();
+  }
+}
+
+typedef Source = ({String? shop, int scene, String title, String target});
+
+class Answer {
+  final String text, provider, model, mode, reason, first, last;
+  final List<Source> sources;
+  Answer(Scope scope, Json data)
+      : text = data['answer'],
+        provider = data['provider'],
+        model = data['model'],
+        mode = data['mode'],
+        reason = data['reason'] ?? '',
+        first = data['first'],
+        last = data['last'],
+        sources = [
+          for (final s in data['sources'])
+            (
+              shop: s['shop'] as String?,
+              scene: s['scene'] as int,
+              title: s['title'] as String,
+              target: s['target'] as String
+            )
+        ] {
+    check(data['version'] == 1 &&
+        ['local', 'deepseek', 'openai'].contains(provider));
+    check(['standard', 'deep', 'auto'].contains(mode));
+    for (final s in sources) {
+      check(s.shop == null
+          ? s.scene == 1
+          : scope.ids.contains(s.shop) && s.scene >= 2 && s.scene <= 17);
+    }
+    check(iso(DateTime.parse(first)) == first &&
+        iso(DateTime.parse(last)) == last &&
+        first.compareTo(last) <= 0);
+  }
+  Finding? resolve(Report report, Source source) {
+    if (first != report.scope.first || last != report.scope.last) return null;
+    return report.all
+        .where((f) =>
+            f.id == source.scene &&
+            f.shop == source.shop &&
+            f.target == source.target)
+        .firstOrNull;
+  }
+}
+
+class DecisionApi {
+  final Transport send;
+  final Set<String> _allowed;
+  DecisionApi(this.send, Iterable<String> authorizedIds)
+      : _allowed = Set.unmodifiable(authorizedIds);
+
+  void _authorize(Scope scope) {
+    if (!_allowed.containsAll(scope.ids)) throw StateError('请重新选择有权限的店铺');
+  }
+
+  Future<Report> load(Scope scope) async {
+    _authorize(scope);
+    final uri = Uri(path: '/desk/v1/decisions', queryParameters: {
+      'shop': scope.ids,
+      'from': scope.first,
+      'to': scope.last,
+    });
+    return Report(scope,
+        await send(DeskRequest(uri)).timeout(const Duration(seconds: 20)));
+  }
+
+  Future<({bool standard, bool deep})> capabilities() async {
+    final data = await send(DeskRequest(Uri(path: '/desk/v1/assistant')))
+        .timeout(const Duration(seconds: 10));
+    check(data['version'] == 1);
+    return (standard: data['standard'] == true, deep: data['deep'] == true);
+  }
+
+  Future<Answer> ask(Scope scope, String question, String mode,
+      {String? previous}) async {
+    _authorize(scope);
+    final q = question.trim();
+    if (q.isEmpty ||
+        q.runes.length > 500 ||
+        (previous?.runes.length ?? 0) > 500 ||
+        !['auto', 'standard', 'deep'].contains(mode)) {
+      throw ArgumentError('问题或回答模式无效');
+    }
+    final request = DeskRequest(Uri(path: '/desk/v1/assistant'), {
+      'shops': scope.ids,
+      'from': scope.first,
+      'to': scope.last,
+      'question': q,
+      'mode': mode,
+      if (previous != null) 'previous': previous,
+    });
+    return Answer(
+        scope, await send(request).timeout(const Duration(seconds: 90)));
+  }
+}

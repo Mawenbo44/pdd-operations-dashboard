@@ -1,0 +1,160 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:dianzhang_mobile/decision_api.dart';
+import 'package:dianzhang_mobile/demo.dart';
+import 'package:dianzhang_mobile/desk_connection.dart';
+
+final ids = demoShops.map((s) => s.id).toList();
+final scope =
+    Scope.recent(ids.take(2).toList(), DateTime.utc(2026, 12, 12, 16));
+
+void main() {
+  test('北京时间跨日与分单位', () {
+    expect(scope.first, '2026-12-06');
+    expect(scope.last, '2026-12-12');
+    expect(money(null), '待核');
+    expect(money(0), '¥0.00');
+    expect(money(-1234567), '−¥12,345.67');
+    expect(() => Scope([ids.first, ids.first], scope.first, scope.last),
+        throwsArgumentError);
+  });
+  test('查询发送多个登记 ID，回答限定同一组店铺，金额保持整数分', () async {
+    final requests = <DeskRequest>[];
+    final api = DecisionApi((r) {
+      requests.add(r);
+      return demoTransport(r);
+    }, ids);
+    final report = await api.load(scope);
+    expect(requests.first.uri.queryParametersAll['shop'], scope.ids);
+    expect(requests.first.uri.path, '/desk/v1/decisions');
+    expect(report.all.length, 33);
+    expect(report.total('profit'), 842650);
+    expect(report.profitDelta, 83000);
+    expect(report.all.map((c) => c.id).toSet().length, 17);
+    final result = await api.ask(scope, '利润有什么变化', 'deep', previous: '看利润');
+    expect(requests.last.method, 'POST');
+    expect(requests.last.headers['X-Dashboard'], 'sync');
+    expect(requests.last.body!['previous'], '看利润');
+    expect(requests.last.body!['shops'], scope.ids);
+    expect(result.provider, 'local');
+    expect(result.resolve(report, result.sources.first)?.id, 13);
+    expect((await api.capabilities()).standard, isFalse);
+  });
+  test('缺失店铺、未知金额与零值分开，不能合并不完整样本', () {
+    final partial = Scope(ids, scope.first, scope.last);
+    final report = Report(partial, demoReport(partial));
+    expect(report.missing.single.id, ids.last);
+    expect(report.total('income'), isNull);
+    expect(report.profitDelta, isNull);
+    final single = Scope([ids.first], scope.first, scope.last);
+    final data = demoReport(single);
+    data['shops'][0]['totals']['current']['profit'] = null;
+    expect(Report(single, data).total('profit'), isNull);
+    data['shops'][0]['totals']['current']['profit'] = 0;
+    expect(Report(single, data).total('profit'), 0);
+  });
+  test('拒绝未知店铺、错期、重复数据和跨店回答引用', () async {
+    final api = DecisionApi((_) => fail('不应发送请求'), [ids.first]);
+    await expectLater(api.load(scope), throwsStateError);
+    await expectLater(api.ask(scope, '测试', 'standard'), throwsStateError);
+    final data = demoReport(scope);
+    data['shops'][1] = data['shops'][0];
+    expect(() => Report(scope, data), throwsFormatException);
+    final stale = demoReport(scope);
+    stale['shops'][0]['first'] = '2025-01-01';
+    expect(() => Report(scope, stale), throwsFormatException);
+    final invalid = demoReport(scope);
+    invalid['version'] = 2;
+    expect(() => Report(scope, invalid), throwsFormatException);
+    final q = DecisionApi(
+        (_) async => {
+              'version': 1,
+              'answer': 'x',
+              'provider': 'local',
+              'mode': 'standard',
+              'first': scope.first,
+              'last': scope.last,
+              'model': '本地分析',
+              'sources': [
+                {
+                  'shop': ids.last,
+                  'title': 'x',
+                  'target': 'profit.profits',
+                  'scene': 13
+                }
+              ]
+            },
+        ids);
+    await expectLater(q.ask(scope, '利润', 'auto'), throwsFormatException);
+    await expectLater(q.ask(scope, '', 'auto'), throwsArgumentError);
+    await expectLater(q.ask(scope, 'a' * 501, 'standard'), throwsArgumentError);
+  });
+  test('本机 HTTP 合成登录、角色、店铺、决策、模型状态、问答和退出', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final conn = DeskConnection.loopback(server.port);
+    addTearDown(conn.close);
+    bool exited = false;
+    server.listen((req) async {
+      final res = req.response;
+      if (req.uri.path == '/login') {
+        expect(req.headers.value('origin'), 'http://127.0.0.1:${server.port}');
+        final params =
+            Uri.splitQueryString(await utf8.decoder.bind(req).join());
+        expect(params['username'], '测试员');
+        expect(params['password'], '合成 + 输入');
+        res.statusCode = 303;
+        res.headers.add('set-cookie',
+            '__Host-pdd_session=fixture; Path=/; Secure; HttpOnly; SameSite=Lax');
+        res.headers.add('location', '/');
+      } else {
+        expect(req.cookies.single.value, 'fixture');
+        res.headers.contentType = ContentType.json;
+        switch (req.uri.path) {
+          case '/me':
+            res.write(jsonEncode({'role': 'operator', 'primary': false}));
+          case '/accounts/data':
+            res.write(jsonEncode([
+              for (final s in demoShops)
+                {
+                  'id': s.id,
+                  'label': s.label,
+                  'status': s == demoShops.last ? 'binding' : 'ready'
+                }
+            ]));
+          case '/desk/v1/decisions':
+            res.write(jsonEncode(demoReport(scope)));
+          case '/desk/v1/assistant':
+            if (req.method == 'GET') {
+              res.write(
+                  jsonEncode({'version': 1, 'standard': true, 'deep': false}));
+            } else {
+              expect(req.headers.value('x-dashboard'), 'sync');
+              final body = jsonDecode(await utf8.decoder.bind(req).join());
+              expect(body['mode'], 'deep');
+              res.write(
+                  jsonEncode(await demoTransport(DeskRequest(req.uri, body))));
+            }
+          case '/logout':
+            exited = true;
+            res.statusCode = 303;
+          default:
+            fail('未预期端点');
+        }
+      }
+      await res.close();
+    });
+    await conn.login('测试员', '合成 + 输入');
+    final account = await conn.account();
+    expect(account.role, 'operator');
+    expect(account.shops.length, 2);
+    final api = DecisionApi(conn.send, account.shops.map((s) => s.id));
+    expect((await api.load(scope)).all.length, 33);
+    expect(await api.capabilities(), (standard: true, deep: false));
+    expect((await api.ask(scope, '利润', 'deep')).provider, 'local');
+    await conn.logout();
+    expect(exited, isTrue);
+    await expectLater(api.load(scope), throwsA(isA<DeskError>()));
+  });
+}
