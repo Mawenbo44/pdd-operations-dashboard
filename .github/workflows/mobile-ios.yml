@@ -54,32 +54,6 @@ jobs:
         run: |
           flutter build ios --simulator --debug --no-pub
           ditto -c -k --keepParent build/ios/iphonesimulator/Runner.app build/pilot/simulator.zip
-      - name: Start iPhone and check app startup
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(ds,reverse=True) if "iOS" in k for d in ds[k] if d["name"].startswith("iPhone")))' )"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
-          bundle=cn.aitianhui.dianzhangMobile.pilot
-          pid="$(xcrun simctl launch "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | awk '{print $NF}')"
-          sleep 12
-          kill -0 "$pid"
-          xcrun simctl io "$device" screenshot build/pilot/login.png
-          xcrun simctl terminate "$device" "$bundle"
-          echo "DEVICE=$device" >> "$GITHUB_ENV"
-      - name: Verify native app configuration
-        timeout-minutes: 10
-        run: |
-          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
-      - name: Save empty login screen
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: login-${{ github.sha }}
-          path: apps/mobile/build/pilot/login.png
-          if-no-files-found: warn
-          retention-days: 7
       - name: Save simulator build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -96,3 +70,42 @@ jobs:
           path: apps/mobile/build/pilot/iphoneos-unsigned.zip
           if-no-files-found: warn
           retention-days: 7
+      - name: Start iPhone and check app startup
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          read -r model runtime < <(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          candidates = [
+              (device["deviceTypeIdentifier"], runtime)
+              for runtime, devices in json.load(sys.stdin)["devices"].items()
+              if ".iOS-" in runtime
+              for device in devices
+              if device["name"].startswith("iPhone") and "deviceTypeIdentifier" in device
+          ]
+          if not candidates:
+              sys.exit("Install an iPhone simulator runtime in Xcode first.")
+          print(*candidates[-1])
+          ')
+          device=$(xcrun simctl create "Dianzhang-test-$$" "$model" "$runtime")
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
+          bundle=cn.aitianhui.dianzhangMobile.pilot
+          pid="$(xcrun simctl launch "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | awk '{print $NF}')"
+          sleep 12
+          kill -0 "$pid"
+          xcrun simctl io "$device" screenshot build/pilot/login.png
+          xcrun simctl terminate "$device" "$bundle"
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+      - name: Save empty login screen
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: login-${{ github.sha }}
+          path: apps/mobile/build/pilot/login.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify native app configuration
+        timeout-minutes: 10
+        run: |
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
