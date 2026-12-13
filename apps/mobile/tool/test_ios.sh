@@ -44,4 +44,5 @@ xcrun simctl io "$device" screenshot build/ios-check/iPhone.png
 ditto -c -k --keepParent "$app" build/ios-check/Simulator.zip
 xcrun simctl terminate "$device" "$identifier"
 xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
-    -destination "platform=iOS Simulator,id=$device" -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
+    -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+    -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO

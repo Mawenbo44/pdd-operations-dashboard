@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'decision_api.dart';
 
 class DeskError implements Exception {
@@ -16,13 +17,26 @@ class DeskConnection {
   final Uri _base;
   Cookie? _login;
   bool _closed = false;
+  Set<String> _ready = const {};
+  Set<String> _busy = const {};
+  Set<String> _registered = const {};
+  String? _role;
+  bool _logoutConfirmed = false;
+
+  Set<String> get registered => _registered;
+  bool get logoutConfirmed => _logoutConfirmed;
+  bool isSyncing(String id) => _busy.contains(id);
 
   DeskConnection() : _base = _site;
   // Local integration tests exercise the same form and JSON paths with synthetic accounts.
   DeskConnection.loopback(int port) : _base = Uri.http('127.0.0.1:$port');
 
-  Future<HttpClientResponse> _request(String method, Uri uri,
-      {String? content, Map<String, String> headers = const {}}) async {
+  Future<HttpClientResponse> _request(
+    String method,
+    Uri uri, {
+    String? content,
+    Map<String, String> headers = const {},
+  }) async {
     if (_closed) throw const DeskError('登录已结束', signedOut: true);
     if (uri.hasScheme || uri.hasAuthority || !uri.path.startsWith('/'))
       throw ArgumentError('请求路径无效');
@@ -42,22 +56,28 @@ class DeskConnection {
   }
 
   Future<void> login(String name, String password) async {
-    final body =
-        Uri(queryParameters: {'username': name.trim(), 'password': password})
-            .query;
-    final res = await _request('POST', Uri(path: '/login'),
-        content: body,
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8'
-        });
+    if (_login != null) throw const DeskError('请先退出当前账号');
+    final body = Uri(
+      queryParameters: {'username': name.trim(), 'password': password},
+    ).query;
+    final res = await _request(
+      'POST',
+      Uri(path: '/login'),
+      content: body,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+      },
+    );
     final cookie = res.cookies
-        .where((c) =>
-            c.name == '__Host-pdd_session' &&
-            c.secure &&
-            c.httpOnly &&
-            c.domain == null &&
-            c.path == '/' &&
-            c.value.isNotEmpty)
+        .where(
+          (c) =>
+              c.name == '__Host-pdd_session' &&
+              c.secure &&
+              c.httpOnly &&
+              c.domain == null &&
+              c.path == '/' &&
+              c.value.isNotEmpty,
+        )
         .firstOrNull;
     await res.drain<void>();
     if (res.statusCode == 429) throw const DeskError('操作过于频繁，请稍后再试');
@@ -69,9 +89,12 @@ class DeskConnection {
 
   Future<dynamic> _json(DeskRequest request) async {
     if (_login == null) throw const DeskError('请先登录', signedOut: true);
-    final res = await _request(request.method, request.uri,
-        headers: request.headers,
-        content: request.body == null ? null : jsonEncode(request.body));
+    final res = await _request(
+      request.method,
+      request.uri,
+      headers: request.headers,
+      content: request.body == null ? null : jsonEncode(request.body),
+    );
     if (res.statusCode != 200 ||
         res.headers.contentType?.mimeType != 'application/json') {
       await res.drain<void>();
@@ -94,6 +117,7 @@ class DeskConnection {
   }
 
   Future<({String role, List<Shop> shops})> account() async {
+    _clearScope();
     final me = await _json(DeskRequest(Uri(path: '/me')));
     final role = me['role'] as String;
     check(['owner', 'operator', 'viewer'].contains(role));
@@ -103,14 +127,53 @@ class DeskConnection {
         if (r['status'] == 'ready' &&
             r['id'] is String &&
             RegExp(r'^[a-f0-9]{32}$').hasMatch(r['id']))
-          (id: r['id'] as String, label: r['label'] as String)
+          (id: r['id'] as String, label: r['label'] as String),
     ];
+    final ids = <String>[
+      for (final r in rows)
+        if (r['id'] is String && RegExp(r'^[a-f0-9]{32}$').hasMatch(r['id']))
+          r['id'] as String,
+    ];
+    check(ids.length == rows.length && ids.toSet().length == ids.length);
+    _registered = Set.unmodifiable(ids);
+    _ready = Set.unmodifiable(shops.map((s) => s.id));
+    _busy = Set.unmodifiable([
+      for (final r in rows)
+        if (r['syncBusy'] == true) r['id'] as String,
+    ]);
+    _role = role;
     return (role: role, shops: shops);
   }
 
+  void _clearScope() {
+    _ready = const {};
+    _registered = const {};
+    _busy = const {};
+    _role = null;
+  }
+
+  // Use the same daily report as the Web dashboard, strictly within this login.
+  Future<Json> webSummary(String id) async {
+    if (!_ready.contains(id) || isSyncing(id)) {
+      throw const DeskError('店铺尚未就绪或正在采集');
+    }
+    return await _json(DeskRequest(Uri(path: '/shop/$id/desk/summary')))
+        as Json;
+  }
+
+  Future<bool> ownerRosterAvailable() async {
+    if (_role != 'owner') return false;
+    final result = await _json(DeskRequest(Uri(path: '/team/api')));
+    return result is Json &&
+        result['members'] is List &&
+        result['pending'] is List;
+  }
+
   Future<Json> send(DeskRequest request) async {
-    if (!['/desk/v1/decisions', '/desk/v1/assistant']
-        .contains(request.uri.path)) {
+    if (![
+      '/desk/v1/decisions',
+      '/desk/v1/assistant',
+    ].contains(request.uri.path)) {
       throw const DeskError('不支持该操作');
     }
     return await _json(request) as Json;
@@ -119,10 +182,15 @@ class DeskConnection {
   Future<void> logout() async {
     try {
       if (_login != null && !_closed) {
-        final response =
-            await _request('POST', Uri(path: '/logout'), content: '')
-                .timeout(const Duration(seconds: 4));
+        final response = await _request(
+          'POST',
+          Uri(path: '/logout'),
+          content: '',
+        ).timeout(const Duration(seconds: 4));
         await response.drain<void>().timeout(const Duration(seconds: 2));
+        _logoutConfirmed =
+            response.statusCode == 303 &&
+            response.headers.value('location') == '/login';
       }
     } catch (_) {
       // Always discard the in-memory session when offline.
@@ -133,6 +201,7 @@ class DeskConnection {
 
   void close() {
     _closed = true;
+    _clearScope();
     _login = null;
     _client.close(force: true);
   }

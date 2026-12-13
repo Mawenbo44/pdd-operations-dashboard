@@ -1,0 +1,60 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:dianzhang_mobile/desk_connection.dart';
+import 'package:dianzhang_mobile/decision_api.dart';
+import 'package:dianzhang_mobile/demo.dart';
+
+import '../tool/reconcile.dart';
+
+void main() {
+  test('店铺依据内部登记范围比较，同名店铺由不同登记区分', () {
+    final scopes = Scopes();
+    final a = {demoShops.first.id};
+    final b = {demoShops[1].id};
+    scopes.observe('A', a, 'owner');
+    expect(scopes.observe('A', a, 'viewer'), contains('不同角色的登记店铺一致'));
+    expect(scopes.observe('B', b, 'owner'), contains('无交集'));
+    expect(() => scopes.observe('B', a, 'owner'), throwsA(isA<DeskError>()));
+    expect(() => scopes.observe('A', b, 'operator'), throwsA(isA<DeskError>()));
+  });
+
+  test('同日同版本才对账，遇采集中或更新跳过，区分未知、零与真实差异', () async {
+    final scope = Scope([demoShops.first.id], '2026-12-12', '2026-12-12');
+    final data = demoReport(scope);
+    final shop = data['shops'][0];
+    shop['totals']['current']['profit'] = 0;
+    shop['totals']['prior']['income'] = null;
+    final report = Report(scope, data);
+    final web = {
+      'sync': {'busy': false, 'finished': shop['stamp']},
+      'label': shop['label'],
+      'days': <Json>[
+        {'day': '2026-12-11', ...shop['totals']['prior'], 'income': 500},
+        {'day': '2026-12-12', ...shop['totals']['current'], 'gmv': -1},
+      ],
+    };
+    final r = await reconcile(report, (_) async => web);
+    expect([r.equal, r.unknown, r.different, r.changing], [4, 1, 1, 0]);
+    for (final sync in [
+      {'busy': true, 'finished': shop['stamp']},
+      {'finished': 'another'},
+      <String, dynamic>{},
+    ]) {
+      final paused = await reconcile(
+        report,
+        (_) async => {...web, 'sync': sync},
+      );
+      expect(paused.changing, 1);
+      expect(paused.equal, 0);
+    }
+  });
+
+  test('与 Web 相同，待核优先，同类成本和推广问题合并', () {
+    final scope = Scope([demoShops.first.id], '2026-12-12', '2026-12-12');
+    final data = demoReport(scope);
+    data['comparison']['status'] = '关注';
+    for (final c in data['shops'][0]['cards']) {
+      c['status'] = [4, 9, 10, 12, 13].contains(c['id']) ? '待核' : '稳定';
+    }
+    expect(Report(scope, data).priorities.map((f) => f.id), [12, 10, 1]);
+  });
+}

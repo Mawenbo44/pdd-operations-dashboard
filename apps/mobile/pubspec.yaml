@@ -1,7 +1,7 @@
 name: dianzhang_mobile
 description: 店账移动端经营决策与问答试点
 publish_to: none
-version: 0.1.0+1
+version: 0.1.1+2
 environment:
   sdk: ">=3.13.0 <4.0.0"
   flutter: ">=3.47.0"
