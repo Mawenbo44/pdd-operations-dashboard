@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dianzhang_mobile/main.dart';
 import 'package:dianzhang_mobile/decision_api.dart';
@@ -88,10 +89,17 @@ void main() {
     expect(find.text('fixture-model'), findsOneWidget);
   });
 
-  for (final width in [320.0, 390.0]) {
-    testWidgets('移动端演示：决策、过滤、引用、局部缺失及退出 ($width)', (t) async {
+  for (final (width, height, platform) in [
+    (320.0, 760.0, TargetPlatform.android),
+    (390.0, 760.0, TargetPlatform.android),
+    (375.0, 667.0, TargetPlatform.iOS),
+    (820.0, 1180.0, TargetPlatform.iOS),
+  ]) {
+    testWidgets('移动端演示：决策、过滤、引用、局部缺失及退出 ($platform $width)', (t) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       t.view.devicePixelRatio = 1;
-      t.view.physicalSize = Size(width, 760);
+      t.view.physicalSize = Size(width, height);
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
       await t.pumpWidget(const ShopApp());

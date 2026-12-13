@@ -29,7 +29,10 @@ import test_decisions
 
 class FixtureSite(auth.Handler, native_web.Gateway):
     def do_GET(self):
-        if urlsplit(self.path).path not in (
+        path = urlsplit(self.path).path
+        if path == "/team/api":
+            return super().do_GET()
+        if not re.fullmatch(r"/shop/[a-f0-9]{32}/desk/summary", path) and path not in (
             "/me", "/accounts/data", "/desk/v1/decisions", "/desk/v1/assistant"
         ):
             return self.reply(404)
@@ -55,7 +58,7 @@ class FixtureSite(auth.Handler, native_web.Gateway):
         return native_web.Gateway.dispatch(self)
 
 
-def sample_report(folder, mall, label, section, window):
+def sample_report(folder, mall, label, section, window=None):
     fixture = test_decisions.sample()
     offset = dt.datetime.now(decisions.TZ).date() - dt.date.fromisoformat(fixture[0]["today"])
 
@@ -63,22 +66,38 @@ def sample_report(folder, mall, label, section, window):
         return str(dt.date.fromisoformat(match.group()) + offset)
 
     adjusted = re.sub(r"\d{4}-\d{2}-\d{2}", shift, json.dumps(fixture))
-    return decisions.analyze(*json.loads(adjusted), window=window)
+    info, tables, items, stock = json.loads(adjusted)
+    info.update(label=label, sync={"finished": info["today"] + "T03:00:00+08:00", "busy": False})
+    if mall == 4:
+        # The two merchants share a display name, but have different receipts.
+        for day in info["days"]:
+            for field in ("income", "gmv", "profit"):
+                day[field] += 100
+            day["adRevenue"] += 100
+    if section == "summary":
+        return info
+    if section != "decisions":
+        raise AssertionError("Unexpected report")
+    return decisions.analyze(info, tables, items, stock, window=window)
 
 
 def populate(base, team):
+    passwords = [secrets.token_urlsafe() for _ in range(4)]
     owner = team.enroll(team.invite(members.PRIMARY, "owner"), "fixture-owner",
-                        secrets.token_urlsafe(), "reserved", expected_role="owner")
-    password = secrets.token_urlsafe()
-    team.enroll(team.invite(owner, "viewer"), "fixture-reader", password, "reserved",
-                expected_role="viewer")
+                        passwords[0], "reserved", expected_role="owner")
+    team.enroll(team.invite(owner, "operator"), "fixture-operator", passwords[1],
+                "reserved", expected_role="operator")
+    team.enroll(team.invite(owner, "viewer"), "fixture-reader", passwords[2],
+                "reserved", expected_role="viewer")
+    other = team.enroll(team.invite(members.PRIMARY, "owner"), "fixture-other",
+                        passwords[3], "reserved", expected_role="owner")
     with closing(sqlite3.connect(base / "registry.db")) as db, db:
         db.execute(account_manager.SCHEMA)
         for i, letter in enumerate("abcd"):
-            workspace = owner["workspace"] if i < 3 else "primary"
+            workspace = owner["workspace"] if i < 3 else other["workspace"]
             db.execute("insert into accounts (id,label,mall,status,workspace) values (?,?,?,'ready',?)",
-                       (letter * 32, f"fixture-{letter}", str(i + 1), workspace))
-    return password
+                       (letter * 32, f"fixture-{'a' if i == 3 else letter}", str(i + 1), workspace))
+    return "\n".join(passwords)
 
 
 def main():

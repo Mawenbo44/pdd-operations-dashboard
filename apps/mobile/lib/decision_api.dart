@@ -163,19 +163,47 @@ class Report {
   }
 
   List<Finding> get all => [comparison, for (final s in shops) ...s.cards];
-  List<Finding> get priorities {
-    final list = all
-        .where((f) => f.shop != null && ['待核', '关注', '增长'].contains(f.status))
-        .toList();
-    const rank = ['待核', '关注', '增长'];
-    list.sort((a, b) {
+  // Preserve the Web workbench's stable ordering, including equal-impact shops.
+  // tool/check_web.dart compares these picks with work/decisions.js.
+  List<Finding> _ordered({required bool home}) {
+    const rank = ['待核', '关注', '增长', '稳定', '样本不足'];
+    const causes = [12, 10, 11, 17, 5, 2, 7, 9];
+    int weight(int id) {
+      final index = causes.indexOf(id);
+      return index < 0 ? causes.length : index;
+    }
+
+    final indexed = all.indexed.toList();
+    indexed.sort((left, right) {
+      final a = left.$2, b = right.$2;
       final r = rank.indexOf(a.status).compareTo(rank.indexOf(b.status));
       if (r != 0) return r;
+      if (home) {
+        final category = weight(a.id).compareTo(weight(b.id));
+        if (category != 0) return category;
+      }
       final amount = (b.impact?.abs() ?? 0).compareTo(a.impact?.abs() ?? 0);
-      return amount != 0 ? amount : a.id.compareTo(b.id);
+      if (amount != 0) return amount;
+      return a.id == b.id ? left.$1.compareTo(right.$1) : a.id.compareTo(b.id);
     });
-    final seen = <int>{};
-    return list.where((f) => seen.add(f.id)).take(3).toList();
+    return indexed.map((pair) => pair.$2).toList();
+  }
+
+  List<Finding> get ranked => _ordered(home: false);
+
+  List<Finding> get priorities {
+    final seen = <Object>{};
+    return _ordered(home: true)
+        .where((c) {
+          if (c.status == '稳定' || c.status == '样本不足') return false;
+          if (c.status == '待核') {
+            if ([4, 12, 13].contains(c.id)) return seen.add('cost');
+            if ([9, 10].contains(c.id)) return seen.add('ads');
+          }
+          return seen.add(c.id);
+        })
+        .take(3)
+        .toList();
   }
 }
 

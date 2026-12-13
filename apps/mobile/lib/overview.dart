@@ -329,12 +329,11 @@ class _CatalogState extends State<Catalog> {
   String filter = '全部', query = '';
   @override
   Widget build(BuildContext context) {
-    final items = widget.report.all
+    final items = widget.report.ranked
         .where((c) =>
             (filter == '全部' || c.status == filter) &&
             '${c.name}${c.label}${c.fact}${c.query}'.contains(query))
-        .toList()
-      ..sort((a, b) => a.id.compareTo(b.id));
+        .toList();
     return Scaffold(
         appBar: AppBar(title: const Text('全部决策')),
         body: SafeArea(
