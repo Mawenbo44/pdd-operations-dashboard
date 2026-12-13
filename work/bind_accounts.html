@@ -20,6 +20,8 @@ details{flex-basis:100%;font-size:13px}summary{cursor:pointer;color:#926420}deta
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
 <button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺<span id="count"></span></h2><div id="shops" aria-live="polite"></div></section></main>
 <script>
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
+window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 const $=id=>document.getElementById(id);
 let adding=false,busy=false,watched='',enlarged=true,previous='',binding=false;
 function centerCode(){

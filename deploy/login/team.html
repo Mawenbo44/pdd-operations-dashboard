@@ -7,20 +7,39 @@
 <style>
 header,main{max-width:990px;margin:auto;padding:0 24px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{height:86px}main{padding-bottom:50px}h1{margin:12px 0 8px}section{border:1px solid #e0e7ed;background:white;border-radius:15px;margin-top:20px;padding:22px}section>p{margin-top:6px}section .row{padding:14px 0;border-bottom:1px solid #ecf0f4}section .row:last-child{border:0;padding-bottom:0}.row>div{flex:1;min-width:160px;overflow-wrap:anywhere}.row small{display:block;font-size:13px}span.role{font-size:13px;padding:4px 11px;background:#ecf7f2;color:#066a55;border-radius:6px}.warn{color:#ac4c39}button{padding:8px 12px}#share{background:#eef8f6;padding:16px;border-radius:10px;margin-top:15px}#share input{width:65%;flex:1}#message{margin-top:12px}#list>p,#pending>p{margin-top:12px}#invite{justify-content:flex-start}#invite select{padding:9px 12px}
 @media(max-width:560px){main,header{padding-left:14px;padding-right:14px}header{height:72px}section{padding:16px}section .row{gap:8px}.row>div{min-width:100%}#invite select{flex:1}span.role{margin-right:auto}h1{font-size:22px}}
+#merchant{border-color:#bcded8;background:linear-gradient(115deg,#fff,#f2fbf8)}
+.action{display:flex;gap:18px;align-items:center;justify-content:space-between;flex-wrap:wrap}.action>div{flex:1;min-width:min(100%,330px)}
+.action h2{margin:6px 0 3px}.scope{font-size:12px;font-weight:600;color:#08776a}#staff .scope,#share.team b{color:#984912}
+#invite{margin-top:16px;padding-top:16px;border-top:1px solid #e1e7ea}#invite select{margin-left:10px}#hint{margin:8px 0}
+.ack{display:flex;align-items:flex-start;gap:8px;font-weight:500;margin:10px 0 14px;color:#844313}
+.ack input{accent-color:#08776a;width:17px;height:17px;flex:none;margin:3px 0}
+#share b{color:#06675b}#share.team{background:#fff5e8}#share p{margin:4px 0}#share .row{margin:8px 0;padding:0;border:0}
+#share input{width:0}#share{overflow-wrap:anywhere}#share small{display:block}
+@media(max-width:560px){.action>button,#staffLink{width:100%}section{padding:18px}.action>div{min-width:100%}}
 </style></head><body><header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg>店账<span>商家版</span></div><a href="/desk">返回工作台</a></header>
-<main><h1>成员与邀请</h1><p>每条链接 24 小时内有效，仅可注册一次。请单独发给对应的受邀人。</p>
-<section><h2>创建邀请</h2>
-<form id="invite" class="row"><select id="role" aria-label="选择权限"><option value="viewer">只读成员</option><option value="operator">运营成员</option></select><button class="primary" disabled>生成邀请链接</button></form>
-<p id="hint"></p><div id="share" hidden><b id="invited"></b><div class="row"><input aria-label="邀请链接" readonly id="link"><button id="copy">复制链接</button></div><small>离开此页后无法再次查看完整链接。</small></div>
-<div id="message" role="status" class="error"></div></section>
+<main><h1>成员与邀请</h1><p>每条链接 24 小时内有效，仅可注册一次。请单独发给受邀人。</p>
+<section id="merchant" hidden>
+<div class="action"><div><span class="scope">独立空间</span><h2>邀请独立商家</h2>
+<p>对方从 0 家店铺开始，自行绑定店铺。双方看不到彼此的订单和资金数据。</p></div>
+<button class="primary" id="newMerchant" type="button">生成独立商家链接</button></div></section>
+<section id="staff" hidden>
+<div class="action"><div><span class="scope">共享数据</span><h2>邀请内部成员</h2><p>仅限共同经营本店的同事。成员可查看和导出当前空间的所有店铺数据。</p></div>
+<button type="button" id="openStaff" aria-controls="invite" aria-expanded="false">选择成员权限</button></div>
+<form id="invite" hidden>
+<label for="role">成员权限</label>
+<select id="role" required><option value="">请选择权限</option><option value="viewer">只读成员</option><option value="operator">运营成员</option></select>
+<p id="hint" aria-live="polite"></p>
+<label class="ack"><input type="checkbox" id="grant" required>我确认对方是内部成员，可以查看和导出本空间全部店铺数据。</label>
+<button id="staffLink" type="submit" disabled>生成内部成员链接</button>
+</form></section>
+<div id="share" hidden><b id="invited"></b><p id="scopeText"></p><div class="row"><input aria-label="邀请链接" readonly id="link"><button type="button" id="copy">复制链接</button></div><small>离开此页后无法再次查看完整链接。需要更换链接时，请先撤销旧邀请。</small></div>
+<div id="message" role="status" class="error"></div>
 <section><h2>待接受的邀请</h2><div id="pending"></div></section>
 <section><h2>当前空间成员</h2><p>本空间成员可查看和导出全部已绑定店铺的数据。仅管理员可以管理店铺和成员。</p><div id="list"></div></section>
 <section id="owners" hidden><h2>独立商家</h2><p>这些商家拥有各自的工作空间。双方的店铺、订单和资金数据相互隔离。</p><div id="separate"></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id),roles={viewer:'只读成员',operator:'运营成员',owner:'独立商家'};
-const hints={viewer:'可查看和导出本空间数据，不能触发同步或修改店铺。',operator:'可查看、导出并发起同步，不能管理店铺或修改成本。',owner:'注册后创建独立的空白工作空间，可自行绑定店铺、邀请成员。对方看不到当前空间的数据。'};
-$('role').onchange=()=>$('hint').textContent=hints[$('role').value];$('role').onchange();
 function node(tag,content,cls=''){const n=document.createElement(tag);n.textContent=content;n.className=cls;return n}
 const time=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 async function api(body){
@@ -39,7 +58,7 @@ function paint(id,rows,invite=false){
    action.onclick=async()=>{
     if(!confirm(invite?'撤销后这条链接将立即失效。确定撤销？':'确定停用「'+item.username+'」？'+(item.role==='owner'?'该商家空间的所有成员将无法访问，店铺数据将保留。':'成员将失去本空间的访问权限。')))return;
     action.disabled=true;
-    try{await api({op:invite?'revoke':'disable',id:item.id});$('share').hidden=true;$('link').value='';await reload()}
+    try{await api({op:invite?'revoke':'disable',id:item.id});clearLink();await reload()}
     catch(e){$('message').textContent=e.message;action.disabled=false}
    };row.append(action)
   }else row.append(node('small','已停用'));
@@ -49,15 +68,53 @@ function paint(id,rows,invite=false){
 async function reload(){
  const v=await api();$('message').textContent='';
  $('owners').hidden=!v.admin;
- if(v.admin&&!$('role').querySelector('[value=owner]'))$('role').add(new Option('独立商家','owner'));
+ $('merchant').hidden=!v.admin;$('staff').hidden=false;
  paint('list',v.members.filter(x=>x.role!=='owner'));paint('separate',v.members.filter(x=>x.role==='owner'));paint('pending',v.pending,true);
- $('invite').querySelector('button').disabled=false
 }
-$('invite').onsubmit=async e=>{
- e.preventDefault();const b=e.currentTarget.querySelector('button'),role=$('role').value;b.disabled=true;
- try{const v=await api({op:'invite',role});$('invited').textContent=roles[role]+'邀请链接';$('link').value=v.link;$('share').hidden=false;$('copy').textContent='复制链接';await reload()}
- catch(e){$('message').textContent=e.message}finally{b.disabled=false}
+let busy=false;
+function clearLink(){
+ $('share').hidden=true;$('link').value='';$('copy').textContent='复制链接';$('message').textContent='';
+}
+function updateStaff(){
+ const role=$('role').value;
+ $('hint').textContent=role==='viewer'?'可查看和导出数据，不能同步或修改店铺。':role==='operator'?'可查看、导出和同步数据，不能管理店铺或修改成本。':'';
+ $('staffLink').disabled=busy||!role||!$('grant').checked;
+}
+function staff(open){
+ $('openStaff').setAttribute('aria-expanded',String(open));$('openStaff').textContent=open?'收起权限设置':'选择成员权限';
+ $('invite').hidden=!open;$('invite').reset();$('grant').checked=false;$('role').value='';updateStaff()
+}
+$('openStaff').onclick=()=>{clearLink();staff($('invite').hidden)};
+$('role').onchange=()=>{clearLink();$('grant').checked=false;updateStaff()};
+$('grant').onchange=updateStaff;
+async function issue(role){
+ if(busy)return;
+ const independent=role==='owner';
+ if(!independent&&(!$('grant').checked||!['viewer','operator'].includes(role)))return;
+ clearLink();busy=true;
+ for(const id of ['newMerchant','openStaff','role','grant','staffLink'])$(id).disabled=true;
+ try{
+  const res=await api(independent?{op:'invite_merchant'}:{op:'invite_staff',role,share:'all_shops'});
+  if(res.role!==role)throw Error('邀请类型有变化，请撤销这条邀请后重试');
+  staff(false);
+  $(independent?'merchant':'staff').append($('share'));
+  $('share').className=independent?'':'team';$('invited').textContent=roles[role]+'邀请链接';
+  $('scopeText').textContent=independent?'对方将拥有独立的空工作空间，无法查看本空间数据。':'仅发送给内部同事。对方可查看和导出本空间所有店铺的数据。';
+  $('link').value=res.link;$('share').hidden=false;$('copy').focus();
+  await reload();
+ }catch(e){$('message').textContent=e.message}
+ finally{busy=false;for(const id of ['newMerchant','openStaff','role','grant'])$(id).disabled=false;updateStaff()}
+}
+$('newMerchant').onclick=()=>issue('owner');
+$('invite').onsubmit=e=>{e.preventDefault();issue($('role').value)};
+$('copy').onclick=async()=>{
+ const link=$('link').value;
+ if(!link||$('share').hidden)return;
+ try{await navigator.clipboard.writeText(link);if(link===$('link').value)$('copy').textContent='已复制'}
+ catch{$('link').select();$('message').textContent='请手动复制选中的链接。'}
 };
-$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('link').value);$('copy').textContent='已复制'}catch{$('link').select();$('message').textContent='请手动复制选中的链接。'}};
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
+window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
+staff(false);
 reload().catch(e=>$('message').textContent=e.message)
 </script></body></html>

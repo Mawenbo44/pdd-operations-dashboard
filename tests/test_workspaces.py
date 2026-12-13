@@ -94,7 +94,9 @@ class Teams(unittest.TestCase):
         self.secret=secrets.token_urlsafe(24)
         self.name='原始账号'
     def signup(self,role,user,by=PRIMARY):
-        return self.m.enroll(self.m.invite(by,role),user,self.secret,self.name)
+        token=self.m.invite(by,role)
+        self.assertEqual(self.m.preview(token),role)
+        return self.m.enroll(token,user,self.secret,self.name,expected_role=role)
 
     def test_owner_and_staff_isolation(self):
         merchant=self.signup('owner','花店主')
@@ -117,11 +119,41 @@ class Teams(unittest.TestCase):
 
     def test_single_use_expiry_and_cancellation(self):
         invite=self.m.invite(PRIMARY,'operator')
-        with self.assertRaises(ValueError):self.m.enroll(invite,self.name,self.secret,self.name)
-        self.m.enroll(invite,'运营甲',self.secret,self.name)
-        with self.assertRaises(ValueError):self.m.enroll(invite,'运营乙',self.secret,self.name)
+        with self.assertRaises(ValueError):self.m.enroll(invite,self.name,self.secret,self.name,expected_role='operator')
+        self.m.enroll(invite,'运营甲',self.secret,self.name,expected_role='operator')
+        with self.assertRaises(ValueError):self.m.enroll(invite,'运营乙',self.secret,self.name,expected_role='operator')
         invite=self.m.invite(PRIMARY,'viewer')
         with patch('members.time.time',return_value=time.time()+86401):
-            with self.assertRaises(ValueError):self.m.enroll(invite,'运营丙',self.secret,self.name)
+            with self.assertRaises(ValueError):self.m.enroll(invite,'运营丙',self.secret,self.name,expected_role='viewer')
         self.m.revoke(PRIMARY,self.m.roster(PRIMARY)['pending'][0]['id'])
-        with self.assertRaises(ValueError):self.m.enroll(invite,'运营丁',self.secret,self.name)
+        with self.assertRaises(ValueError):self.m.enroll(invite,'运营丁',self.secret,self.name,expected_role='viewer')
+
+    def test_wrong_or_unconfirmed_invitation_keeps_account_unregistered(self):
+        invite=self.m.invite(PRIMARY,'viewer')
+        for kind in (None,'owner','operator'):
+            with self.assertRaises(ValueError):
+                self.m.enroll(invite,'新商家',self.secret,self.name,expected_role=kind)
+        self.assertEqual(self.m.preview(invite),'viewer')
+        self.assertEqual(self.m.roster(PRIMARY)['members'],[])
+
+    def test_preview_is_not_registration_and_rechecks_revocation(self):
+        invite=self.m.invite(PRIMARY,'owner')
+        self.assertEqual(self.m.preview(invite),'owner')
+        item=self.m.roster(PRIMARY)['pending'][0]
+        self.m.revoke(PRIMARY,item['id'])
+        with self.assertRaises(ValueError):self.m.preview(invite)
+        with self.assertRaises(ValueError):
+            self.m.enroll(invite,'新商家',self.secret,self.name,expected_role='owner')
+
+    def test_primary_can_never_be_claimed_by_merchant_invite(self):
+        token=self.m.invite(PRIMARY,'owner')
+        with self.m.db(True) as c:c.execute("UPDATE invitations SET workspace='primary'")
+        with self.assertRaises(ValueError):self.m.preview(token)
+        with self.assertRaises(ValueError):
+            self.m.enroll(token,'新商家',self.secret,self.name,expected_role='owner')
+
+    def test_moved_issuer_cannot_grant_old_workspace(self):
+        merchant=self.signup('owner','商家甲')
+        invite=self.m.invite(merchant,'viewer')
+        with self.m.db(True) as c:c.execute("UPDATE members SET workspace=? WHERE id=?",('b'*32,merchant['id']))
+        with self.assertRaises(ValueError):self.m.preview(invite)

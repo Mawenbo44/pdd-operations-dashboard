@@ -583,7 +583,8 @@ async function render(){
  navigation();
  if(!chosen().length||state.noAccess){
   $('info').replaceChildren();
-  v.innerHTML=panel('店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">管理店铺</a>':''));
+  const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
+  v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
   return
  }
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
@@ -646,6 +647,10 @@ async function load(){
 }
 // A dashboard left open overnight should show the newly completed run without disturbing a review.
 let checking=false;
+function changeAccount(){
+ ++seq;cache.clear();byShop.clear();document.body.replaceChildren();location.replace('/desk')
+}
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')changeAccount()});
 const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy]));
 async function checkUpdates(){
  if(checking||document.hidden||!state.loadedDay||state.busy||$('dialog').open||!$('fresh').hidden)return;
@@ -653,6 +658,7 @@ async function checkUpdates(){
  try{
   const rows=await request('/accounts/data');
   if(seq!==initial||!Array.isArray(rows))return;
+  if(state.all.some(previous=>!rows.some(row=>row.id===previous.id)))return changeAccount();
   if(state.loadedDay===today()&&byShop.size===state.shops.length&&runVersion(state.all)===runVersion(rows))return;
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
@@ -663,7 +669,7 @@ async function checkUpdates(){
  finally{checking=false}
 }
 document.addEventListener('visibilitychange',checkUpdates);
-window.addEventListener('pageshow',e=>{if(e.persisted)checkUpdates()});
+window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 setInterval(checkUpdates,120000);
 $('applyUpdate').onclick=()=>load();
 async function syncDialog(){

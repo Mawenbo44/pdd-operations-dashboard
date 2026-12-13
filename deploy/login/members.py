@@ -80,7 +80,24 @@ class Members:
                 VALUES(?,?,?,?,?,?)""",(uuid.uuid4().hex,actor['id'],workspace,role,digest(token),now+LIFETIME))
         return token
 
-    def enroll(self,token,username,password,reserved):
+    @staticmethod
+    def _invitation(c,token):
+        row=c.execute("""SELECT id,workspace,role,issuer FROM invitations i
+            WHERE fingerprint=? AND state='open' AND expires>? AND (
+              (issuer='admin' AND ((role='owner' AND workspace!='primary')
+                OR (role IN ('viewer','operator') AND workspace='primary')))
+              OR (role IN ('viewer','operator') AND EXISTS (
+                SELECT 1 FROM members m WHERE m.id=i.issuer AND m.active=1
+                AND m.role='owner' AND m.workspace=i.workspace)))""",
+            (digest(token),int(time.time()))).fetchone()
+        if not row:raise ValueError('邀请无效、已使用或已过期，请联系管理员重新邀请')
+        return row
+
+    def preview(self,token):
+        with self.db() as c:
+            return self._invitation(c,token)['role']
+
+    def enroll(self,token,username,password,reserved,*,expected_role):
         username=unicodedata.normalize('NFKC',username).strip()
         name=canonical(username)
         if not re.fullmatch(r'[\w.@+-]{3,48}',username):
@@ -91,10 +108,9 @@ class Members:
         derived=derive(password,salt)
         uid=uuid.uuid4().hex
         with self.db(True) as c:
-            row=c.execute("""SELECT * FROM invitations WHERE fingerprint=? AND state='open' AND expires>?
-                    AND (issuer='admin' OR EXISTS(SELECT 1 FROM members WHERE id=issuer AND active=1))""",
-                    (digest(token),int(time.time()))).fetchone()
-            if not row:raise ValueError('邀请无效、已使用或已过期，请联系管理员重新邀请')
+            row=self._invitation(c,token)
+            if expected_role!=row['role']:
+                raise ValueError('邀请类型未确认或已变更，请重新打开原链接核对')
             if name==canonical(reserved) or c.execute('SELECT 1 FROM members WHERE normalized=?',(name,)).fetchone():
                 raise ValueError('该账号不可用，请换一个账号')
             c.execute("""INSERT INTO members(id,workspace,role,username,normalized,salt,derived,created)

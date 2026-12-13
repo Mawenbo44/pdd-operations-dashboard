@@ -117,20 +117,31 @@ class Handler(BaseHTTPRequestHandler):
             if not actor or actor['role']!='owner':return self.reply(403,{'error':'请使用管理员账号登录'})
             try:
                 op=form.get('op')
-                if op=='invite':
-                    token=members.invite(actor,form.get('role'))
-                    return self.reply(201,{'link':ORIGIN+'/join#'+token})
+                if op in ('invite_merchant','invite_staff'):
+                    if op=='invite_merchant':
+                        role='owner'
+                    else:
+                        role=form.get('role')
+                        if role not in ('viewer','operator') or form.get('share')!='all_shops':
+                            raise ValueError('请确认团队成员可以查看和导出本空间全部店铺数据')
+                    token=members.invite(actor,role)
+                    return self.reply(201,{'link':ORIGIN+'/join#'+token,'role':role})
+                if op=='invite':raise ValueError('邀请方式已更新，请刷新页面后选择邀请类型')
                 if op=='revoke':members.revoke(actor,form.get('id'))
                 elif op=='disable':members.disable(actor,form.get('id'))
                 else:return self.reply(400,{'error':'操作无效'})
                 return self.reply(200,{'ok':True})
             except (ValueError,PermissionError) as exc:return self.reply(400,{'error':str(exc)})
+        if self.path=='/join' and form.get('op')=='preview':
+            try:return self.reply(200,{'role':members.preview(form.get('invitation','')),'switchAccount':self.actor() is not None})
+            except ValueError as exc:return self.reply(400,{'error':str(exc)})
         if not work_slots.acquire(timeout=1):return self.reply(429,{'error':'请求过多，请稍后重试'})
         try:
             user,password=form.get('username',''),form.get('password','')
             if self.path=='/join':
                 try:
-                    actor=members.enroll(form.get('invitation',''),user,password,admin_record()[0])
+                    actor=members.enroll(form.get('invitation',''),user,password,admin_record()[0],
+                                         expected_role=form.get('role'))
                 except ValueError as exc:return self.reply(400,{'error':str(exc)})
                 return self.reply(201,{'ok':True},**self.start_session(actor))
             try:actor=authenticate(members,user,password) if user and password else None

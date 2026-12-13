@@ -24,24 +24,52 @@ aside h2{font-size:29px;font-weight:640;line-height:1.48;margin:62px 0 13px}asid
 <script>
 if(location.pathname==='/join'){
  const token=location.hash.slice(1),form=document.querySelector('form'),btn=form.querySelector('button'),error=document.getElementById('error');
+ const title=document.getElementById('title'),desc=document.getElementById('desc'),note=document.getElementById('note');
+ let role='';
  history.replaceState(null,'','/join');
  document.title='接受邀请 ｜ 店账';
- document.getElementById('title').textContent='创建账号';
- document.getElementById('desc').textContent='使用本次邀请加入工作台';
- document.getElementById('note').textContent='请牢记账号和密码。邀请仅可使用一次。';
+ title.textContent='正在核对邀请';
+ desc.textContent='';form.hidden=true;btn.disabled=true;
+ note.textContent='请牢记账号和密码。邀请仅可使用一次。';
  form.action='/join';form.elements.password.autocomplete='new-password';form.elements.password.minLength=12;
  form.elements.password.maxLength=128;form.elements.password.placeholder='设置至少 12 位密码';
  form.elements.username.placeholder='设置一个登录账号';form.elements.username.maxLength=48;
- btn.textContent='接受邀请并登录';
- if(!token){error.textContent='缺少邀请信息，请从原邀请链接重新打开。';btn.disabled=true}
+ async function preview(){
+  try{
+   if(!token)throw Error('缺少邀请信息，请从原邀请链接重新打开。');
+   const res=await fetch('/join',{method:'POST',body:new URLSearchParams({op:'preview',invitation:token})});
+   const result=await res.json();
+   if(!res.ok||!['owner','operator','viewer'].includes(result.role))throw Error(result.error||'暂时无法确认邀请类型');
+   role=result.role;
+   const owner=role==='owner',name=role==='operator'?'运营成员':'只读成员';
+   title.textContent=owner?'注册独立商家':'加入团队 · '+name;
+   desc.textContent=owner?'你将拥有独立工作空间，初始为 0 家店铺。请自行绑定自己的店铺。':'你将加入邀请人的工作空间，可查看和导出该空间全部店铺数据。若你是独立商家，请停止注册并索取独立商家链接。';
+   if(!owner)desc.style.color='#91410b';
+   btn.textContent=owner?'创建独立工作空间':'确认以'+name+'身份加入';
+   if(result.switchAccount)note.textContent='注册成功后，本浏览器会切换至新账号。';
+   form.hidden=false;btn.disabled=false;
+  }catch(e){
+   title.textContent='邀请暂不可用';desc.textContent=e instanceof TypeError?'读取失败，请重新打开原邀请链接。':e.message;
+   const back=document.createElement('a');back.href='/login';back.textContent='返回登录';note.replaceChildren(back);
+  }
+ }
+ window.addEventListener('hashchange',()=>location.reload());
+ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+ preview();
  form.onsubmit=async e=>{
   e.preventDefault();btn.disabled=true;error.textContent='';
   try{
-   const data=new URLSearchParams(new FormData(form));data.set('invitation',token);
+   if(!role)return;
+   const data=new URLSearchParams(new FormData(form));data.set('invitation',token);data.set('role',role);
    const res=await fetch('/join',{method:'POST',body:data});
-   if(res.ok){location.replace('/');return}
+   if(res.ok){
+    try{localStorage.setItem('desk-account-changed',String(Date.now()))}catch{}
+    location.replace('/');return
+   }
    error.textContent=(await res.json()).error||'注册失败，请稍后重试。'
   }catch{error.textContent='请求未完成，请稍后重试。'}finally{btn.disabled=false}
  }
+}else{
+ try{localStorage.setItem('desk-account-changed',String(Date.now()))}catch{}
 }
 </script></body></html>
