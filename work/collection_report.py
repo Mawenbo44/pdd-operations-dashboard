@@ -328,6 +328,7 @@ def build(db,mid,label,official,choices=None):
         and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""")}
     for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
     day_ok.update(d for d,v in proof.items() if v['complete'])
+    result['availability']={}
     raw=raw_ref
     for d in reversed(span):
         a=account.get(d)
@@ -378,6 +379,13 @@ def build(db,mid,label,official,choices=None):
         if complete('refunds',d) and rf is not None and known!=rf:missing[d].append('退款差 %+.2f 元'%((known-rf)/100))
         if any(x[2] is None for x in refunds[d]):missing[d].append('退款扣账待核')
         issues=list(dict.fromkeys(missing[d]))
+        # Coverage belongs to a source and a business date, never the whole run.
+        result['availability'][d]=dict(
+            trade=d in day_ok and paid is not None and values[0] is not None,
+            orders=complete('orders',d) and paid==order_count[d],
+            refunds=complete('refunds',d) and rc==refcount and rf==known,
+            bills=complete('bills',d), traffic=d in good_traffic and None not in flow,
+            ads=diff==0, debits=not unlinked)
         daily.append([d,'；'.join(issues) if issues else '核心核验通过',
                       order_lines[d] if complete('orders',d) or order_lines[d] else None,
                       refcount if amount is not None else None,

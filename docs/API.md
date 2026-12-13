@@ -102,7 +102,34 @@
 
 先判断 HTTP 状态与响应类型，再读取内容。登录过期可能跳转登录页或返回 `401`。常见的 `400` 表示参数或版本无效，`403` 表示权限或来源不符，`404` 表示店铺不可见或路径不存在，`413` 表示请求过大，`503` 表示数据暂不可读。旧路径可能返回 HTML 或空对象。遇到超时先核验写入结果，避免重复调整金额。
 
-新增经营诊断接口前应先确定指标标识、时间窗口、证据引用、覆盖状态、规则版本和角色权限。[路线图](ROADMAP.md)中的行动和复核功能尚无可调用的独立接口。
+## 经营决策和问答 v1
+
+以下接口由现有 Web 工作台处理，沿用成员登录和店铺范围。所有已授权报表角色均可读取。服务端从当前工作空间的就绪店铺解析登记 ID。空列表、重复、越界或不再可见的 ID 会被拒绝。只读查询不启动采集。跨端开发可复用相同结果结构，独立 `/api/v1` 试点另行验证。
+
+| 方法与路径 | 契约 |
+| --- | --- |
+| `GET /desk/v1/decisions?shop={id}&shop={id2}&from=YYYY-MM-DD&to=YYYY-MM-DD` | 重复 `shop` 选择多家店。日期同时传入或同时省略。默认昨天及此前六日，选期须在含今天的 90 天内 |
+| `GET /shop/{id}/desk/stock` | 最新库存、规格、在售、单买与拼团标价。`fields` 和 `rows` 格式。商品近 30 天销量不能按规格重复累加 |
+| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep`。布尔值表示是否配置模型，调用成功与否以具体回复为准 |
+| `POST /desk/v1/assistant` | 同源 JSON，携带 `X-Dashboard: sync`。请求体最多 16,384 字节，问题及可选的上一轮问题各不超过 500 字 |
+
+决策响应的 `selected` 和 `covered` 是请求店数和已读取店数。`missing` 列不可读的店铺与原因，非空时暂停跨店汇总。`asOf` 表示此次生成时间。`comparison` 为场景 1，`shops` 含每店 `id`、`label`、`first`、`last`、`priorFirst`、`priorLast`、`stamp`、`totals`、`progress` 和 `cards`。`totals.current`、`totals.prior` 是两期核验结果，金额单位分，未知值为 `null`。单独查询今日可含暂估 `progress`。
+
+每条判断提供 `id`、`name`、`status`、`fact`、`action`、`basis`、`evidence`、`sample`、`check`、`target`、`query` 与 `impact`。`target` 为工作台页面和标签，`query` 为可选明细筛选。`impact` 只表示该条已知的金额或差额，不能跨条目求和。场景 ID 与[路线图](ROADMAP.md)中 17 行的顺序一致。
+
+问答请求示例使用虚构的登记 ID。
+
+```json
+{
+  "shops": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+  "question": "最近7天推广消耗怎么变了？",
+  "mode": "auto"
+}
+```
+
+`mode` 支持 `auto`、`standard`、`deep`，可选 `from`、`to` 和 `previous`。问题里明确的今天、昨天、近 7 天或近 30 天可覆盖筛选日期，客户端应显示实际返回的 `first` 和 `last`。响应含 `version`、`mode`、`provider`、`model`、`answer`、`reason`、`sources`。每条来源包含 `shop`（跨店为 `null`）、`scene`、`title` 和 `target`。回复只按纯文本展示。`provider=local` 表示本地分析，不代表模型调用成功。模型不可用、限流、范围不完整或今日未结时保留本地依据，禁止自动切换到另一计费模型。
+
+[路线图](ROADMAP.md)中的认领、试验、执行和效果复核仍属后续阶段。当前接口不支持改价、投放或写入账目。
 
 ## 只读 API 试点
 

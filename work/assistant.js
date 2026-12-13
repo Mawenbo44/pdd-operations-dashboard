@@ -1,0 +1,71 @@
+'use strict';
+(()=>{
+ const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
+ let mode='auto',scope='',previous='',limit=0,turn=0,caps=null;
+ const modes={standard:'DeepSeek',deep:'GPT-6.3 Astra'};
+ function status(){
+  if(!caps){$('askStatus').textContent='正在读取模型状态…';return}
+  const enabled=Object.keys(modes).filter(k=>caps[k]&&(mode==='auto'||mode===k));
+  $('askStatus').textContent=enabled.length?'已接入 '+enabled.map(k=>modes[k]).join('、')+'。发送时会提交问题和相关经营摘要，未配置的线路使用本地分析。':'当前使用本地分析，问题和数据不会发送给外部模型。'
+ }
+ function reset(){
+  ++turn;limit=0;previous='';send.disabled=false;input.value='';
+  turns.innerHTML='<div class="ask-intro"><div class="ask-star">✦</div><h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div>';
+  for(const prompt of ['昨天赚了多少钱？','近7天哪些店铺值得关注？','推广为什么有消耗却没成交？','哪些商品需要补货？','退款实际扣了多少？']){
+   const b=document.createElement('button');b.type='button';b.className='ask-suggest';b.textContent=prompt;
+   b.onclick=()=>{input.value=prompt;input.focus()};turns.append(b)
+  }
+ }
+ $('askOpen').onclick=async()=>{
+  if(!chosen().length||state.noAccess)return;
+  const id=JSON.stringify([state.ids,state.lo,state.hi,state.role]);
+  if(scope!==id){reset();scope=id}
+  $('askScope').textContent=(chosen().length===1?chosen()[0].label:chosen().length+' 家店铺')+' · '+state.lo+(state.lo===state.hi?'':' 至 '+state.hi);
+  pane.showModal();input.focus();caps=null;status();
+  try{caps=await request('/desk/v1/assistant');status()}catch{$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
+ };
+ $('askClose').onclick=()=>pane.close();
+ $('askClear').onclick=reset;
+ window.addEventListener('popstate',()=>{pane.close();reset();scope=''});
+ $('askOptions').onclick=e=>{
+  const b=e.target.closest('[data-mode]');if(!b)return;
+  mode=b.dataset.mode;
+  for(const btn of $('askOptions').children)btn.setAttribute('aria-pressed',String(btn===b));
+  status()
+ };
+ input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('askForm').requestSubmit()}};
+ const scroll=()=>{turns.scrollTop=turns.scrollHeight};
+ $('askForm').onsubmit=async e=>{
+  e.preventDefault();
+  const q=input.value.trim();
+  if(!q||send.disabled||state.noAccess)return;
+  const key=++turn;
+  if(!limit||limit>=12){turns.replaceChildren();limit=0}
+  limit++;send.disabled=true;input.value='';
+  const user=document.createElement('div'),reply=document.createElement('div');
+  user.className='ask-user';user.textContent=q;
+  reply.className='ask-reply';reply.textContent='正在核对报表与可用证据…';
+  turns.append(user,reply);scroll();
+  const ids=chosen().map(x=>x.id);
+  try{
+   const res=await request('/desk/v1/assistant',{shops:ids,from:state.lo,to:state.hi,question:q,mode,previous});
+   if(key!==turn)return;
+   previous=q;
+   const source=res.provider==='local'?'本地分析':res.model;
+   reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${res.mode==='deep'?'深度':'常规'} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
+   res.sources.forEach((r,i)=>{
+    const btn=document.createElement('button');btn.type='button';btn.textContent='['+(i+1)+'] '+r.title;
+    btn.onclick=()=>{
+     const [page,tab]=r.target.split('.');
+     if(!tabs[page]?.[tab]||r.shop&&!ids.includes(r.shop))return;
+     pane.close();go(page,tab,{ids:r.shop?[r.shop]:ids,lo:res.first,hi:res.last})
+    };
+    reply.querySelector('.ask-refs').append(btn)
+   })
+  }catch(e){
+   if(key===turn){reply.textContent='这次未能读取完整数据。'+e.message;if(!input.value)input.value=q}
+  }finally{
+   if(key===turn){send.disabled=false;scroll();if(pane.open)input.focus()}
+  }
+ };
+})();

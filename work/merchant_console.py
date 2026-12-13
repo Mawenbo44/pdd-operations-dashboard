@@ -113,6 +113,12 @@ def build(folder,mid,label):
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
     days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
+    for row in days:
+        row['available']=report['availability'][row['day']]
+        if row['refundPending']:
+            row['debited']=None
+        if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
+            row['incomeEstimated']=True
     tables['adproducts']=ad_tables(folder,mid,report,days)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
@@ -238,7 +244,7 @@ def fingerprint(folder):
     return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files))
 
 
-def fetch(folder,mid,label,section):
+def fetch(folder,mid,label,section,window=None):
     folder=Path(folder).resolve()
     if section=='history':
         from job_history import read
@@ -255,9 +261,14 @@ def fetch(folder,mid,label,section):
                 info,tables,data=build(folder,int(mid),label)
                 hit=(sig,time.monotonic(),info,tables,data,{})
             _,created,info,tables,data,extra=hit
-            if section in ('items','export') and not extra:
+            if section in ('items','export','decisions') and not extra:
                 extra=item_tables(folder,int(mid),tables,data)
                 hit=(sig,created,info,tables,data,extra)
+            if section in ('decisions','stock'):
+                import decisions
+                stock=decisions.stock_table(folder,mid)
+                if section=='decisions':
+                    analysis=decisions.analyze(info,tables,extra['items']['rows'],stock['rows'],window)
             if fingerprint(folder)!=sig:
                 if attempt<2:time.sleep(.12*(attempt+1))
                 continue
@@ -267,6 +278,8 @@ def fetch(folder,mid,label,section):
             break
         else:raise ValueError('采集正在更新，稍后刷新')
         if section=='summary':return info
+        if section=='stock':return stock
+        if section=='decisions':return analysis
         if section in ('items','export'):
             if section=='export':
                 from merchant_archive import package

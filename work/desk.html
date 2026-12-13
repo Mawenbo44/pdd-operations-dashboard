@@ -2,7 +2,8 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#08776a"><title>店账 ｜ 多店经营</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect fill='%23067568' width='32' height='32' rx='9'/%3E%3Cpath d='M8 25V14l6-4v11zm9-4V10l7-5v11z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/desk/app.css"><link rel="stylesheet" href="/desk/costs.css"><script defer src="/desk/app.js"></script><script defer src="/desk/costs.js"></script></head>
+<link rel="stylesheet" href="/desk/app.css"><link rel="stylesheet" href="/desk/costs.css"><link rel="stylesheet" href="/desk/decisions.css">
+<link rel="stylesheet" href="/desk/assistant.css"><script defer src="/desk/decisions.js"></script><script defer src="/desk/app.js"></script><script defer src="/desk/costs.js"></script><script defer src="/desk/assistant.js"></script></head>
 <body>
 <a class="jump" href="#workspace">跳至内容</a>
 <button id="shade" hidden aria-label="关闭菜单"></button>
@@ -16,6 +17,7 @@
 <button class="icon" id="open" aria-label="打开菜单"></button>
 <div class="crumb"><span>工作台</span><b id="crumb"></b></div>
 <div class="spacer"></div>
+<button id="askOpen" type="button" aria-haspopup="dialog" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 2Q10 11 2 12Q10 13 10 22Q10 13 18 12Q10 11 10 2ZM19 2v6m-3-3h6"/></svg>AI<span> 助手</span></button>
 <div class="picker"><button id="shop" aria-expanded="false">选择店铺</button><div class="popup" id="shopmenu" hidden></div></div>
 <button id="reload" class="icon" aria-label="刷新已采数据" title="刷新已采数据"></button>
 <button id="notice" class="icon" title="待办事项" aria-label="待办事项"></button>
@@ -35,5 +37,13 @@
 </main></div>
 <dialog id="dialog" aria-labelledby="dialogtitle"><div class="dialoghead"><h2 id="dialogtitle"></h2><button class="icon" id="dismiss" aria-label="关闭"></button></div><div id="details"></div></dialog>
 <div id="toast" hidden role="status"></div>
+<dialog id="askPanel" aria-labelledby="askTitle">
+<div class="ask-head"><div><h2 id="askTitle">AI 经营助手</h2><p id="askScope"></p></div><button id="askClear" class="text" type="button">清空</button><button class="icon" type="button" id="askClose" aria-label="关闭助手">×</button></div>
+<div id="askTurns" aria-live="polite"></div>
+<form id="askForm">
+<div id="askOptions"><button type="button" data-mode="auto" aria-pressed="true">自动</button><button type="button" data-mode="standard" aria-pressed="false">常规 · DeepSeek</button><button type="button" data-mode="deep" aria-pressed="false">深度 · GPT</button></div>
+<div id="askStatus"></div>
+<div class="ask-input"><textarea id="askQuestion" maxlength="500" rows="3" required placeholder="询问经营数据、变化原因或下一步…" aria-label="经营问题"></textarea><button id="askSend" type="submit" class="primary">发送</button></div>
+<small>仅供经营参考，不会改账或调整投放。请勿输入个人资料或密钥。</small></form></dialog>
 <noscript>请在浏览器中开启 JavaScript 以查看经营数据。</noscript>
 </body></html>

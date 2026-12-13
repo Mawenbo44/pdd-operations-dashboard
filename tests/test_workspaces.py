@@ -131,6 +131,27 @@ class Registry(unittest.TestCase):
                 r=conn.getresponse()
                 return r.status,r.read()
         self.assertEqual(query('/accounts/data',self.other,'owner'),(200,b'[]'))
+        report='/desk/v1/decisions?shop='+self.original
+        self.assertEqual(query(report,self.other,'owner')[0],404)
+        self.assertEqual(query(report+'&from=invalid','primary','viewer')[0],400)
+        self.assertEqual(query(report+'&shop='+self.original,'primary','viewer')[0],404)
+        self.assertEqual(query('/shop/'+self.original+'/desk/stock',self.other,'viewer')[0],404)
+        from test_decisions import sample,dec
+        model=dec.analyze(*sample())
+        ask={'shops':[self.original],'question':'昨天赚了多少钱？','mode':'standard'}
+        with patch.object(web.merchant_console,'fetch',return_value=model), \
+             patch('shop_assistant.capabilities',return_value={'standard':False,'deep':False}), \
+             patch('shop_assistant.call_provider',side_effect=AssertionError('模拟测试不得调用外部模型')):
+            self.assertEqual(query('/desk/v1/assistant',self.other,'owner',ask)[0],404)
+            for role in ('owner','operator','viewer'):
+                status,payload=query(report,'primary',role)
+                self.assertEqual(status,200)
+                self.assertEqual(len(json.loads(payload)['shops'][0]['cards']),16)
+                status,payload=query('/desk/v1/assistant','primary',role,ask)
+                self.assertEqual(status,200)
+                answer=json.loads(payload)
+                self.assertEqual(answer['provider'],'local')
+                self.assertEqual(answer['sources'][0]['scene'],13)
         self.assertEqual(query('/accounts/data','','')[0],403)
         overview=query('/accounts/overview?day=2026-12-11',self.other,'owner')
         self.assertEqual(json.loads(overview[1])['shops'],[])

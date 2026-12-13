@@ -24,7 +24,7 @@ const paths={
 const icon=k=>' <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>';
 const palettes=[['#067568','#dcf2eb'],['#456ecd','#eaf0ff'],['#9b631c','#fff1db'],['#b34c51','#fce9e9'],['#7054b5','#efeafa']];
 const menu=[
- ['经营概览',[['home','经营总览','home'],['compare','多店对比','chart']]],
+ ['经营概览',[['home','经营总览','home'],['decisions','经营决策','check'],['compare','多店对比','chart']]],
  ['经营分析',[['sales','交易订单','file'],['products','商品与 SKU','box'],['traffic','流量分析','flow'],['ads','推广分析','ad'],['returns','售后分析','back']]],
  ['财务管理',[['funds','资金结算','wallet'],['profit','利润分析','money'],['costs','成本管理','box']]],
  ['系统管理',[['health','数据健康','check'],['tasks','同步记录','sync']]]
@@ -34,7 +34,7 @@ const tabs={
  costs:{catalog:'商品成本',missing:'待录入成本',orders:'订单成本',history:'变更记录',upload:'批量导入'},
  compare:{comparison:'店铺对比',vsPrior:'环比变化',quietAds:'有消耗无净成交',negative:'负余额日'},
  sales:{dailySales:'交易日报',items:'订单明细',changes:'订单状态变化'},
- products:{top:'商品排行',variants:'SKU 排行',products:'商品日报',goods:'SKU 日报',items:'订单明细'},
+ products:{top:'商品排行',variants:'SKU 排行',products:'商品日报',goods:'SKU 日报',items:'订单明细',stock:'在售与库存'},
  traffic:{trend:'店铺流量',traffic:'商品流量'},
  ads:{attribution:'推广表现',adproducts:'商品推广',economics:'商品盈亏',ads:'消耗核验',adjustments:'返款与退款',campaigns:'列表快照'},
  returns:{refundTrend:'退款日报',returns:'售后明细',care:'售后核算',impact:'售后影响',skuReturns:'退款排行',causes:'售后原因',exceptions:'退款复核'},
@@ -90,15 +90,16 @@ function detail(shop,name){
 }
 function params(){
  const q=new URLSearchParams(location.search),d=shift(today(),-1);
- let lo=q.get('from')||d,hi=q.get('to')||d;
+ let lo=q.get('from')||(q.get('page')==='decisions'?shift(d,-6):d),hi=q.get('to')||d;
  const valid=x=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&shift(x,0)===x;
  if(!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today()){lo=d;hi=d}
  const page=Object.hasOwn(pages,q.get('page'))?q.get('page'):'home',tab=q.get('tab');
  const ids=state.shops.map(s=>s.id).filter(id=>q.getAll('shop').includes(id));
- state.noAccess=q.has('shop')&&!ids.length;
+ state.noAccess=q.has('shop')&&ids.length!==new Set(q.getAll('shop')).size;
  Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:ids.length?ids:state.shops.map(s=>s.id),view:q.get('q')||''})
 }
 function href(page,tab='',patch={}){
+ if(page==='decisions'&&state.page!=='decisions'&&!patch.lo&&state.lo===state.hi&&state.hi===shift(today(),-1))patch={...patch,lo:shift(state.hi,-6)};
  const v={...state,page,tab,view:'',...patch},q=new URLSearchParams({page:v.page,from:v.lo,to:v.hi});
  if(v.tab)q.set('tab',v.tab);if(v.view)q.set('q',v.view);
  if(v.ids.length<state.shops.length||v.ids.length===1)for(const k of v.ids)q.append('shop',k);
@@ -127,7 +128,7 @@ function navigation(){
  $('nav').innerHTML=menu.map(([group,items])=>`<div class="group">${group}</div>`+items.map(([key,label,ic])=>`<a class="navlink ${state.page===key?'current':''}" ${state.page===key?'aria-current="page"':''} href="${esc(href(key))}" data-go="${key}">${icon(ic)}${label}</a>`).join('')).join('');
  $('title').textContent=$('crumb').textContent=pages[state.page];document.title=pages[state.page]+' ｜ 店账';
  const sel=chosen();
- $('shop').innerHTML=icon('store')+'<span>'+esc(sel.length===1?sel[0].label:sel.length===state.shops.length?'全部店铺（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
+ $('shop').innerHTML=icon('store')+'<span>'+esc(sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
  $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row">${state.role==='owner'?'<a href="/accounts/manage">管理店铺</a>':'<span></span>'}<button id="shopsDone" class="primary">应用</button></div>`;
  $('dateBtn').innerHTML=icon('calendar')+esc(state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi);
  const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
@@ -450,7 +451,7 @@ async function tableFor(shop,key){
   else{
    const raw=await detail(shop,key==='charges'?'cash':key);
    reviews=raw.serviceReviews;
-   tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources'].includes(key)||between(x[0]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
+   tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources','stock'].includes(key)||between(x[0]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('%')?col(k.slice(0,-1),'percent'):k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }
@@ -459,6 +460,7 @@ async function tableFor(shop,key){
  return {f,rows:rows.map(cells=>({shop:shop.id,order:index>=0?cells[index]:null,service:reviews&&Object.hasOwn(reviews,cells[8])?reviews[cells[8]]:null,cells:[shop.label,...cells]}))}
 }
 const messages={
+ stock:'显示最新库存快照，不随历史日期回溯。近 30 天销量为商品级数据，同款各规格不能重复相加。单买和拼团均为标价，实际到手价请查订单。',
  traffic:'商品流量从首次采集的近 30 天开始积累，平台可能晚于店铺流量发布。未披露的访客和浏览量留空，商品访客不能相加作为店铺独立访客。',
  impact:'按售后核算日和处理方式汇总。净支出为商家扣账、已见退券与额外成本之和，再减回收价值。未计商品原成本。组内有未核项时不汇总净支出。',
  goods:'销售件数按成交日汇总，涉及退款的件数和金额按退款完成日汇总。售后金额取平台记录，商家承担额请查售后明细。',
@@ -579,7 +581,14 @@ function focusTab(v){
  if(active){const strip=active.parentElement;strip.scrollLeft=Math.max(0,active.offsetLeft-(strip.clientWidth-active.offsetWidth)/2)}
 }
 async function render(){
+ const ticket=seq+1;
+ await renderPage();
+ if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk)return;
+ if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
+}
+async function renderPage(){
  const nonce=++seq,tab=state.tab,page=state.page,v=$('view');
+ $('askOpen').disabled=state.noAccess||!chosen().length;
  if(chartObserver)chartObserver.disconnect();
  navigation();
  $('nav').querySelector('[data-go="costs"]').hidden=state.role!=='owner';
@@ -599,6 +608,7 @@ async function render(){
  }
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
  dayBanner(a);
+ if(page==='decisions'){v.innerHTML='<div class="loading">正在核对各店业务数据…</div>';return}
  if(page==='home')return home(a,prev);
  if(page==='compare')return comparison(a,prev);
  const keys={sales:['gmv','income','orders','buyers','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','refund','income'],profit:['income','beforeCost','cost','profit']}[page];
@@ -673,7 +683,7 @@ async function checkUpdates(){
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
    state.busy||document.activeElement?.closest('input,select,button')||window.scrollY>60||$('query')?.value;
-  if(editing||!['home','tasks','health'].includes(state.page)){$('fresh').hidden=false;return}
+  if(editing||!['home','tasks','health','decisions'].includes(state.page)||document.querySelector('.dc-card[open]')){$('fresh').hidden=false;return}
   await load()
  }catch(e){/* Keep the last visible snapshot on a transient connection failure. */}
  finally{checking=false}

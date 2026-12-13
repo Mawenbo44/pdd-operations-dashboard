@@ -121,9 +121,9 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(403)
         if role!='owner' and path in ('/accounts/add','/accounts/remove','/accounts/legacy','/accounts/manage'):
             return self.send_error(403)
-        if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css'):
+        if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css'):
             suffix=path.rsplit('.',1)[1]
-            return self.send(200,Path(__file__).with_name('costs.'+suffix).read_bytes(),
+            return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
         if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
             if path in ('/','/accounts'):path='/desk'
@@ -136,6 +136,32 @@ class Gateway(BaseHTTPRequestHandler):
             except (ValueError,KeyError):
                 return self.send_error(400)
             return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
+        if path=='/desk/v1/assistant':
+            import shop_assistant
+            if self.command=='GET':
+                return self.send(200,json.dumps(shop_assistant.capabilities()),'application/json')
+            if self.command!='POST' or self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync':
+                return self.send_error(403)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=16384:return self.send_error(413)
+                body=json.loads(self.rfile.read(n))
+                result=shop_assistant.respond(accounts.BASE,workspace,body,merchant_console.fetch)
+                return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8')
+            except LookupError:return self.send_error(404)
+            except (TypeError,ValueError,RecursionError):
+                return self.send(400,json.dumps({'error':'请核对店铺、日期和问题内容（最多 500 字）'}),'application/json')
+            except (sqlite3.Error,OSError):return self.send_error(503)
+        if self.command=="GET" and path=="/desk/v1/decisions":
+            import decisions
+            try:
+                q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                ids=q.pop('shop',[])
+                result=decisions.dashboard(accounts.BASE,workspace,ids,decisions.parse_window(q),merchant_console.fetch)
+                return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8')
+            except LookupError:return self.send_error(404)
+            except ValueError:return self.send_error(400)
+            except (OSError,sqlite3.Error):return self.send_error(503)
         if self.command=="GET" and path=="/accounts/data":
             rows=accounts.listing(workspace)
             for row in rows:
@@ -246,6 +272,8 @@ class Gateway(BaseHTTPRequestHandler):
             try:
                 row=accounts.get(key)
                 if row['status']!='ready' or not row['mall']:return self.send_error(404)
+                if row['workspace']!=workspace:return self.send_error(404)
+                if endpoint=='/desk/decisions':return self.send_error(404)
                 info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
                 if endpoint=='/desk/export':return self.send(200,info,'application/zip')
                 payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
