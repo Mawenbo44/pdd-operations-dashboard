@@ -79,6 +79,10 @@
 | 仅缺商品成本且其他项齐全 | 可展示 `beforeCost`，明确写“扣成本前余额” |
 | 多店部分缺失 | 说明已覆盖店铺和日期，部分合计只能标为已核范围，保留缺口清单 |
 
+**采集覆盖与核算状态。** `accounts.status=ready` 只表示已绑定。[只读 API](API.md#只读-api-试点)按店铺、来源和业务日读取 `detail_coverage`。日报为 `partial` 时部分字段可能沿用上次结果。没有覆盖记录时保留未知。单个来源为 `complete` 也不能据此认定利润已核对。
+
+**今日估算。** `work/today_profit.py` 的 `snapshot` 优先采用 `incremental_profit.financials` 中的当日结果，缺少该日时才读取 `today_snapshot`。回退计算合并正式订单和实时列表，排除其他成交日，保留金额、成本和退款日期等缺口。
+
 复查入口为 `work/profit_calc.py`、`work/incremental_profit.py`、`work/cost_book.py`、`work/merchant_console.py` 和 `work/desk.js`。
 
 ## 6. 规划中的决策分析

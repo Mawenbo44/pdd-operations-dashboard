@@ -1,8 +1,8 @@
-# 工作台接口规范
+# 工作台接口与独立只读 API
 
 [架构](ARCHITECTURE.md) · [数据字典](DATABASE.md) · [业务口径](BUSINESS_RULES.md)
 
-范围为 [开发基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748) 的浏览器工作台。以 `work/native_web.py`、`work/merchant_console.py`、`deploy/login/auth.py` 为准。下文列出主要业务接口。当前没有面向第三方的版本化开放 API。
+浏览器工作台沿用[业务基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748) 的同源接口，以 `work/native_web.py`、`work/merchant_console.py`、`deploy/login/auth.py` 为准。下列工作台约定不适用于文末的[只读 API 试点](#只读-api-试点)。两者分别运行，当前没有对外开放的第三方 API。
 
 ## 通用约定
 
@@ -103,3 +103,50 @@
 先判断 HTTP 状态与响应类型，再读取内容。登录过期可能跳转登录页或返回 `401`。常见的 `400` 表示参数或版本无效，`403` 表示权限或来源不符，`404` 表示店铺不可见或路径不存在，`413` 表示请求过大，`503` 表示数据暂不可读。旧路径可能返回 HTML 或空对象。遇到超时先核验写入结果，避免重复调整金额。
 
 新增经营诊断接口前应先确定指标标识、时间窗口、证据引用、覆盖状态、规则版本和角色权限。[路线图](ROADMAP.md)中的行动和复核功能尚无可调用的独立接口。
+
+## 只读 API 试点
+
+[`backend/api.py`](../backend/api.py) 仅在独立环境使用脱敏副本验证，默认不启动，未接入生产网关。每个进程绑定一个工作空间。测试令牌不能替代成员登录和角色授权，不得打包到移动客户端。
+
+### 本地验证
+
+在仓库根目录使用独立 Python 3.12 虚拟环境。单元测试会自行创建临时数据库，不需要预先配置账号。
+
+```sh
+python -m pip install -r backend/requirements-test.txt
+python -B -X utf8 -m unittest discover -s backend/tests -v
+```
+
+手动启动示例适用于 Linux。将 `PDD_API_ACCOUNTS` 改为包含 `registry.db` 和各账号子目录的脱敏副本。不要指向正在采集的目录。
+
+```sh
+export PDD_API_ACCOUNTS=/tmp/pdd-demo/accounts
+export PDD_API_WORKSPACE=primary
+export PDD_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
+```
+
+请求头 `Authorization` 的值为 `Bearer`、一个空格和本次生成的令牌。工作空间取 `primary` 或 32 位小写十六进制 ID，由服务端配置。旧注册表无 `workspace` 列时拒绝查询，不自动迁移。退出进程即可停用。
+
+### 接口与错误
+
+| 方法与路径 | 返回范围 |
+| --- | --- |
+| `GET /api/v1/shops` | 当前空间的店铺数组，每项包含 `id`、`label`、`status`，包括绑定中的店铺 |
+| `GET /api/v1/shops/{shop_id}/coverage?day=2026-01-02` | 传入列表中的登记 ID 和北京时间业务日，按来源返回 `detail_coverage` 记录 |
+
+以下为合成的覆盖记录示例。
+
+```json
+{
+  "shop_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "day": "2026-01-02",
+  "sources": [
+    {"kind": "daily", "status": "partial", "row_count": null, "updated_at": "2026-01-03T02:00:00+00:00"}
+  ]
+}
+```
+
+`updated_at` 保留来源更新时间及原时区。`row_count` 是来源记录条数，不能当作成交订单数。空数组表示没有覆盖记录，不能推断采集完成、零成交或利润为零。查询不会刷新数据或返回原始消息和订单。
+
+`401` 表示令牌无效，`404` 表示店铺不存在或不在本空间，`409` 表示尚未就绪，`422` 表示参数校验失败，`503` 表示数据库忙、不可用或表结构不兼容。遇到 `503` 应稍后重试，禁止触发全量采集作为补救。

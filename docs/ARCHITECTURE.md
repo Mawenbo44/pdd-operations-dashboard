@@ -2,7 +2,7 @@
 
 [开发约定](../AGENTS.md) · [接口](API.md) · [数据存储](DATABASE.md) · [经营规则](BUSINESS_RULES.md)
 
-本文描述 [开发基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748) 的实现。文中路径从仓库根目录起算。不同分支及服务器实际启用的服务可能有差异。末节单列计划中的能力。
+Web 与采集部分对应[业务基线 `0983200`](https://github.com/Mawenbo44/pdd-operations-dashboard/tree/09832002f5625d2e710561cbc945da3507f6f748)。独立只读 API 仅供本地验证。文中路径从仓库根目录起算，服务器实际启用的服务需另行核对。
 
 ## 从商家到报表
 
@@ -31,6 +31,18 @@ Nginx ── 登录与成员服务 ── 成员、邀请、工作空间
 | 人工复核 | `work/aftercare.py`、`work/service_expenses.py`、`work/costs.js` | 售后回收与额外成本、费用归类、成本预览和变更 |
 | 报表与状态 | `work/collection_report.py`、`work/merchant_console.py`、`work/operations_status.py` | 组装报表、逐日缺口、同步状态和待办 |
 | 运维 | `deploy/systemd/`、`work/shop_backup.py` | 日报、延迟复查、补采与可校验备份 |
+
+## 独立只读 API
+
+`backend/api.py` 由开发者手动启动。独立进程先按配置的工作空间读取 `registry.db`，再按登记 ID 和平台店铺号查询单店 `pdd.db` 中的 `detail_coverage`。没有登记的默认目录不参与。现有 Web 和采集进程不导入此服务，不需要安装它的依赖，也没有新增定时任务。详见[接口与试用步骤](API.md#只读-api-试点)。
+
+连接使用 SQLite 的 `mode=ro` 和 `query_only`，锁等待为 200 毫秒。查询不调用可能迁移注册表的 `account_manager.db`、可能启动店铺进程的 `open_account` 或会改动表结构的 `profit_store.connect`。只读连接仍可能短暂持有读锁。
+
+后续接入顺序
+
+1. 使用脱敏副本核对工作台与接口的可见店铺和来源覆盖。接网关前完成成员登录、角色授权、跨空间隔离和采集并发测试，对照无 API 时的采集耗时及锁等待。
+2. 复用 `merchant_console.build` 等已有逻辑，先验证单店单日，再验证多店汇总。比较今日暂估、昨日核算、跨日退款、调价与缺失来源。按页面切换，保留旧数据源作为回退选项。首期停用只需停止独立进程。
+3. 写入接口另行设计权限、幂等和审计。同步入口须与已有定时任务协调，验证同店互斥与失败恢复。
 
 ## 三种身份要分开
 
