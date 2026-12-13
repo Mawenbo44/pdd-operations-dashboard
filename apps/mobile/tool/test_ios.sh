@@ -7,6 +7,8 @@ flutter --version
 flutter pub get --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub
+flutter build ios --release --no-codesign --no-pub
+test -f build/ios/iphoneos/Runner.app/Info.plist
 flutter build ios --simulator --debug --no-pub
 
 # Create an isolated device so local accounts and installed apps are never captured.
@@ -40,5 +42,6 @@ kill -0 "${launched##*: }"
 mkdir -p build/ios-check
 xcrun simctl io "$device" screenshot build/ios-check/iPhone.png
 ditto -c -k --keepParent "$app" build/ios-check/Simulator.zip
-flutter build ios --release --no-codesign --no-pub
-test -f build/ios/iphoneos/Runner.app/Info.plist
+xcrun simctl terminate "$device" "$identifier"
+xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
+    -destination "platform=iOS Simulator,id=$device" -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO
