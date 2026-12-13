@@ -112,16 +112,16 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
             continue
-        amount = next((value for since, value in costs.get(sku, ()) if since <= day), None)
+        amount = costs.resolve(row['sn'],sku,day,qty)
         if amount is None:
             missing += qty
         else:
-            cost += amount * qty
+            cost += amount
     if unmatched:
         gaps.append(f'{unmatched} 单的 SKU 或件数待核')
     if missing:
         gaps.append(f'{missing} 件缺成本')
-    if missing or unmatched:
+    if missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
     if not sales and (not imported('orders') or paid_orders != 0):
         income = cost = None
@@ -187,11 +187,8 @@ def reconcile(data, today=None):
     fees = {row['day']: cents(row['cents'], signed=True) for row in data['fees']}
     coverage = {(r['kind'], r['day']): r for r in data['coverage']}
     days = set(daily) | set(sales) | set(refunds) | set(promos) | set(fees) | {d for _, d in coverage}
-    costs = defaultdict(list)
-    for row in data['costs']:
-        costs[row['sku']].append((row['since'], cents(row['cents'])))
-    for versions in costs.values():
-        versions.sort(key=lambda version: version[0], reverse=True)
+    from cost_book import Rates
+    costs = Rates(data['costs'],data.get('costSettings'))
 
     loaded = defaultdict(list)
     for row in data['loaded']:

@@ -62,7 +62,12 @@ def save(obj):
                 known = c.execute('select 1 from detail_skus where mall_id=? and sku_id=? limit 1',(mid,sku)).fetchone()
             if not known:
                 raise ValueError('SKU 不存在')
-            c.execute('insert into p_cost(mid,sku,since,cents) values(?,?,?,?) on conflict(mid,sku,since) do update set cents=excluded.cents',(mid,sku,day,cash(obj['cost'])))
+            import cost_book
+            key=[sku,day]
+            before=cost_book.Rates.from_db(c,mid).get(key)
+            rate=dict(unit=cash(obj['cost']),fixed=0)
+            if before!=rate:
+                cost_book.persist(c,mid,[[key,before,rate]],'legacy','单店录入',{})
         elif kind=='fee':c.execute('insert or replace into p_fee values(?,?,?)',(mid,day,cash(obj['amount'],True)))
         else:raise ValueError('未知操作')
 def data(directory=None, expected_mid=None):
@@ -99,6 +104,8 @@ def data(directory=None, expected_mid=None):
         }
         for key, (tables, sql) in optional.items():
             result[key] = query(c, sql, m) if all(has_table(c, t) for t in tables) else []
+        from cost_book import settings
+        result['costSettings']=settings(c,m)
         cache = read_cache(folder, m)
         import trade_proof
         proof=trade_proof.lookup(c,folder,m)
@@ -127,4 +134,10 @@ def data(directory=None, expected_mid=None):
                 prior.update(estimated)
             else:
                 result['sales'].append(estimated)
+    if directory is None:
+        # The single-shop views receive this endpoint directly and must include
+        # per-order charges, dispatch dates and pre-dispatch exemptions too.
+        from cost_book import Rates,cost_orders
+        for sale,line in cost_orders(result,Rates(result['costs'],result['costSettings'])):
+            sale['resolvedCost']=line['cost']
     return result

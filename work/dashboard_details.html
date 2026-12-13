@@ -317,7 +317,7 @@ function ledgerRange(db,lo,hi){
   for(const r of db.sales){
     if(!r.day||r.day<lo||r.day>hi||!r.sku)continue;
     if(!catalog.has(r.sku))catalog.set(r.sku,{sku:r.sku,name:r.goods,spec:r.spec});
-    if(!at(r.sku,r.day))needCost(r.sku,r.day);
+    if(r.resolvedCost==null)needCost(r.sku,r.day);
   }
   function include(label,value){
     if(!Number.isSafeInteger(value))return;

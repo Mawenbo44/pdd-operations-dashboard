@@ -71,6 +71,9 @@ class Registry(unittest.TestCase):
         overview=query('/accounts/overview?day=2026-12-11',self.other,'owner')
         self.assertEqual(json.loads(overview[1])['shops'],[])
         root='/shop/'+self.original
+        for path in ('/desk/costs','/desk/costtemplate'):
+            self.assertEqual(query(root+path,self.other,'owner')[0],404)
+        self.assertEqual(query(root+'/desk/costs',self.other,'owner',{})[0],404)
         for path in ('/desk/summary','/desk/items','/desk/finance','/checks','/checks/data','/profit','/','/today/data','/status'):
             self.assertEqual(query(root+path,self.other,'owner')[0],404)
         for path in ('/accounts/add','/accounts/remove'):
@@ -78,6 +81,9 @@ class Registry(unittest.TestCase):
             self.assertEqual(query(path,'primary','operator',{})[0],403)
         for role in ('operator','viewer'):
             self.assertEqual(query(root+'/desk/export','primary',role)[0],403)
+            self.assertEqual(query(root+'/desk/costs','primary',role)[0],403)
+            self.assertEqual(query(root+'/desk/costtemplate','primary',role)[0],403)
+            self.assertEqual(query(root+'/desk/costs','primary',role,{'action':'commit'})[0],403)
             self.assertEqual(query(root+'/desk/purpose','primary',role,{})[0],403)
             self.assertEqual(query('/accounts/manage','primary',role)[0],403)
             self.assertEqual(query(root+'/profit/save','primary',role,{})[0],403)

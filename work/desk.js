@@ -26,11 +26,12 @@ const palettes=[['#067568','#dcf2eb'],['#456ecd','#eaf0ff'],['#9b631c','#fff1db'
 const menu=[
  ['经营概览',[['home','经营总览','home'],['compare','多店对比','chart']]],
  ['经营分析',[['sales','交易订单','file'],['products','商品与 SKU','box'],['traffic','流量分析','flow'],['ads','推广分析','ad'],['returns','售后分析','back']]],
- ['财务管理',[['funds','资金结算','wallet'],['profit','利润分析','money']]],
+ ['财务管理',[['funds','资金结算','wallet'],['profit','利润分析','money'],['costs','成本管理','box']]],
  ['系统管理',[['health','数据健康','check'],['tasks','同步记录','sync']]]
 ];
 const pages=Object.fromEntries(menu.flatMap(([_,links])=>links.map(([id,name])=>[id,name])));
 const tabs={
+ costs:{catalog:'商品成本',missing:'待录入成本',orders:'订单成本',history:'变更记录',upload:'批量导入'},
  compare:{comparison:'店铺对比',vsPrior:'环比变化',quietAds:'有消耗无净成交',negative:'负余额日'},
  sales:{dailySales:'交易日报',items:'订单明细',changes:'订单状态变化'},
  products:{top:'商品排行',variants:'SKU 排行',products:'商品日报',goods:'SKU 日报',items:'订单明细'},
@@ -581,10 +582,19 @@ async function render(){
  const nonce=++seq,tab=state.tab,page=state.page,v=$('view');
  if(chartObserver)chartObserver.disconnect();
  navigation();
+ $('nav').querySelector('[data-go="costs"]').hidden=state.role!=='owner';
+ $('toolbar').classList.toggle('costpage',page==='costs');
  if(!chosen().length||state.noAccess){
   $('info').replaceChildren();
   const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
   v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
+  return
+ }
+ if(page==='costs'){
+  $('info').replaceChildren();
+  if(state.role!=='owner'){v.innerHTML=empty('仅管理员可以维护成本','请联系本店管理员');return}
+  if(!window.showCosts)await new Promise(resolve=>window.addEventListener('DOMContentLoaded',resolve,{once:true}));
+  if(nonce===seq&&window.showCosts)await window.showCosts(nonce);
   return
  }
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
@@ -593,7 +603,7 @@ async function render(){
  if(page==='compare')return comparison(a,prev);
  const keys={sales:['gmv','income','orders','buyers','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','refund','income'],profit:['income','beforeCost','cost','profit']}[page];
  const opts=tabs[page],links=`<div class="tabs" aria-label="明细类别">${Object.entries(opts).map(([k,v])=>`<button class="${k===tab?'active':''}" data-go="${page}" data-tab="${k}">${v}</button>`).join('')}</div>`;
- const heading=keys?metrics(keys,a,prev):'';
+ const heading=(keys?metrics(keys,a,prev):'')+(state.role==='owner'&&page==='profit'?'<div class="cost-link"><span>按店铺维护 SKU 价格和订单成本</span>'+drill('去成本管理','costs',tab==='costGaps'?'missing':'catalog')+'</div>':'');
  const snapshot=tab==='traffic'?chosen().map(s=>{
   const report=byShop.get(s.id)?.productTraffic;
   if(!report?.through)return s.label+' 暂无快照';

@@ -1,0 +1,315 @@
+"""Versioned shop costs. Store money as fen and keep changes in the shop backup."""
+import datetime as dt
+import hashlib
+import json
+import re
+import sqlite3
+from collections import Counter, defaultdict
+from contextlib import closing
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+
+from profit_store import cash, has_table, shop
+
+TZ = dt.timezone(dt.timedelta(hours=8))
+PARTS = ('purchase','pack','freight','labor','other')
+LIMIT = 2000
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',',':'), allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def valid_date(value):
+    try:
+        day = dt.date.fromisoformat(value)
+        if 2000 <= day.year <= 2100 and day.isoformat()==value:
+            return value
+    except (TypeError,ValueError):
+        pass
+    raise ValueError('请填写有效日期，格式为 YYYY-MM-DD')
+
+
+def money(value):
+    require(type(value) in (str,int) and re.fullmatch(r'[0-9]{1,8}(\.[0-9]{1,2})?',str(value)),
+            '金额须为非负数，最多两位小数')
+    return cash(value)
+
+
+def schema(db):
+    # DDL participates in the same transaction as the first confirmed change.
+    db.execute("""CREATE TABLE IF NOT EXISTS p_cost_detail(
+        mid INTEGER,sku TEXT,since TEXT,body TEXT NOT NULL,PRIMARY KEY(mid,sku,since))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS p_cost_order(
+        mid INTEGER,sn TEXT,body TEXT NOT NULL,PRIMARY KEY(mid,sn))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS p_cost_log(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,mid INTEGER,stamp TEXT,kind TEXT,
+        memo TEXT,changes TEXT,impact TEXT,undone INTEGER)""")
+
+
+def settings(db,mid):
+    result={'details':{},'orders':{}}
+    if has_table(db,'p_cost_detail'):
+        for sku,day,raw in db.execute('SELECT sku,since,body FROM p_cost_detail WHERE mid=?',(mid,)):
+            result['details'].setdefault(str(sku),{})[day]=json.loads(raw)
+    if has_table(db,'p_cost_order'):
+        result['orders']={str(sn):json.loads(raw) for sn,raw in db.execute(
+            'SELECT sn,body FROM p_cost_order WHERE mid=?',(mid,))}
+    return result
+
+
+class Rates:
+    def __init__(self,prices,options=None):
+        options=options or {}
+        self.prices=defaultdict(dict)
+        self.orders=dict(options.get('orders',{}))
+        for row in prices:
+            sku,day=str(row['sku']),row['since']
+            detail=options.get('details',{}).get(sku,{}).get(day)
+            rate=detail or {'unit':row['cents'],'fixed':0}
+            require(rate['unit']==row['cents'],'单件成本与明细不一致，请核对')
+            self.prices[sku][day]=rate
+
+    @classmethod
+    def from_db(cls,db,mid):
+        rows=[dict(sku=s,since=d,cents=c) for s,d,c in db.execute(
+            'SELECT sku,since,cents FROM p_cost WHERE mid=?',(mid,))]
+        return cls(rows,settings(db,mid))
+
+    def version(self,sku,day):
+        versions=self.prices.get(str(sku),{})
+        key=max((d for d in versions if d<=day),default=None)
+        return key,versions.get(key)
+
+    def resolve(self,sn,sku,day,qty):
+        """An override must still describe this same order. A missing rate remains unknown."""
+        if not sku or not day or type(qty)!=int or qty<=0:
+            return None
+        override=self.orders.get(str(sn))
+        if override:
+            if (str(sku),day,qty)!=(override['sku'],override['day'],override['qty']):
+                return None
+            if 'total' in override:
+                return override['total']
+            day=override['dispatch']
+        _,rate=self.version(sku,day)
+        if not rate or type(rate['unit'])!=int or rate['unit']<0:
+            return None
+        return rate['unit']*qty+rate['fixed']
+
+    def get(self,key):
+        return self.orders.get(key[0]) if len(key)==1 else self.prices.get(key[0],{}).get(key[1])
+
+    def put(self,key,val):
+        target=self.orders if len(key)==1 else self.prices[key[0]]
+        if val is None:
+            target.pop(key[-1],None)
+        else:
+            target[key[-1]]=val
+
+
+def make_rate(row):
+    if 'parts' not in row:
+        return {'unit':money(row.get('price')),'fixed':0}
+    parts=row['parts']
+    require(type(parts)==dict and set(parts)==set(PARTS),'请填写完整的分项成本')
+    details={p:money(parts[p]) for p in PARTS}
+    once=row.get('once',[])
+    require(isinstance(once,list) and all(x in ('freight','pack') for x in once),'费用计量单位无效')
+    fixed=sum(details[k] for k in set(once))
+    return dict(unit=sum(details.values())-fixed,fixed=fixed,parts=details,once=sorted(set(once)))
+
+
+def adjusted(old,percent,target):
+    require(old,'调价日尚无成本，请先填写金额')
+    require(type(percent)==str and re.fullmatch(r'-?[0-9]{1,3}(\.[0-9]{1,2})?',percent)
+            and Decimal(percent)>=-100,'比例范围为 -100 至 999.99，最多两位小数')
+    factor=1+Decimal(percent)/100
+    def change(n):
+        return int((n*factor).quantize(Decimal(1),rounding=ROUND_HALF_UP))
+    if 'parts' not in old:
+        require(target=='all','仅分项成本可单独调整采购价')
+        r=dict(unit=change(old['unit']),fixed=0)
+    else:
+        parts={k:change(v) if target=='all' or k=='purchase' else v for k,v in old['parts'].items()}
+        once=old['once']
+        fixed=sum(parts[k] for k in once)
+        r=dict(unit=sum(parts.values())-fixed,fixed=fixed,parts=parts,once=once)
+    return r
+
+
+def journal(db,mid):
+    if not has_table(db,'p_cost_log'):
+        return []
+    rows=db.execute("""SELECT seq,stamp,kind,memo,changes,impact,undone FROM p_cost_log
+                       WHERE mid=? ORDER BY seq DESC""",(mid,))
+    return [dict(id=i,stamp=t,kind=k,memo=m,changes=json.loads(c),impact=json.loads(a),undo=u)
+            for i,t,k,m,c,a,u in rows]
+
+
+def persist(db,mid,changes,kind,memo,impact,undo=None):
+    schema(db)
+    for key,_,new in changes:
+        if len(key)==1:
+            db.execute('DELETE FROM p_cost_order WHERE mid=? AND sn=?',(mid,*key))
+            if new is not None:
+                db.execute('INSERT INTO p_cost_order VALUES(?,?,?)',(mid,*key,encode(new)))
+        else:
+            db.execute('DELETE FROM p_cost_detail WHERE mid=? AND sku=? AND since=?',(mid,*key))
+            if new is None:
+                db.execute('DELETE FROM p_cost WHERE mid=? AND sku=? AND since=?',(mid,*key))
+            else:
+                db.execute("""INSERT INTO p_cost(mid,sku,since,cents) VALUES(?,?,?,?)
+                  ON CONFLICT(mid,sku,since) DO UPDATE SET cents=excluded.cents""",(mid,*key,new['unit']))
+                if 'parts' in new:
+                    db.execute('INSERT INTO p_cost_detail VALUES(?,?,?,?)',(mid,*key,encode(new)))
+    db.execute('INSERT INTO p_cost_log(mid,stamp,kind,memo,changes,impact,undone) VALUES(?,?,?,?,?,?,?)',
+               (mid,dt.datetime.now(TZ).isoformat(timespec='seconds'),kind,memo,encode(changes),encode(impact),undo))
+
+
+def cost_orders(data,rates):
+    from aftercare import no_fulfilment
+    exempt=data.get('incremental',{}).get('care',{}).get('exempt',{})
+    sold=[r for r in data['sales'] if r.get('day') and r.get('sn')]
+    counts=Counter(r['sn'] for r in sold)
+    for x in sold:
+        sn,sku,qty,d=x['sn'],str(x.get('sku') or ''),x.get('qty'),x['day']
+        waived=counts[sn]==1 and x.get('status')!='成交估算' and no_fulfilment(exempt,sn,d,x.get('income'),qty)
+        locked=('发货前全额退款' if waived else '多行订单待分摊' if counts[sn]>1 else
+                'SKU 或件数待核' if not sku or type(qty)!=int or qty<=0 else
+                '待官方报表' if x.get('status')=='成交估算' else '')
+        override=rates.orders.get(sn)
+        total=0 if waived else rates.resolve(sn,sku,d,qty)
+        if counts[sn]>1:total=None
+        yield x,dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
+
+
+def build_book(data,rates,log):
+    catalog={}
+    for x in data.get('catalog',[])+data['sales']:
+        if not x.get('sku'):continue
+        sku=str(x['sku'])
+        entry=catalog.setdefault(sku,dict(sku=sku,name='',spec=''))
+        entry['name']=entry['name'] or x.get('name') or x.get('goods') or ''
+        entry['spec']=entry['spec'] or x.get('spec') or ''
+    for sku in rates.prices:
+        catalog.setdefault(sku,dict(sku=sku,name='历史商品',spec=''))
+    rows=sorted((row for _,row in cost_orders(data,rates)),key=lambda r:(r['day'],r['sn']),reverse=True)
+    touched=set()
+    undone={x['undo'] for x in log if x['undo']}
+    for event in log:
+        keys={tuple(c[0]) for c in event['changes']}
+        event['canUndo']=not event['undo'] and event['id'] not in undone and not keys.intersection(touched) and all(
+            rates.get(key)==new for key,_,new in event['changes'])
+        if not event['undo'] and event['id'] not in undone:touched.update(keys)
+    return dict(today=data['today'],catalog=list(catalog.values()),orders=rows,versions=dict(rates.prices),log=log)
+
+
+def changes_for(payload,book,rates):
+    action=payload.get('op')
+    require(action in ('set','import','adjust','order','undo'),'未知成本操作')
+    known={r['sku'] for r in book['catalog']}
+    changes=[]
+    if action=='undo':
+        event=next((e for e in book['log'] if e['id']==payload.get('event') and e['canUndo']),None)
+        require(event,'记录已撤销或有更新的变更，请刷新历史记录')
+        return [[key,new,old] for key,old,new in event['changes']]
+    if action=='order':
+        sn=payload.get('sn')
+        order=next((r for r in book['orders'] if r['sn']==sn),None)
+        require(order and not order['locked'],'仅可核算已匹配且有正式报表的单行订单')
+        new=dict(sku=order['sku'],qty=order['qty'],day=order['day'])
+        if payload.get('mode')=='actual':
+            new['total']=money(payload.get('total'))
+        elif payload.get('mode')=='ship':
+            dispatch=valid_date(payload.get('dispatch'))
+            require(order['day']<=dispatch<=book['today'],'发货日须在成交日和今天之间')
+            require(rates.version(order['sku'],dispatch)[1],'发货日没有可用成本，请先补录')
+            new['dispatch']=dispatch
+        else:
+            require(payload.get('mode')=='default','请选择核算依据')
+            new=None
+        require(new!=rates.get([sn]),'此订单的核算依据未改变')
+        return [[[sn],rates.get([sn]),new]]
+    rows=payload.get('rows')
+    require(type(rows)==list and 0<len(rows)<=LIMIT,'每次请选择或导入 1 至 2000 行')
+    seen=set()
+    for i,row in enumerate(rows,1):
+        try:
+            require(type(row)==dict,'成本行格式错误')
+            sku=row.get('sku')
+            require(type(sku)==str and sku in known,'本店未找到该 SKU，请检查是否被 Excel 改为科学计数法')
+            day=valid_date(row.get('day'))
+            require((sku,day) not in seen,'同一 SKU 和生效日重复')
+            seen.add((sku,day))
+            key=[sku,day]
+            old=rates.get(key)
+            if action=='adjust':
+                require(payload.get('target') in ('purchase','all'),'请选择要调整的金额')
+                new=adjusted(rates.version(sku,day)[1],payload.get('percent'),payload['target'])
+            else:
+                new=make_rate(row)
+            require(new['unit']+new['fixed']<=10000000000,'金额超出范围')
+            if old!=new:changes.append([key,old,new])
+        except ValueError as e:
+            raise ValueError(f'第 {i} 条成本记录，{e}') from e
+    require(changes,'没有需要保存的变化')
+    return changes
+
+def preview(book,rates,changes):
+    affected=[]
+    for key,old,new in changes:
+        rates.put(key,new)
+    for order in book['orders']:
+        if order['locked'] not in ('','待官方报表'):continue
+        cost=rates.resolve(order['sn'],order['sku'],order['day'],order['qty'])
+        if cost!=order['cost']:
+            affected.append([order['day'],order['sn'],order['cost'],cost])
+    paired=[(old,new) for _,_,old,new in affected if old is not None and new is not None]
+    added=[v for _,_,old,v in affected if old is None]
+    return dict(orders=len(affected),first=affected[-1][0] if affected else None,
+                last=affected[0][0] if affected else None,delta=sum(y-x for x,y in paired),
+                compared=len(paired),filled=len(added),filledCost=sum(added),
+                removed=sum(1 for r in affected if r[-1] is None),examples=affected[:10],
+                replaced=sum(len(key)==2 and old is not None and new is not None for key,old,new in changes))
+
+
+def handle(folder,mid,payload=None):
+    """Validate a preview again while holding the same shop lock and an SQLite writer lock."""
+    import profit_store
+    folder=Path(folder)
+    commit=payload is not None and payload.get('action')=='commit'
+    uri=(folder/'pdd.db').resolve().as_uri()+('?mode=rw' if commit else '?mode=ro')
+    with closing(sqlite3.connect(uri,uri=True,timeout=5)) as db, db:
+        db.execute('BEGIN IMMEDIATE' if commit else 'BEGIN')
+        require(shop(db)==mid,'店铺信息已变化，请重新打开')
+        data=profit_store.data(folder,mid)
+        rates=Rates.from_db(db,mid)
+        log=journal(db,mid)
+        book=build_book(data,rates,log)
+        book['revision']=digest([mid,book['today'],book['catalog'],book['orders'],book['versions'],
+                                 log[0]['id'] if log else 0])
+        if payload is None:return book
+        require(payload.get('revision')==book['revision'],'成本或订单已更新，请刷新后重新预览')
+        require(payload.get('action') in ('preview','commit'),'需要先预览再确认')
+        memo=payload.get('memo','')
+        require(type(memo)==str and len(memo)<=100,'备注最多 100 字')
+        changes=changes_for(payload,book,rates)
+        impact=preview(book,rates,changes)
+        op=payload['op']
+        undo=payload.get('event') if op=='undo' else None
+        ticket=digest([mid,book['revision'],op,memo,changes,impact,undo])
+        if not commit:
+            return dict(impact=impact,ticket=ticket,changes=changes)
+        require(payload.get('ticket')==ticket,'预览结果已失效，请重新核对')
+        persist(db,mid,changes,op,memo,impact,undo)
+        return dict(saved=len(changes),impact=impact)

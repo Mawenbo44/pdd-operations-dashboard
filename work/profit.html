@@ -103,7 +103,7 @@ function catalog() {
   const scope=$('skuScope').value, missing=new Map();
   for(const r of D.sales) {
     if(!r.day || (scope==='month' ? r.day.slice(0,7)!==D.today.slice(0,7) : !range(r.day)))continue;
-    if(!r.sku || cost(r.sku,r.day)?.cents!=null)continue;
+    if(!r.sku || r.resolvedCost!=null)continue;
     const m=missing.get(r.sku)||{qty:0,first:r.day};
     m.qty+=r.qty||0;if(r.day<m.first)m.first=r.day;missing.set(r.sku,m);
   }
@@ -119,7 +119,7 @@ function details() {
   if (!D) return;
   const t = $('which').value, q = $('lookup').value.trim(), sale = ['sales','allorders','unpriced'].includes(t);
   const filtered = sale
-    ? D.sales.filter(r => t==='allorders' || (range(r.day) && (t!=='unpriced' || cost(r.sku,r.day)?.cents == null)))
+    ? D.sales.filter(r => t==='allorders' || (range(r.day) && (t!=='unpriced' || r.resolvedCost == null)))
     : D.refunds.filter(r => t==='pending' ? r.status==='退款成功' && !r.day : t==='allrefs' || range(r.day));
   const list = filtered.filter(r => [r.sn,r.ref,r.sku].join(' ').includes(q)).sort((a,b) => (b.day||'').localeCompare(a.day||''));
   const max = Math.max(1,Math.ceil(list.length/50));

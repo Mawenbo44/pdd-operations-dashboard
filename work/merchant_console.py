@@ -187,10 +187,8 @@ def item_tables(folder,mid,tables,data):
     purchased=defaultdict(list)
     for x in orders+extra:
         purchased[x[1]].append(x)
-    versions=defaultdict(list)
-    for v in data['costs']:
-        if type(v.get('cents')) is int:versions[str(v['sku'])].append((v['since'],v['cents']))
-    for costs in versions.values():costs.sort(reverse=True)
+    from cost_book import Rates
+    rates=Rates(data['costs'],data.get('costSettings'))
     orderRows=[]
     exempt=data['incremental'].get('care',{}).get('exempt',{})
     associated=defaultdict(list)
@@ -199,10 +197,9 @@ def item_tables(folder,mid,tables,data):
     for x in orders+extra:
         d,sn,gid,sku,qty=x[:5]
         sale=sales.get(str(sn),{})
-        unit=next((price for start,price in versions[str(sku)] if d and start<=d),None)
-        cost=unit*qty if unit is not None and type(qty) is int and qty>0 else None
         unique=len(purchased[sn])==1
-        waived=unique and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
+        cost=rates.resolve(sn,sku,d,qty) if unique else None
+        waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
         if waived:cost=0
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']

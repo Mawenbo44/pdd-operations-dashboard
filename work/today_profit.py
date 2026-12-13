@@ -4,6 +4,7 @@ import datetime as dt
 import json
 
 from profit_calc import TZ, cents, known_sum
+from aftercare import no_fulfilment
 from incremental_profit import financials, sku_mapping
 from profit_store import connect, has_table, shop
 
@@ -59,8 +60,8 @@ def snapshot():
             raise ValueError('今日快照无效，请重新刷新')
         orders, exact, duplicates = current_orders(db, mid, day, items)
         mapping = sku_mapping(db, mid)
-        costs = dict(db.execute('select sku,cents from p_cost where mid=? and since<=? order by since',
-                                (mid, day)))
+        from cost_book import Rates
+        costs = Rates.from_db(db,mid)
         fee_row = db.execute('select cents from p_fee where mid=? and day=?', (mid, day)).fetchone()
         fee = cents(fee_row[0], signed=True) if fee_row else None
         refunds = db.execute('select cents,status from p_ref where mid=? and day=?', (mid, day)).fetchall()
@@ -81,12 +82,14 @@ def snapshot():
         else:
             income += amount
         qty = item.get('qty')
+        if sn in exact and no_fulfilment(finance.get('care',{}).get('exempt',{}),sn,day,amount,qty):
+            continue
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
-        elif cents(costs.get(sku)) is None:
+        elif (total:=costs.resolve(sn,sku,day,qty)) is None:
             missing += qty
         else:
-            cost += costs[sku] * qty
+            cost += total
 
     gaps = []
     if duplicates:

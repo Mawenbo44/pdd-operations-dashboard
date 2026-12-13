@@ -1,0 +1,70 @@
+#toolbar.costpage .tools{display:none}
+.cb-head,.cb-head>div,.cb-tools,.cb-shoplabel,.cb-actions,.cost-link{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.cb-head,.cost-link{justify-content:space-between;background:white;border:1px solid var(--line);border-radius:var(--r);padding:12px 18px}
+.cb-head select{font-weight:550;color:var(--green)}
+.cb-head small,.cb-grid small,.cb-form small,.cb-diff small,.cb-metric small,.cb-note,#cbSelected,.cost-link span{font-size:12px;color:var(--sub)}
+.cb-shops,.cb-metrics,.cb-import{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px}
+.cb-shops button{padding:18px;justify-content:flex-start;min-width:0}
+.cb-shops b{white-space:normal;overflow-wrap:anywhere}
+.cb-shops span{margin-left:auto;display:flex;align-items:center;color:var(--green);font-size:13px}
+.cb-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cb-metric{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:15px 18px;white-space:normal;text-align:left;border-color:var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.cb-metric span{font-size:13px;color:var(--sub)}
+.cb-metric b{font-size:24px;font-weight:620;line-height:1.4}
+.cb-tools{gap:8px}
+.cb-tools input{width:224px}
+.cb-note{margin:0 0 14px}
+.cb-grid td,.cb-grid th{padding:12px 10px}
+.cb-grid input[type=checkbox]{min-height:0;width:16px;height:16px;accent-color:var(--green);cursor:pointer}
+.cb-grid td:last-child,.cb-grid th:last-child{position:sticky;right:0;box-shadow:-4px 0 5px -4px #1e463c26}
+.cb-grid td:last-child{background:white}
+.cb-grid button+button{margin-left:12px}
+.cb-grid small,.cb-form small,.cb-diff small{display:block;margin-top:3px}
+.cb-grid small,.cb-product{max-width:clamp(200px,21vw,320px);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
+.cb-product{font-weight:550}
+.cb-import>div{border:1px solid var(--line);border-radius:12px;padding:20px;min-width:0}
+.cb-import p{color:var(--sub);margin:12px 0 18px}
+.cb-import input{display:block;margin-bottom:10px;width:100%}
+.cb-import+.hint{margin:16px 0 0}
+.cb-shoplabel{color:var(--green);font-weight:600;padding:10px 14px;background:var(--greenlight);border-radius:8px;margin-bottom:16px}
+.cb-form,.cb-form fieldset,.cb-daily{display:grid;gap:15px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.cb-form label{display:grid;grid-template-columns:minmax(84px,1fr) minmax(0,2fr);align-items:center;gap:10px}
+.cb-form label>*{width:100%;min-width:0}
+.cb-form strong,.cb-diff,.cb-shoplabel{overflow-wrap:anywhere}
+.cb-form fieldset{border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--light)}
+#cbDetail label{grid-template-columns:3em minmax(0,1fr) 82px}
+#cbDetail small{text-align:center}
+#details #cbSum{color:var(--green);text-align:right;font-weight:600}
+#details .cb-form p{font-size:13px;margin:0}
+#details .loss[role=alert],#cbWarn{color:var(--red);overflow-wrap:anywhere}
+.cb-form [role=alert]:empty,#cbPreview [role=alert]:empty{display:none}
+.cb-actions,.cb-form button[type=submit]{position:sticky;bottom:0}
+.cb-actions{background:white;justify-content:flex-end;padding:14px 0;margin-top:12px}
+.cb-daily{gap:0}
+.cb-daily label{grid-template-columns:minmax(0,1fr) 104px;border-top:1px solid var(--line);padding:12px 0}
+.cb-daily .cb-product,.cb-daily small{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.cb-diff{display:grid;gap:4px;border-top:1px solid var(--line);padding:12px 0}
+.cb-diff b,#cbPreview summary{color:var(--green)}
+.cb-diff p{margin:0}
+#cbPreview summary,.cb-examples summary{cursor:pointer;margin:12px 0}
+#cbPreview .cb-note{margin:12px 0}
+@media(max-width:1080px){
+ .cb-metrics{gap:8px}
+ .cb-metric{padding:12px}
+ .cb-metric b{font-size:21px}
+ .cb-tools{max-width:100%}
+}
+@media(max-width:760px){
+ .cb-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .cb-head,.cost-link{padding:12px}
+ .cb-head>div{flex:1 1 100%}
+ .cb-head select{flex:1;min-width:0}
+ .cb-tools input{width:100%}
+ .cb-tools button{font-size:13px;padding:5px 8px}
+ .cb-tools #cbSelected{width:100%}
+ .cb-grid td:last-child,.cb-grid th:last-child{position:static;box-shadow:none}
+ .cb-grid th:last-child{position:sticky;right:auto}
+ .cb-grid td{max-width:220px}
+ .cb-form label{gap:6px}
+ .cb-form fieldset{padding:10px}
+}

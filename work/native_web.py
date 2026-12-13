@@ -94,6 +94,8 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Content-Type",kind)
         if kind=='application/zip':
             self.send_header("Content-Disposition",'attachment; filename="shop-reports.zip"')
+        if kind.endswith('spreadsheetml.sheet'):
+            self.send_header("Content-Disposition",'attachment; filename="sku-costs.xlsx"')
         self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
@@ -119,6 +121,10 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(403)
         if role!='owner' and path in ('/accounts/add','/accounts/remove','/accounts/legacy','/accounts/manage'):
             return self.send_error(403)
+        if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css'):
+            suffix=path.rsplit('.',1)[1]
+            return self.send(200,Path(__file__).with_name('costs.'+suffix).read_bytes(),
+                             ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
         if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
             if path in ('/','/accounts'):path='/desk'
             asset,mime={'/desk':('desk.html','text/html'),'/desk/app.css':('desk.css','text/css'),
@@ -186,6 +192,35 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(404)
         if post and (role=='viewer' or (endpoint=='/profit/save' and role!='owner')):
             return self.send_error(403)
+        if endpoint in ('/desk/costs','/desk/costtemplate'):
+            if role!='owner':return self.send_error(403)
+            if post and (endpoint!='/desk/costs' or self.headers.get('Origin')!=ORIGIN
+                         or self.headers.get('X-Dashboard')!='sync'):return self.send_error(403)
+            try:
+                import cost_book,cost_sheet
+                payload=None
+                if post:
+                    length=int(self.headers.get('Content-Length','0'))
+                    if not 0<length<=1000000:raise ValueError('文件过大，请分批导入')
+                    payload=json.loads(self.rfile.read(length))
+                    if not isinstance(payload,dict):raise ValueError('请检查提交内容')
+                folder=accounts.BASE/key
+                with accounts.account_operation(folder):
+                    row=accounts.get(key)
+                    if row['status']!='ready' or row['workspace']!=workspace:return self.send_error(404)
+                    mid=int(row['mall'])
+                    if payload and payload.get('op')=='import':
+                        payload['rows']=cost_sheet.decode(payload.pop('file',''),mid)
+                    result=cost_book.handle(folder,mid,payload)
+                    if endpoint=='/desk/costtemplate':
+                        return self.send(200,cost_sheet.template(result,mid),
+                            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json')
+            except (ValueError,TypeError,KeyError,OverflowError) as err:
+                msg=str(err) if type(err)==ValueError else '请检查成本表、日期与金额'
+                return self.send(400,json.dumps({'error':msg}),'application/json')
+            except (OSError,sqlite3.Error):
+                return self.send(503,'{}','application/json')
         if post and endpoint in ('/desk/care','/desk/purpose'):
             if role!='owner' or self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Dashboard")!="sync":
                 return self.send_error(403)
@@ -236,17 +271,27 @@ class Gateway(BaseHTTPRequestHandler):
             count = int(self.headers.get("Content-Length","0"))
             if not 0 <= count <= 8192:
                 return self.send_error(413)
+            body=self.rfile.read(count) if post else None
+            if post and endpoint=='/profit/save':
+                obj=json.loads(body)
+                if not isinstance(obj,dict):return self.send_error(400)
+                if obj.get('kind')=='cost':
+                    return self.send(400,json.dumps({'error':'请到新版财务管理 → 成本管理预览并保存'}),'application/json')
             account_url = urlsplit(accounts.open_account(key))
             port = account_url.port
             conn = http.client.HTTPConnection("127.0.0.1",port,timeout=30)
             try:
                 headers = {"Origin": f"http://127.0.0.1:{port}", "X-Dashboard":"sync","Content-Type":"application/json"}
-                conn.request(self.command,endpoint,self.rfile.read(count) if post else None,headers)
+                conn.request(self.command,endpoint,body,headers)
                 response = conn.getresponse()
                 body = response.read()
                 kind = response.getheader("Content-Type","application/octet-stream")
                 if kind.startswith("text/html") and response.status == 200:
                     body = web_html(body.decode(),"/shop/"+key,port)
+                    if endpoint=='/profit':
+                        body=body.replace('<section id="costs">',
+                            '<section id="costs"><h2>SKU 成本</h2><a href="/desk?page=costs&amp;shop='+key+
+                            '">进入本店成本管理，查看并调整成本</a></section><section hidden>',1)
                 self.send(response.status,body,kind)
             finally:
                 conn.close()

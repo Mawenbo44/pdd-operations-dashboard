@@ -288,9 +288,8 @@ def summarize(cache, db):
         elif kind != '提现':
             d['unclassified'] = True
 
-    costs = defaultdict(list)
-    for sku, since, price in db.execute('select sku,since,cents from p_cost where mid=? order by since desc',(mid,)):
-        costs[str(sku)].append((since, cents(price)))
+    from cost_book import Rates
+    costs = Rates.from_db(db,mid)
     mapping = sku_mapping(db, mid)
     sales = {}
     for sn, (date, amount, gid, spec, qty) in cache['sales'].items():
@@ -304,6 +303,7 @@ def summarize(cache, db):
         if date in days or sn in sales or sn in received:
             if sn in sales and sales[sn][4] and date in days:
                 days[date]['gaps'].append('订单号重复')
+                days[date]['omit']=True
             sales[sn] = date, amount, sku, qty, True
     # Group receipts on the day money arrived, independently of the sale-day
     # income below. Split payments and vouchers can share one order.
@@ -331,13 +331,13 @@ def summarize(cache, db):
         if official and no_fulfilment(exempt,sn,date,amount,qty):
             d.setdefault('exempt',{})[sn]=exempt[sn]
             continue
-        price = next((v for since, v in costs[sku] if since <= date), None)
+        price = costs.resolve(sn,sku,date,qty)
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
             if sku and price is None and sku not in d['unpriced']:
                 d['unpriced'].append(sku)
         else:
-            d['cost'] += price * qty
+            d['cost'] += price
 
     spend = promotion_amounts(cache, db, today)
     fees = dict(db.execute('select day,cents from p_fee where mid=?', (mid,)))
@@ -379,7 +379,7 @@ def summarize(cache, db):
             gaps.append('账单与售后待核')
         d['spend'] = spend.get(date)
         if date in cache.get('multi_days',()):
-            d['income']=None
+            d['income']=d['cost']=None
             gaps.append('多商品金额分摊待核')
         account=cache.get('account_days',{}).get(date)
         report_spend=cache.get('daily_ads',{}).get(date)
