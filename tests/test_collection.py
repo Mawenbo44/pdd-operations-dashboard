@@ -241,6 +241,25 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.scalar('SELECT count(*) FROM detail_daily'),1)
         self.assertEqual(self.scalar('SELECT count(*) FROM detail_coverage'),61)
 
+    def test_shop_refresh_reuses_closed_reports_but_still_fetches_today(self):
+        today=dt.datetime.now(collector.TZ).date()
+        yesterday=today-dt.timedelta(days=1)
+        old=yesterday-dt.timedelta(days=1)
+        with patch.dict(collector.os.environ,PDD_ACCOUNT_DIR='test'), \
+             patch.object(collector,'connect_shop',return_value=(Mock(),1)), \
+             patch.object(collector.DS,'connect',return_value=self.c), \
+             patch.object(collector,'catalog',return_value=([],[],True)), \
+             patch.object(collector.DS,'save_catalog',return_value=True), \
+             patch.object(collector,'reconciled_daily',side_effect=[{old},{yesterday}]), \
+             patch.object(collector,'_daily_windows',return_value={yesterday:'partial',today:'partial'}) as daily_read, \
+             patch('business_ledger.closed_ad_reports',return_value={str(yesterday),str(old)}), \
+             patch.object(collector,'_promotion_days',return_value=({today:'complete'},0)) as ad_read:
+            result=collector.collect_one(self.shop,yesterday,today,backfill_days=2)
+        self.assertEqual(daily_read.call_args.args[4],{yesterday,today})
+        self.assertEqual(ad_read.call_args.args[4],{today})
+        self.assertEqual(result['sections']['daily']['pending'],[str(today)])
+        self.assertTrue(result['ok'])
+
     def test_daily_list_excluding_query_date_has_no_boundary_holes(self):
         days = {DAY-dt.timedelta(days=i) for i in range(90)}
         def exclusive(cdp,shop,path,body,validate):

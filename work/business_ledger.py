@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 TZ = dt.timezone(dt.timedelta(hours=8))
+CASH_COOLDOWN = dt.timedelta(hours=12)
 
 
 def connect(folder, readonly=False):
@@ -113,8 +114,18 @@ def allow_cash(folder,mid):
     if not (Path(folder)/'collection.db').is_file():return
     with closing(connect(folder)) as db:
         row=db.execute("select status,stamp from source_state where mid=? and source='bills'",(mid,)).fetchone()
-        if row and row[0]=='denied' and dt.datetime.now(TZ)-dt.datetime.fromisoformat(row[1])<dt.timedelta(hours=12):
+        if row and row[0]=='denied' and dt.datetime.now(TZ)-dt.datetime.fromisoformat(row[1])<CASH_COOLDOWN:
             raise CashDenied('资金中心上次拒绝访问，等待下一轮授权检查')
+
+
+def cash_recovered(folder,mid):
+    """A successful quick sync can restore access before the next full job."""
+    if not (Path(folder)/'collection.db').is_file():return
+    now=dt.datetime.now(TZ)
+    with closing(connect(folder)) as db,db:
+        db.execute("""update source_state set status='ok',stamp=?,msg=''
+            where mid=? and source='bills' and status='denied' and datetime(stamp)<=datetime(?)""",
+            (now.isoformat(timespec='seconds'),mid,(now-CASH_COOLDOWN).isoformat(timespec='seconds')))
 
 
 def category(kind,detail,text):
@@ -141,6 +152,25 @@ def verified_days(db,mid,source):
     return {day:ts for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
         where s.mid=? and s.source=? and s.status='complete' and s.n=(
         select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))}
+
+
+def closed_ad_reports(folder,mid,today,*,goods=False):
+    """Skip duplicate list requests only. Never write exports into the live snapshot."""
+    if not folder or not (Path(folder)/'collection.db').is_file():return set()
+    try:
+        with closing(connect(folder,True)) as db:
+            db.execute('begin')
+            days={r[0] for r in db.execute("""select p.day from promotion_report p
+                join ad_performance a on a.mid=p.mid and a.day=p.day and a.digest=p.digest
+                where p.mid=? and p.day<? and date(p.checked,'+8 hours')>p.day
+                and typeof(p.amount)='integer' and p.amount>=0 and length(p.digest)>0""",(mid,str(today)))}
+            if goods:
+                from promotion_goods import valid_days
+                days.intersection_update(valid_days(db,mid))
+            return days
+    except sqlite3.Error:
+        # The first sync can run before the export tables have been created.
+        return set()
 
 
 def ad_days(db,mid):

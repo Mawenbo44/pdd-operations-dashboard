@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from collect_details import CM, CDP, _mms_call, find_pdd_page, resolve_mall_id, unwrap
 from incremental_profit import TZ, day_of, read_cache, save_cache, midnight
+from business_ledger import CashDenied, cash_recovered, closed_ad_reports
 
 def require(condition, message):
     if not condition:
@@ -63,7 +64,7 @@ def select_day(page, day):
     raise ValueError('资金中心日历超出可选范围')
 
 def read_bills(port, mid, start, end, *, detail=None):
-    from business_ledger import allow_cash,mark,CashDenied
+    from business_ledger import allow_cash,mark
     folder=os.getenv('PDD_ACCOUNT_DIR')
     if folder:allow_cash(folder,mid)
     from playwright.sync_api import sync_playwright
@@ -226,7 +227,8 @@ def collect_ads(cdp,directory,cache,today,days,last):
              and type(ads.get(d)) is int and ads[d]>=0}
     for d in final:
         ads.pop(d,None)
-    missing = days - ready - final
+    # Only enrich() reads the official amounts. A skipped day is not a verified live zero.
+    missing = days - ready - final - closed_ad_reports(directory,mid,today)
     for i,day in enumerate(sorted(missing,reverse=True)[:PROMOTION_BACKFILL_LIMIT]):
         try:
             if i:
@@ -275,6 +277,10 @@ def collect(directory, mid, port, cache_dir=None):
             for start,end in windows(days-covered):
                 try:
                     reader(start,end)
+                except CashDenied:
+                    if key!='bill_days':raise
+                    errors.append('实时资金访问受限，历史账单单独核验')
+                    break
                 except Exception:
                     errors.append(f'{label} {start} 至 {end} 待补采')
                     break
@@ -290,6 +296,12 @@ def collect(directory, mid, port, cache_dir=None):
         resolve_mall_id(cdp, [], mid)
         cache.update(through=str(today),stamp=dt.datetime.now(TZ).isoformat(timespec='seconds'),errors=errors)
         save_cache(destination,cache)
+        if destination==directory and str(today) in cache['bill_days']:
+            try:
+                cash_recovered(directory,mid)
+            except (OSError,sqlite3.Error):
+                # Never invalidate a verified, published cache for a status write.
+                pass
         return cache
     finally:
         cdp.close()

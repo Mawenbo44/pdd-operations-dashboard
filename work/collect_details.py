@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import math
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import time
@@ -251,7 +252,7 @@ def _promotion_days(cdp, shop, mid, c, days):
     today = dt.datetime.now(TZ).date()
     for i,day in enumerate(sorted(days,reverse=True)):
         try:
-            if i and day < today-dt.timedelta(days=1):
+            if i:
                 time.sleep(1.3)
             rows = promotions(cdp,shop,mid,day,day,
                               include_creatives=day >= today-dt.timedelta(days=1))
@@ -276,6 +277,18 @@ def _promotion_days(cdp, shop, mid, c, days):
     return states, count
 
 
+def reconciled_daily(c,mid):
+    """Use only independent evidence already accepted by the dashboard."""
+    folder=os.getenv('PDD_ACCOUNT_DIR')
+    if not folder:return set()
+    import trade_proof
+    try:
+        return {dt.date.fromisoformat(d) for d,item in trade_proof.lookup(c,folder,mid).items()
+                if item.get('complete')}
+    except (sqlite3.Error,ValueError,KeyError,TypeError,OSError):
+        return set()
+
+
 def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
     c = DS.connect()
     result = dict(shop=shop['name'],mall_id=shop.get('mall_id'),sections={})
@@ -294,8 +307,16 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
                     result['sections'][kind] = dict(ok=complete,rows=len(rows),skus=len(skus))
                 else:
                     days = DS.pending_days(c,mid,kind,start,end,backfill_days,gaps_only=backfill)
+                    if kind=='daily' and backfill_days:
+                        days -= {day for day in reconciled_daily(c,mid) if day<start}
                     remaining = 0
                     if kind=='promotion':
+                        if not backfill and os.getenv('PDD_ACCOUNT_DIR'):
+                            # A manual list backfill still requests list data explicitly.
+                            from business_ledger import closed_ad_reports
+                            verified = closed_ad_reports(os.environ['PDD_ACCOUNT_DIR'],mid,
+                                                         dt.datetime.now(TZ).date(),goods=True)
+                            days = {day for day in days if str(day) not in verified}
                         # New dates first, then retry the least recently attempted.
                         # A permanently unavailable day cannot block older gaps.
                         due = sorted((d for d in days if backfill or d<start),reverse=True)
@@ -311,6 +332,10 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
                     scope = f'{min(days)} 至 {end}，本次请求 {len(days)} 天'
                     if kind=='daily':
                         states = _daily_windows(cdp,shop['name'],mid,c,days,end)
+                        # Recheck against the new snapshot, never reuse pre-refresh proof.
+                        if any(s=='partial' for s in states.values()):
+                            for day in reconciled_daily(c,mid):
+                                if states.get(day)=='partial':states[day]='complete'
                         count = sum(s=='complete' for s in states.values())
                     else:
                         states,count = _promotion_days(cdp,shop['name'],mid,c,days)

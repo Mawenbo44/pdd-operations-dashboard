@@ -73,6 +73,24 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(daily_sync.refresh('a'*32),'busy')
             self.assertEqual(req.call_count,1)
 
+    def test_shop_status_must_match_the_completed_run(self):
+        import merchant_console
+        folder=self.db.parent
+        snapshot=dict(revision=3,busy=False,ok=False,failed=['A'],finished='end',message='short')
+        info=dict(snapshot,message='explanation',notices=['notice'])
+        shop=dict(status='ready',id=folder.name,mall=5,label='demo')
+        with patch.object(serve_dashboard.account_manager,'BASE',folder.parent), \
+             patch.object(serve_dashboard.account_manager,'get',return_value=shop), \
+             patch.object(merchant_console,'fetch',return_value=dict(sync=info)) as fetch:
+            view=serve_dashboard.status_view(snapshot,folder)
+            self.assertEqual(view['message'],'explanation')
+            self.assertEqual(snapshot['message'],'short')
+            fetch.assert_called_once_with(folder.resolve(),5,'demo','summary')
+            for k,v in [('revision',4),('finished','other'),('failed',['B']),('busy',True)]:
+                self.assertEqual(serve_dashboard.status_view(dict(snapshot,**{k:v}),folder)['message'],'short')
+            shop['id']='another'
+            self.assertEqual(serve_dashboard.status_view(snapshot,folder),snapshot)
+
     def test_overview_no_partial_totals(self):
         rows=[dict(id=k*32,status='ready',mall=i,label=k) for i,k in enumerate('ab')]
         def valid(n):

@@ -155,6 +155,24 @@ def sync_stages(full,only_today):
     message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
     finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)
 
+def status_view(snapshot,folder):
+    """Keep the job result intact if the read model is absent or from another run."""
+    if not folder or snapshot.get('busy') or snapshot.get('ok') is not False or not snapshot.get('failed'):
+        return snapshot
+    try:
+        import merchant_console
+        folder=Path(folder).resolve()
+        shop=account_manager.get(folder.name)
+        if shop['status']!='ready' or (account_manager.BASE/shop['id']).resolve()!=folder:return snapshot
+        sync=merchant_console.fetch(folder,int(shop['mall']),shop['label'],'summary')['sync']
+        if (sync.get('notices') and sync.get('finished')==snapshot.get('finished')
+                and sync.get('revision')==snapshot.get('revision') and sync.get('failed')==snapshot['failed']):
+            return dict(snapshot,message=sync['message'],notices=sync['notices'])
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,InvalidOperation):
+        pass
+    return snapshot
+
+
 def account_page(name):
     template=(ROOT/'work'/f'{name}.html').read_text(encoding='utf-8-sig')
     label=escape(os.getenv('PDD_ACCOUNT_LABEL','新店铺'))
@@ -193,7 +211,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,json.dumps({'error':'数据或店铺身份待核，请重新同步'}).encode(),'application/json')
         if self.path=='/profit': return self.reply(200,account_page('profit'),'text/html; charset=utf-8')
         if self.path=='/status':
-            with LOCK: body=json.dumps(state).encode()
+            with LOCK: snapshot=dict(state)
+            visible=status_view(snapshot,os.getenv('PDD_ACCOUNT_DIR'))
+            with LOCK:
+                body=json.dumps(visible if state==snapshot else state).encode()
             return self.reply(200,body,'application/json')
         self.send_error(404)
     def do_POST(self):

@@ -1,10 +1,43 @@
 import sys
+import datetime as dt
+import json
+import tempfile
 from pathlib import Path
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import operations_status as ops
 
 class OperationsStatus(unittest.TestCase):
+    def test_restrictions_are_not_history_or_zero(self):
+        now=dt.datetime(2026,12,14,14,tzinfo=ops.TZ)
+        bill=dict(status='denied',stamp=now.isoformat(),msg='资金中心拒绝访问（403），raw')
+        current=dict(day='2026-12-14',cash=None,spend=0)
+        closed=dict(day='2026-12-13',audit='核心核验通过',profit=None)
+        summary=dict(today=current['day'],days=[current,closed,dict(day='2026-12-12',audit='待核')])
+        def check(root,items,**changes):
+            sync=dict(dict(ok=False,busy=False,failed=['交易日报、商品和推广'],message='原始任务'),**changes)
+            ops.explain_sync(root,1,dict(summary,sync=sync),items,now)
+            return sync
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            key='/mms-gateway/venus/api/goods/promotion/v3/list#新店铺'
+            limited=dict(last_error='frequency: raw',cooldown_until=now.timestamp()+60)
+            (root/'health.json').write_text(json.dumps({key:limited}),encoding='utf8')
+            result=check(root,{'bills':bill})
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['failed'],['交易日报、商品和推广'])
+            for part in ('1/2 天','403','12-15 02:00:00','12-14 14:01:00','今日资金流水待核'):
+                self.assertIn(part,result['message'])
+            self.assertNotIn('raw',result['message'])
+            self.assertNotIn('推广消耗待核',result['message'])
+            for change in (dict(ok=True),dict(busy=True),dict(failed=['昨日交易与流量复查'])):
+                self.assertEqual(check(root,{'bills':bill},**change)['message'],'原始任务')
+            limited['cooldown_until']=now.timestamp()
+            (root/'health.json').write_text(json.dumps({key:limited}),encoding='utf8')
+            self.assertNotIn('notices',check(root,{}))
+            (root/'health.json').write_text('{',encoding='utf8')
+            self.assertNotIn('notices',check(root,{}))
+
     def test_aging_difference_and_refunds(self):
         def row(day,paid,refund):
             return [day,'sn',1200,paid,None,'未收货',None,None,'一致',refund,None,'核对']

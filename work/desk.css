@@ -1,4 +1,12 @@
 *{box-sizing:border-box}
+.sync-result{padding:14px 16px;margin:12px 0;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.sync-result header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sync-result header span{flex:none;font-size:13px;color:var(--orange);background:#fff3e0;border-radius:8px;padding:3px 9px}
+.sync-result ul{margin:10px 0;padding-left:18px;line-height:1.7}
+.sync-result li+li{margin-top:4px}
+.sync-result details{font-size:13px;color:var(--sub)}
+.sync-result summary{cursor:pointer;color:var(--green)}
+.sync-result details div{padding:4px 0 0 16px}
 :root{--ink:#172738;--sub:#637486;--mut:#8694a5;--line:#e3e8ed;--light:#f6f8fa;--green:#067568;--greenlight:#e3f4ef;--blue:#456ecd;--orange:#a15b14;--red:#c04b3a;--rail:205px;--shadow:0 2px 4px #25354f04;--r:14px;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft Yahei",Arial,sans-serif;color:var(--ink);background:#f4f6f8;font-variant-numeric:tabular-nums}
 body,p,h1,h2,h3,dl,dd,figure{margin:0}body{min-width:320px}
 a{color:var(--green);text-decoration:none}button,input,select{font:inherit;color:inherit}

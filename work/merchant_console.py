@@ -235,7 +235,7 @@ _gates=defaultdict(threading.Lock)
 
 
 def fingerprint(folder):
-    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json',aftercare.DB)
+    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json','health.json',aftercare.DB)
     def signature(path):
         try:
             stat=path.stat()

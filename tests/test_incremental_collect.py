@@ -47,6 +47,56 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(result['ads'],dict.fromkeys(self.days,0))
         self.assertEqual(result['errors'],[])
 
+    def test_official_ads_only_cover_the_matching_closed_shop_day(self):
+        import business_ledger as ledger, merchant_exports, promotion_goods
+        from contextlib import closing
+        with closing(ledger.connect(self.root)) as db,db:
+            merchant_exports.init(db)
+            promotion_goods.init(db)
+            for day in self.days:
+                db.execute("insert into promotion_report values(1,?,0,?,'proof')",(day,ledger.stamp()))
+                db.execute("insert into ad_performance(mid,day,digest) values(1,?,'proof')",(day,))
+                db.execute("insert into campaign_days values(1,?,0,0,0,?,'goods')",(day,ledger.stamp()))
+        self.ads.side_effect=RuntimeError('frequency: stop')
+        result=self.collect()
+        self.assertEqual(result['ad_failed'],[self.days[1]])
+        self.assertNotIn(self.days[0],result['ads'])
+        self.assertEqual(ledger.closed_ad_reports(self.root,1,self.today,goods=True),{self.days[0]})
+        self.assertFalse(ledger.closed_ad_reports(self.root,2,self.today))
+        with closing(ledger.connect(self.root)) as db,db:
+            db.execute('update campaign_days set n=1')
+        self.assertFalse(ledger.closed_ad_reports(self.root,1,self.today,goods=True))
+        self.assertEqual(ledger.closed_ad_reports(self.root,1,self.today),{self.days[0]})
+        with closing(ledger.connect(self.root)) as db,db:
+            db.execute("update ad_performance set digest='unmatched'")
+        self.assertFalse(ledger.closed_ad_reports(self.root,1,self.today))
+
+    def test_funds_denial_does_not_hide_order_or_refund_updates(self):
+        from business_ledger import CashDenied
+        self.bills.side_effect=CashDenied('sensitive')
+        result=self.collect()
+        self.assertEqual(result['order_days'],self.days)
+        self.assertEqual(result['refund_days'],self.days)
+        self.assertEqual(result['bill_days'],[])
+        self.assertEqual(result['errors'],['实时资金访问受限，历史账单单独核验'])
+
+    def test_verified_quick_sync_clears_only_expired_denial_for_this_shop(self):
+        from contextlib import closing
+        import business_ledger as ledger
+        for mid in (1,2):ledger.mark(self.root,mid,'bills','denied','denied')
+        with closing(ledger.connect(self.root)) as db:
+            def denied():
+                return [row[0] for row in db.execute("select mid from source_state where status='denied' order by mid")]
+            ledger.cash_recovered(self.root,1)
+            self.assertEqual(denied(),[1,2])
+            with db:db.execute("update source_state set stamp=?",(self.days[0]+'T00:00:00+08:00',))
+            self.bills.side_effect=ValueError('incomplete')
+            self.collect()
+            self.assertEqual(denied(),[1,2])
+            self.bills.side_effect=None
+            self.collect()
+            self.assertEqual(denied(),[2])
+
     def test_order_failure_preserves_cache_and_bills_still_publish(self):
         self.prior['sales'] = {'x':[self.days[0],1300,'g','s',1]}
         self.bills.return_value = {'b':[self.days[1],'x',1300,'交易收入','','']}

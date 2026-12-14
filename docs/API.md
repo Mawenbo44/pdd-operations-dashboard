@@ -37,7 +37,7 @@
 | `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表 |
 | `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |
 | `/desk/export` | 店主下载整店 ZIP 报表包。与浏览器导出当前筛选表格的范围不同 |
-| `/status` | 单店同步状态，配合汇总中的 `sync` 和执行历史判断结果 |
+| `/status` | 单店同步状态。部分完成时可带 `notices` 字符串列表，区分已结日核验、实时限制和今日缺项。缺少该字段时展示 `message`。原始 `ok`、`failed`、`revision` 不变 |
 | `/desk/costs`、`/desk/costtemplate` | 店主读取成本账本、下载 XLSX 模板 |
 
 | 分区 | `section` |

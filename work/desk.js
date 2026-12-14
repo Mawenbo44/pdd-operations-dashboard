@@ -692,14 +692,21 @@ document.addEventListener('visibilitychange',checkUpdates);
 window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 setInterval(checkUpdates,120000);
 $('applyUpdate').onclick=()=>load();
+function syncResult(label,v){
+ if(!v || typeof v==='string')return line(label,v||'等待读取');
+ if(v.busy||!v.notices?.length)return line(label,v.message||(v.busy?'同步中':'空闲'));
+ return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>部分完成</span></header>
+  <ul>${v.notices.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
+  <details><summary>查看未完整的步骤</summary>${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;
+}
 async function syncDialog(){
  const shops=chosen();
  if(!shops.length)return;
  dialog('同步店铺数据',`<p>范围为当前选中的 ${shops.length} 家店铺。快速更新近期订单与交易，全量对账会重新核对官方报表，补采用于检查资金、推广和流量缺口。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
  const jobs=$('jobs'),controls=$('jobcontrols');
  const status=new Map();
- const paint=()=>{jobs.innerHTML=shops.map(s=>line(s.label,status.get(s.id)||'等待读取')).join('')};
- const current=async()=>{let busy=false;await Promise.all(shops.map(async s=>{try{const v=await request('/shop/'+s.id+'/status');if(v.busy)busy=true;status.set(s.id,v.message||(v.busy?'同步中':'空闲'))}catch{status.set(s.id,'状态读取失败')}}));paint();return busy};
+ const paint=()=>{jobs.innerHTML=shops.map(s=>syncResult(s.label,status.get(s.id))).join('')};
+ const current=async()=>{let busy=false;await Promise.all(shops.map(async s=>{try{const v=await request('/shop/'+s.id+'/status');if(v.busy)busy=true;status.set(s.id,v)}catch{status.set(s.id,'状态读取失败')}}));paint();return busy};
  controls.onclick=async e=>{
   const job=e.target.dataset.job;if(!job||state.busy)return;
   state.busy=true;controls.hidden=true;

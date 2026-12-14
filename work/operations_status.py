@@ -1,9 +1,49 @@
 """Work queues and evidence timestamps for the merchant dashboard."""
 from contextlib import closing
 import datetime as dt
+import json
+from pathlib import Path
 import sqlite3
 
-from business_ledger import TZ,connect
+from business_ledger import TZ,connect,CASH_COOLDOWN
+
+
+def explain_sync(folder,mid,summary,sources,now):
+    """Annotate the latest incomplete job from independent shop-scoped evidence."""
+    sync=summary.get('sync',{})
+    if sync.get('busy') or sync.get('ok') is not False or not sync.get('failed') or sync.get('waiting'):
+        return
+    if sync['failed']==['昨日交易与流量复查']:return
+    notes=[]
+    if summary.get('needsLogin'):
+        notes.append('店铺授权需要检查，请在店铺管理中确认登录。')
+    bill=sources.get('bills')
+    if bill and bill['status']=='denied':
+        reason=next((str(code) for code in (403,401) if f'（{code}）' in bill['msg']),None)
+        title='实时资金访问受限'+(f'（{reason}）' if reason else '')
+        try:
+            until=dt.datetime.fromisoformat(bill['stamp']).astimezone(TZ)+CASH_COOLDOWN
+            title+=f'，{until:%m-%d %H:%M:%S} 后随下次同步复查' if until>now else '，下次同步复查'
+        except (ValueError,TypeError):pass
+        notes.append(title+'。')
+    try:
+        data=json.loads((Path(folder)/'health.json').read_text(encoding='utf8'))
+        item=data.get('/mms-gateway/venus/api/goods/promotion/v3/list#新店铺',{})
+        if str(item.get('last_error','')).startswith('frequency:'):
+            until=dt.datetime.fromtimestamp(item['cooldown_until'],TZ)
+            if until>now:
+                notes.append(f'推广列表限频，{until:%m-%d %H:%M:%S} 后可快速更新。')
+    except (OSError,AttributeError,TypeError,KeyError,ValueError,OverflowError):pass
+    if not notes:return
+    closed=[row for row in summary['days'] if row['day']<summary['today']]
+    if closed:
+        passed=sum(row.get('audit')=='核心核验通过' for row in closed)
+        notes.insert(0,f"截至 {max(row['day'] for row in closed)}，{passed}/{len(closed)} 天通过核心核验。")
+    live=next((d for d in summary['days'] if d['day']==summary['today']),None)
+    if live:
+        missing=[label for name,label in (('cash','资金流水'),('spend','推广消耗')) if live.get(name) is None]
+        if missing:notes.append('今日'+'、'.join(missing)+'待核，不计作零。')
+    sync.update(message='部分完成。'+''.join(notes),notices=notes)
 
 
 def backlog(table,today):
@@ -90,6 +130,7 @@ def source_health(folder,mid,summary,now=None):
         rows.append(['滚动订单导出',None,None,None,window['stamp'][:19].replace('T',' '),
                      '需核对' if window['status']=='error' else '沿用已核记录'])
         summary['orderWindow']=window['msg']
+    explain_sync(folder,mid,summary,sources,now)
     return dict(fields='来源 已覆盖天数 应覆盖天数 完整率% 最近记录时间 核验状态'.split(),rows=rows)
 
 
