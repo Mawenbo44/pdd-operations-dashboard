@@ -7,6 +7,14 @@ import sqlite3
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 CASH_COOLDOWN = dt.timedelta(hours=12)
+BILL_EXPORT_INTERVAL = dt.timedelta(hours=4)
+ORDER_EXPORT_INTERVAL = dt.timedelta(minutes=6)
+
+
+def next_request(when,interval):
+    at=dt.datetime.fromisoformat(when)
+    if at.tzinfo is None:raise ValueError('申请时间缺少时区')
+    return at.astimezone(TZ)+interval
 
 
 def connect(folder, readonly=False):

@@ -117,6 +117,25 @@ def needs_trade_refresh(folder,today):
         return True
 
 
+def needs_order_refresh(folder,today):
+    """A repair should recover a missing export, but never repeat a verified one."""
+    if not folder:return False
+    from contextlib import closing
+    import business_ledger as ledger
+    root=Path(folder).resolve()
+    account=account_manager.get(root.name)
+    if account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=root:
+        raise ValueError('订单补采店铺不符')
+    mid=int(account['mall'])
+    if not (root/'collection.db').is_file():return True
+    with closing(ledger.connect(root,True)) as db:
+        tables={x[0] for x in db.execute("select name from sqlite_master where type='table'")}
+        if not {'source_days','parts'}<=tables:return True
+        verified=ledger.verified_days(db,mid,'orders')
+        return any(verified.get(d,'')[:10]<=d for d in
+                   ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1)))
+
+
 def sync_stages(full,only_today):
     started=time.monotonic()
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
@@ -130,6 +149,8 @@ def sync_stages(full,only_today):
     job=journal(job_history.begin,mode)
     waiting=False
     queue=plan(today,full,only_today)
+    if full=='repair' and needs_order_refresh(folder,today):
+        queue.insert(0,('官方订单报表',['profit-refresh']))
     if full=='repair' and needs_trade_refresh(folder,today):
         day=str(today-dt.timedelta(days=1))
         queue.insert(0,('昨日交易补采',['details','--shop','新店铺','--start',day,'--end',day,'--backfill-days','0']))

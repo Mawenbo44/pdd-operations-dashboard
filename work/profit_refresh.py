@@ -4,21 +4,57 @@ import tempfile,re
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
-from profit_collect import DATA,TZ,CM
-from cdp_collect import CDP,find_pdd_page,resolve_mall_id
+from profit_collect import DATA,CM,connect_shop
 from profit_import import save_orders,read
+from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
+from contextlib import closing
 
-def report_range(text, now):
+def all_orders_response(response):
+    address=urlsplit(response.url)
+    if address.scheme!='https' or address.hostname!='mms.pinduoduo.com' or not address.path.endswith('/recentOrderList'):
+        return False
+    try:
+        query=response.request.post_data_json
+    except (TypeError,ValueError):
+        return False
+    return (isinstance(query,dict) and str(query.get('orderType'))=='0'
+            and str(query.get('afterSaleType',0))=='0')
+
+
+def query_orders(page):
+    # Some stores open with this tab active. Selecting it again emits no request.
+    # Initial page load can also return several different counts for the same period.
+    page.get_by_text('全部订单(近3个月)',exact=True).last.click(timeout=12000)
+    page.wait_for_timeout(1200)
+    with page.expect_response(all_orders_response,timeout=25000) as pending:
+        page.get_by_role('button',name='查询',exact=True).click(timeout=7000)
+    response=pending.value
+    if not response.ok:raise ValueError('全店订单列表请求未成功')
+    query=response.request.post_data_json
+    expected=response.json()['result']['totalItemNum']
+    if type(expected) is not int or expected<0:raise ValueError('全店笔数不符')
+    def when(value):
+        if type(value) is not int or value<=0:raise ValueError('缺少订单查询日期')
+        return dt.datetime.fromtimestamp(value/1000 if value>10**12 else value,TZ).replace(second=0,microsecond=0)
+    return expected,(when(query['groupStartTime']),when(query['groupEndTime']))
+
+
+def report_range(text, now, requested=None):
     """Only use a recent whole-store report; exclude both partial boundary days."""
     stamp = r'(\d{4}-\d\d-\d\d \d\d:\d\d)'
     generated = re.search(r'生成报表时间[：:]\s*'+stamp, text)
     window = re.search(r'拼单成功时间\s*'+stamp+r'\s*到\s*'+stamp,text)
-    if not generated or not window or not re.search(r'订单状态\s*全部\s*售后状态\s*全部',text):
+    if (not generated or not window or text.count('生成报表时间')!=1 or text.count('拼单成功时间')!=1
+            or not re.search(r'订单状态\s*全部\s*售后状态\s*全部',text)):
         raise ValueError('未确认本次订单报表的生成时间、日期或全店范围')
     if any(not re.search(label+r'\s*全部',text) for label in ('商品ID','订单编号')):
         raise ValueError('订单导出存在额外筛选')
     created = dt.datetime.fromisoformat(generated[1]).replace(tzinfo=TZ)
     start,end = (dt.datetime.fromisoformat(x).replace(tzinfo=TZ) for x in window.groups())
+    if requested is not None and (start,end)!=requested:
+        raise ValueError('订单导出和查询范围不一致')
+    if not 90<=(end.date()-start.date()).days<=93:
+        raise ValueError('全店订单导出未覆盖近三个月')
     if not -60 <= (now-created).total_seconds() <= 900 or not -60 <= (now-end).total_seconds() <= 1200:
         raise ValueError('官方报表已过期，未覆盖历史数据')
     lo,hi = start.date()+dt.timedelta(days=1),end.date()-dt.timedelta(days=1)
@@ -43,15 +79,14 @@ def refresh():
 
 
 def _refresh(shop,step):
- CM.ensure_chrome(shop)
  mid=shop['mall_id']
  port=shop['cdp_port']
  def identity():
-  c=CDP(find_pdd_page(port)['webSocketDebuggerUrl'])
-  try:resolve_mall_id(c,[],mid)
+  c,actual=connect_shop(shop)
+  try:
+   if int(actual)!=int(mid):raise ValueError('订单报表店铺不符')
   finally:c.close()
  identity()
- today=dt.datetime.now(TZ).date()
  with tempfile.TemporaryDirectory(dir=DATA) as name,sync_playwright() as pw:
   folder=Path(name)
   ctx=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}',timeout=25000).contexts[0]
@@ -80,18 +115,29 @@ def _refresh(shop,step):
    o.wait_for_timeout(1800)
    notice=o.locator('[data-testid="beast-core-modal"]:visible [data-testid*="close"]:visible')
    if notice.count()==1: notice.first.click(timeout=3000)
-   with o.expect_response(lambda r:urlsplit(r.url).path.endswith('/recentOrderList') and (r.request.post_data_json or {}).get('orderType')==0) as request:
-    click(o,'全部订单(近3个月)')
-   expected=request.value.json()['result']['totalItemNum']
+   step[0]='核对全店订单列表笔数'
+   expected,requested=query_orders(o)
    step[0]='打开批量导出并核验全店范围'
    click(o,'批量导出')
    o.get_by_text('批量导出订单',exact=True).wait_for()
-   if not re.search(r'订单状态\s*全部\s*售后状态\s*全部',o.locator('body').inner_text().split('批量导出订单')[-1]):raise ValueError('请核对订单报表是否为全部状态')
+   form=o.locator('body').inner_text().split('批量导出订单')[-1]
+   if (not re.search(r'订单状态\s*全部\s*售后状态\s*全部',form)
+           or not all(re.search(k+r'\s*(?:--|全部)',form) for k in ('订单编号','商品ID'))
+           or not all(x.strftime('%Y-%m-%d %H:%M') in form for x in requested)):
+    raise ValueError('请核对订单报表是否为全部状态')
    tip=o.get_by_text('我知道了',exact=True).last
    o.wait_for_timeout(750)
    if tip.is_visible():tip.click()
    step[0]='选择对账报表'
    click(o,'对账报表')
+   step[0]='检查订单导出间隔'
+   identity()
+   with closing(connect(DATA)) as db:
+    prev=db.execute("select stamp from source_state where mid=? and source='order_request'",(mid,)).fetchone()
+    if prev and dt.datetime.now(TZ)<next_request(prev[0],ORDER_EXPORT_INTERVAL):
+     raise ValueError('等待订单报表导出间隔')
+   from business_ledger import mark
+   mark(DATA,int(mid),'order_request','ok','')
    step[0]='等待平台生成报表'
    try:
     with ctx.expect_page(timeout=15000) as child:click(o,'生成报表')
@@ -105,7 +151,8 @@ def _refresh(shop,step):
    button=report.get_by_text('下载报表',exact=True).first
    step[0]='核验报表所属日期及筛选条件'
    card=button.locator('xpath=ancestor::*[contains(., "拼单成功时间") and contains(., "生成报表时间")][1]')
-   lo,hi=report_range(card.inner_text(),dt.datetime.now(TZ))
+   if urlsplit(report.url).hostname!='mms.pinduoduo.com':raise ValueError('订单报表页面已跳转')
+   lo,hi=report_range(card.inner_text(),dt.datetime.now(TZ),requested)
    step[0]='下载订单文件'
    download(report,button,'.csv')
    step[0]='读取订单文件'
@@ -123,7 +170,6 @@ def _refresh(shop,step):
     raise ValueError('已保留所有商品行。多行订单金额分摊待核，暂停覆盖正式实收')
    step[0]='核对并保存订单实收'
    save_orders(orders,lo,hi,int(mid))
-   from business_ledger import mark
    mark(DATA,int(mid),'order_window','ok','')
   finally:
    for p in reversed(pages):

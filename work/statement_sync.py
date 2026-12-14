@@ -6,7 +6,7 @@ import tempfile
 from urllib.parse import urlsplit
 import time
 
-from business_ledger import TZ,connect,dates,verified_days,stamp
+from business_ledger import TZ,connect,dates,verified_days,stamp,BILL_EXPORT_INTERVAL,next_request
 from merchant_exports import init,require,save_promotion,save_statement
 
 
@@ -113,7 +113,7 @@ def repair_closed_days(folder,cdp,mid,port,first,last):
         start,end=next(intervals(missing,30))
         now=dt.datetime.now(TZ)
         status=db.execute("select stamp from source_state where mid=? and source='export_request'",(mid,)).fetchone()
-        if status and now-dt.datetime.fromisoformat(status[0])<dt.timedelta(hours=4):
+        if status and now<next_request(status[0],BILL_EXPORT_INTERVAL):
             raise ValueError('等待账单生成，稍后再查')
         host='cashier.pinduoduo.com'
         with portal(cdp,mid,port,'对账中心',host) as page:

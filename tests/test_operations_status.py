@@ -8,6 +8,19 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import operations_status as ops
 
 class OperationsStatus(unittest.TestCase):
+    def test_bill_export_wait_is_independent_of_a_realtime_block(self):
+        now=dt.datetime(2026,12,14,15,tzinfo=ops.TZ)
+        pending=dict(status='ok',stamp=(now-dt.timedelta(hours=2)).isoformat(),msg='')
+        sources={'export_request':pending}
+        def run(now,bills):
+            sync=dict(busy=False,ok=False,failed=['推广、流量和资金补采'])
+            summary=dict(sync=sync,today='2026-12-14',days=[dict(day='2026-12-13')],coverage=dict(bills=bills))
+            with tempfile.TemporaryDirectory() as tmp:ops.explain_sync(tmp,1,summary,sources,now)
+            return sync.get('message','')
+        self.assertIn('12-14 17:00:00',run(now,0))
+        self.assertNotIn('17:00:00',run(now,1))
+        self.assertNotIn('17:00:00',run(now+dt.timedelta(hours=2),0))
+
     def test_hidden_order_gap_is_visible_even_without_realtime_restrictions(self):
         now=dt.datetime(2026,12,14,15,tzinfo=ops.TZ)
         sync=dict(ok=False,busy=False,failed=['官方订单报表'])

@@ -711,7 +711,7 @@ function syncResult(label,v){
 async function syncDialog(){
  const shops=chosen();
  if(!shops.length)return;
- dialog('同步店铺数据',`<p>范围为当前选中的 ${shops.length} 家店铺。快速更新近期订单与交易，全量对账会重新核对官方报表，补采用于检查资金、推广和流量缺口。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
+ dialog('同步店铺数据',`<p>已选 ${shops.length} 家店铺。快速更新近期订单与交易，补采缺口会检查订单报表、资金、推广和流量，全量对账会重新核对官方报表。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
  const jobs=$('jobs'),controls=$('jobcontrols');
  const status=new Map();
  const paint=()=>{jobs.innerHTML=shops.map(s=>syncResult(s.label,status.get(s.id))).join('')};

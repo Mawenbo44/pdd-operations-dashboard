@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from business_ledger import TZ,connect,CASH_COOLDOWN
+from business_ledger import TZ,connect,CASH_COOLDOWN,BILL_EXPORT_INTERVAL,next_request
 
 
 def explain_sync(folder,mid,summary,sources,now):
@@ -43,8 +43,17 @@ def explain_sync(folder,mid,summary,sources,now):
             if until>now:
                 notes.append(f'推广列表限频，{until:%m-%d %H:%M:%S} 后可快速更新。')
     except (OSError,AttributeError,TypeError,KeyError,ValueError,OverflowError):pass
-    if not notes:return
     closed=[row for row in summary['days'] if row['day']<summary['today']]
+    bills_covered=summary.get('coverage',{}).get('bills')
+    if type(bills_covered) is int and 0<=bills_covered<len(closed):
+        wait=''
+        if 'export_request' in sources:
+            try:
+                until=next_request(sources['export_request']['stamp'],BILL_EXPORT_INTERVAL)
+                if until>now:wait=f'，{until:%m-%d %H:%M:%S} 后可申请下一批'
+            except (KeyError,ValueError,TypeError):pass
+        notes.append(f'历史货款还缺 {len(closed)-bills_covered} 天，每批最多 30 天{wait}。')
+    if not notes:return
     if closed:
         passed=sum(row.get('audit')=='核心核验通过' for row in closed)
         through=max(row['day'] for row in closed)

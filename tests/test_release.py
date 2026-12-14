@@ -88,6 +88,70 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(daily_sync.refresh('a'*32),'busy')
             self.assertEqual(req.call_count,1)
 
+    def test_repair_adds_order_export_only_when_closed_days_are_missing(self):
+        import datetime as dt
+        import business_ledger as ledger
+        import order_evidence
+        from contextlib import closing
+        today=dt.datetime.now(ledger.TZ).date()
+        days=ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1))
+        root=self.db.parent
+        def stages():
+            with patch.dict(os.environ,PDD_ACCOUNT_DIR=str(root)), \
+                 patch.object(serve_dashboard.account_manager,'get',return_value={'mall':5,'status':'ready','id':root.name}), \
+                 patch.object(serve_dashboard.account_manager,'BASE',root.parent), \
+                 patch.object(serve_dashboard,'needs_trade_refresh',return_value=False), \
+                 patch.object(serve_dashboard,'run_stage') as run,patch.object(serve_dashboard,'persist'), \
+                 patch.dict(serve_dashboard.state):
+                serve_dashboard.sync_stages('repair',False)
+                return [c.args[0][0] for c in run.call_args_list]
+        with closing(ledger.connect(root)) as db,db:
+            order_evidence.init(db)
+            ledger.record(db,8,'orders',dict.fromkeys(days,0))
+        self.assertEqual(stages(),['profit-refresh','phase-data','report'])
+        with closing(ledger.connect(root)) as db,db:
+            ledger.record(db,5,'orders',dict.fromkeys(days,0))
+        self.assertEqual(stages(),['phase-data','report'])
+        with closing(ledger.connect(root)) as db,db:
+            ledger.record(db,5,'orders',{days[1]:3})
+        self.assertIn('profit-refresh',stages())
+
+    def test_list_response_uses_whole_store_and_ignores_other_traffic(self):
+        from profit_refresh import all_orders_response
+        from types import SimpleNamespace
+        def matches(kind,host='mms.pinduoduo.com',after=0):
+            return all_orders_response(SimpleNamespace(url=f'https://{host}/mangkhut/mms/recentOrderList',
+                request=SimpleNamespace(post_data_json=dict(orderType=kind,afterSaleType=after))))
+        for k in (0,'0'):self.assertTrue(matches(k))
+        for k in (False,None,1,'1'):self.assertFalse(matches(k))
+        self.assertFalse(matches(0,after=2))
+        self.assertFalse(matches(0,'unrelated.invalid'))
+
+    def test_only_one_unfiltered_rolling_report_can_be_accepted(self):
+        now=dt.datetime.fromisoformat('2026-12-12T15:28:00+08:00')
+        card='生成报表时间：2026-12-12 15:27 拼单成功时间 2026-09-13 15:26 到 2026-12-12 15:26 订单状态 全部 售后状态 全部 商品ID 全部 订单编号 全部'
+        for text in (card+card,card.replace('09-13','12-01'),card.replace('09-13','06-01')):
+            with self.assertRaises(ValueError):report_range(text,now)
+        with self.assertRaises(ValueError):report_range(card,now,(now,now))
+
+    def test_already_selected_orders_tab_does_not_reload_until_explicit_query(self):
+        from profit_refresh import query_orders,all_orders_response
+        from unittest.mock import MagicMock
+        page=MagicMock()
+        button=page.get_by_role.return_value
+        pending=page.expect_response.return_value.__enter__.return_value
+        now=dt.datetime.fromisoformat('2026-12-12T15:28:14+08:00')
+        then=now-dt.timedelta(days=90)
+        response=pending.value
+        response.request.post_data_json=dict(groupStartTime=int(then.timestamp()),groupEndTime=int(now.timestamp())*1000)
+        response.json.side_effect=lambda:{'result':{'totalItemNum':27 if button.click.called else 0}}
+        self.assertEqual(query_orders(page),(27,(then.replace(second=0),now.replace(second=0))))
+        page.expect_response.assert_called_once_with(all_orders_response,timeout=25000)
+        page.get_by_role.assert_called_once_with('button',name='查询',exact=True)
+        button.click.assert_called_once()
+        response.ok=False
+        with self.assertRaises(ValueError):query_orders(page)
+
     def test_shop_status_must_match_the_completed_run(self):
         import merchant_console
         folder=self.db.parent
