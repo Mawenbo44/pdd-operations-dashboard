@@ -92,6 +92,34 @@ class Operations(unittest.TestCase):
 
 
 class Desk(unittest.TestCase):
+    def test_payment_and_confirmed_order_counts_can_differ_with_verified_receipts(self):
+        d='2026-10-08'
+        trade=[d,5200,5,4,0.5,0,0,20,28,0,0,None,None,None]
+        audit=[d,'订单差 -3 单',2]+[None]*8+['平台完整']
+        row=dict(orders=2,income=1600,profit=444,cost=500,gaps=[])
+        item=desk.day_model({d:row},{},trade,audit,[d,45,45,0,45,0],(2,1600))
+        self.assertEqual((item['orders'],item['detailOrders'],item['gmv'],item['income']),(5,2,5200,1600))
+        self.assertEqual(item['orderSource'],'支付与成交分列')
+        self.assertIsNone(item['profit'])
+        self.assertIsNone(item['beforeCost'])
+
+    def test_sale_verification_checks_each_order_not_only_the_total(self):
+        from collection_report import sale_totals
+        d='2026-10-08'
+        with sqlite3.connect(':memory:') as db:
+            db.executescript("""attach database ':memory:' as mainshop;
+            create table mainshop.p_sale(mid,sn,day,income);
+            create table mainshop.p_loaded(mid,kind,lo,hi);
+            insert into mainshop.p_loaded values(1,'orders','2026-10-08','2026-10-08');
+            insert into mainshop.p_sale values(1,'x','2026-10-08',800),(1,'y','2026-10-08',500),
+                (2,'x','2026-10-08',820);""")
+            parts={'x':[dict(day=d,received=800)],'y':[dict(day=d,received=500)]}
+            self.assertEqual(sale_totals(db,1,parts,{d}),{d:(2,1300)})
+            self.assertFalse(sale_totals(db,1,parts,set()))
+            parts['x'][0]['received']=500
+            parts['y'][0]['received']=800
+            self.assertFalse(sale_totals(db,1,parts,{d}))
+
     def test_report_total_survives_an_empty_order_export_without_inventing_income(self):
         day='2026-11-02'
         trade=[day,31543,11,9,0.5,0,0,18,45,0,0,None,None,None]

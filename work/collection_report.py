@@ -14,6 +14,29 @@ def coverage(db,mid):
     return {source:verified_days(db,mid,source) for source in ('bills','orders','refunds','ad_account')}
 
 
+def sale_totals(db,mid,parts,closed):
+    """Match order evidence to the sales ledger independently of the payment date."""
+    if not closed or not db.execute("select 1 from mainshop.sqlite_master where name='p_loaded'").fetchone():
+        return {}
+    spans=list(db.execute("select lo,hi from mainshop.p_loaded where mid=? and kind='orders'",(mid,)))
+    eligible={d for d in closed if any(lo and hi and lo<=d<=hi for lo,hi in spans)}
+    if not eligible:return {}
+    source=defaultdict(dict)
+    posted=defaultdict(dict)
+    for sn,lines in parts.items():
+        for r in lines:
+            d=r['day']
+            if d not in eligible:continue
+            if not sn or len(lines)!=1 or type(r['received']) is not int:eligible.discard(d)
+            else:source[d][sn]=r['received']
+    for sn,d,v in db.execute('select sn,day,income from mainshop.p_sale where mid=? and day between ? and ?',
+                             (mid,min(closed),max(closed))):
+        if d not in eligible:continue
+        if not sn or sn in posted[d] or type(v) is not int:eligible.discard(d)
+        else:posted[d][sn]=v
+    return {d:(len(source[d]),sum(source[d].values())) for d in eligible if source[d]==posted[d]}
+
+
 def split_refund(case,ledger,unique,verified):
     """Separate a merchant debit only with unambiguous evidence; discounts are not platform liabilities."""
     if case['status']!='退款成功':return None,None,'未完成退款'
@@ -334,6 +357,7 @@ def build(db,mid,label,official,choices=None):
     day_ok.intersection_update(raw_ref)
     day_ok.update(d for d,v in proof.items() if v['complete'])
     result['availability']={}
+    result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)})
     raw=raw_ref
     for d in reversed(span):
         a=account.get(d)
@@ -377,7 +401,8 @@ def build(db,mid,label,official,choices=None):
         elif d not in day_ok:missing[d].append('日报快照未核实')
         for k,name in [('orders','订单'),('refunds','售后申请'),('bills','资金')]:
             if not complete(k,d):missing[d].append(name+'未结或待补')
-        if complete('orders',d) and paid is not None and paid!=order_count[d]:missing[d].append(f'订单差 {order_count[d]-paid:+d} 单')
+        if complete('orders',d) and paid is not None and paid!=order_count[d]:
+            missing[d].append(f'支付 {paid} 单，成交 {order_count[d]} 单，差异待核')
         refcount=len({x[0] for x in refunds[d]})
         if complete('refunds',d) and rc is not None and rc!=refcount:missing[d].append(f'退款差 {refcount-rc:+d} 单')
         known=sum(x[2] if x[2] is not None else x[1] for x in refunds[d])

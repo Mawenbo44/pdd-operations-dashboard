@@ -20,10 +20,13 @@ def explain_sync(folder,mid,summary,sources,now):
     missing_orders=sum(row.get('orderSource')=='交易日报' and (row.get('reportedOrders') or 0)>0
                        for row in summary['days'] if row['day']<summary['today'])
     if missing_orders:
-        notes.append(f'{missing_orders} 天有成交但订单明细待核。成交金额和单数取自交易日报，实收、成本和利润暂不合计。')
+        notes.append(f'{missing_orders} 天有成交但订单明细待核。支付金额和单数取自交易日报，实收、成本和利润暂不合计。')
     elif ('官方订单报表' in sync['failed'] and
           ('order_export' not in sources or sources['order_export']['status']!='ok')):
         notes.append('本次官方订单报表未能完整导入，请查看数据来源。')
+    split=sum(r.get('orderSource')=='支付与成交分列' for r in summary['days'])
+    if split:
+        notes.append(f'{split} 天支付与成交单数不同。交易日报已分列，订单实收按成交日统计，利润待核。')
     export=sources.get('order_export')
     if export and export['status']=='error' and '官方订单报表' in sync['failed']:
         notes.append(export['msg'])

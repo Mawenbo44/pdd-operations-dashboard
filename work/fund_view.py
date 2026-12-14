@@ -26,6 +26,13 @@ def amount(text,signed=False):
     return cash(text.replace(',','').removesuffix('元').strip(),signed)
 
 
+def activity_deposit(value):
+    # The activity card can append a grade directly to the numeric balance.
+    match=re.fullmatch(r'([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]{1,2})?\s*元?\s*(?:[A-Z]档)?',value.strip())
+    require(match is not None,'活动保证金金额待核')
+    return amount(match[1]+(match[2] or ''))
+
+
 def snapshot(page):
     def get(selector):
         return page.locator('.finance-'+selector).inner_text(timeout=4500).strip()
@@ -35,7 +42,7 @@ def snapshot(page):
         match=re.fullmatch(r'含可用余额[：:]\s*([0-9.,]+)',get('balance-container-content-main-limit'))
         if match:available=amount(match[1])
     return (total,available,amount(get('mall-deposit-card-body-amount')),
-            amount(get('act-deposit-card-body-amount')),int(page.locator('.finance-balance-container-lock').count()>0))
+            activity_deposit(get('act-deposit-card-body-amount')),int(page.locator('.finance-balance-container-lock').count()>0))
 
 
 def table(page,expected,size):

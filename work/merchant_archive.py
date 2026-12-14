@@ -12,8 +12,8 @@ SHEETS=(
     ('cash','资金流水'),('receipts','订单回款'),('subsidies','优惠对账'),('aging','回款账龄'),
     ('expenses','费用日报'),('balance','余额快照'),('limits','资金限制'),('fundchanges','限制变化'),
     ('moves','提现与划转'),('deposits','保证金'),('daily','逐日核验'),('sources','数据来源'))
-DAILY='日期 成交金额¥ 订单实收¥ 成交单数 成功退款¥ 核算退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 核算状态'.split()
-KEYS='day gmv income orders success refund spend adNet fee other cost profit cash'.split()
+DAILY='日期 支付金额¥ 订单实收¥ 支付单数 成功退款¥ 核算退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 成交单数 核算状态'.split()
+KEYS='day gmv income reportedOrders success refund spend adNet fee other cost profit cash detailOrders'.split()
 
 
 def cell(key,v):
@@ -43,7 +43,7 @@ def package(summary,tables):
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as archive:
         note=(summary['label']+' 经营报表\n'+start+' 至 '+end+'（北京时间，含当日）\n'
               '金额单位为元。空值表示未取得或暂不适用。跨店汇总请先检查逐日核验与数据来源。\n'
-              '成交与实收按成交日，货款到账按入账日，成功退款按退款日。售后核算按登记日期。\n'
+              '支付按平台日报，成交与订单实收按成交日，货款到账按入账日，成功退款按退款日。售后核算按登记日期。\n'
               '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n'
               '此文件含经营数据与业务编号，请妥善保存。长编号前的单引号仅用于防止表格软件改变数值。\n')
         archive.writestr('00 说明.txt',note.encode('utf-8-sig'))

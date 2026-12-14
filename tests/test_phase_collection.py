@@ -123,6 +123,14 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(daily_sync.refresh('a'*32,True),'ok')
             self.assertEqual(request.call_args_list[1].args[-1],'/sync/repair')
 
+    def test_activity_deposit_accepts_only_an_explicit_grade_suffix(self):
+        from fund_view import activity_deposit
+        for txt in ('1,230.40A档','1,230.40 元 B档','1230.40'):
+            self.assertEqual(activity_deposit(txt),123040)
+        self.assertEqual(activity_deposit('0.00'),0)
+        for txt in ('待核','--','30.00 20.00','123.45扣款','1,20.50A档'):
+            with self.assertRaises(ValueError):activity_deposit(txt)
+
     def test_report_wrong_mall_rejected(self):
         db=sqlite3.connect(self.root/'pdd.db')
         db.executescript("create table detail_daily(mall_id integer);insert into detail_daily values(2);")

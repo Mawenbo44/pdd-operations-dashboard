@@ -16,7 +16,7 @@ import profit_store
 from profit_calc import yuan
 
 
-def day_model(selected, flows, trade, audit, ad):
+def day_model(selected, flows, trade, audit, ad, verified_sales=None):
     """A cash posting never becomes sale-day revenue. Missing evidence stays missing."""
     d=audit[0]
     row=selected.get(d,{})
@@ -48,9 +48,16 @@ def day_model(selected, flows, trade, audit, ad):
     confirmed=(trade[0]==d and audit[11] in ('平台完整','明细核验')
                and type(trade[1]) is int and type(trade[2]) is int)
     conflict=trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']
-    if conflict and not missing:
+    split=(confirmed and verified_sales is not None and verified_sales[0]!=trade[2])
+    if conflict and not missing and not split:
         item['gaps'].append('订单数与日报不一致')
-    if missing or conflict or item['orders'] is None:
+    if split:
+        n,amount=verified_sales
+        item.update(orders=trade[2],detailOrders=n,orderSource='支付与成交分列',
+                    income=amount,incomeEstimated=False,cost=None,profit=None)
+        item['gaps']=[g for g in item['gaps'] if not (g.startswith('支付 ') and '明细' in g)]
+        item['gaps'].append(f'支付 {trade[2]} 单，成交 {n} 单，差异待核')
+    elif missing or conflict or item['orders'] is None:
         if confirmed:
             item.update(orders=trade[2],orderSource='交易日报')
         else:
@@ -128,7 +135,8 @@ def build(folder,mid,label):
     daily=tables['daily']['rows']
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
-    days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
+    days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]],
+                    report.get('saleTotals',{}).get(row[0])) for row in daily]
     for row in days:
         row['available']=report['availability'][row['day']]
         if row['orderSource'] in ('交易日报','待核'):

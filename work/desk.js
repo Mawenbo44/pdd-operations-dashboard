@@ -138,8 +138,8 @@ function navigation(){
  $('asof').textContent=`${sel.length} 家店铺  /  ${state.lo===state.hi?'单日数据':period().length+' 天汇总'}`+(stamps.length?'  /  最近同步 '+stamps.at(-1).slice(5,16).replace('T',' '):'');
 }
 const measures={adRevenue:['推广交易额','money','money','ads'],adNet:['推广净交易额','money','money','ads'],adROI:['推广投产比','chart','roi','ads'],netROI:['净投产比','chart','roi','ads'],ctr:['点击率','flow','percent','ads'],reportedRefund:["日报退款额","back","money","returns"],
- gmv:['成交金额','money','money','sales'],income:['订单实收','money','money','sales'],orders:['成交订单','file','n','sales','单'],spend:['推广消耗','ad','money','ads'],success:['成功退款','back','money','returns'],refund:['核算退款','back','money','returns'],profit:['经营利润','chart','money','profit'],
- buyers:['成交买家','team','n','sales','人次'],aov:['客单价','money','money','sales'],uv:['访客数 UV','team','n','traffic'],pv:['浏览量 PV','flow','n','traffic'],convert:['成交转化率','chart','percent','traffic'],share:['推广费用占比','ad','percent','ads'],adCash:['推广现金消耗','wallet','money','ads'],adCredit:['推广返款净额','back','money','ads'],roas:['实收 / 推广费','chart','roi','ads'],netRatio:['扣退款后倍数','chart','roi','ads'],cash:['货款到账','wallet','money','funds'],debited:['退款已核扣款','back','money','returns'],refundOrders:['退款订单','file','n','returns','单'],fee:['平台净费用','file','money','funds'],other:['其他经营净扣款','wallet','money','funds'],cost:['商品成本','box','money','profit'],beforeCost:['扣商品成本前余额','money','money','profit'],cashback:['申诉补回','wallet','money','funds']
+ gmv:['支付金额','money','money','sales'],income:['订单实收','money','money','sales'],orders:['订单数','file','n','sales','单'],spend:['推广消耗','ad','money','ads'],success:['成功退款','back','money','returns'],refund:['核算退款','back','money','returns'],profit:['经营利润','chart','money','profit'],
+ buyers:['支付买家','team','n','sales','人次'],aov:['支付单均','money','money','sales'],uv:['访客数 UV','team','n','traffic'],pv:['浏览量 PV','flow','n','traffic'],convert:['成交转化率','chart','percent','traffic'],share:['推广费用占比','ad','percent','ads'],adCash:['推广现金消耗','wallet','money','ads'],adCredit:['推广返款净额','back','money','ads'],roas:['实收 / 推广费','chart','roi','ads'],netRatio:['扣退款后倍数','chart','roi','ads'],cash:['货款到账','wallet','money','funds'],debited:['退款已核扣款','back','money','returns'],refundOrders:['退款订单','file','n','returns','单'],fee:['平台净费用','file','money','funds'],other:['其他经营净扣款','wallet','money','funds'],cost:['商品成本','box','money','profit'],beforeCost:['扣商品成本前余额','money','money','profit'],cashback:['申诉补回','wallet','money','funds']
 };
 function metrics(keys,cur,prev){
  return `<div class="kpis" style="--cols:${keys.length}">`+keys.map((k,i)=>{
@@ -161,7 +161,7 @@ function trendPanel(){
   return panel('各店趋势','<div class="legend shops" id="legend"></div><div class="plot"><canvas id="chart" aria-label="各店趋势，方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>',
     '<select id="trend" aria-label="对比指标">'+choices.map(k=>`<option value="${k}">${measures[k][0]}</option>`).join('')+'</select>')
  }
- return panel('经营趋势',`<div class="legend" id="legend"></div><div class="plot"><canvas id="chart" aria-label="每日经营趋势，可用方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>`,`<select id="trend" aria-label="趋势指标">${[['income,spend','实收与推广'],['adNet,spend','推广净交易额与花费'],['gmv,success','成交与退款'],['orders','成交订单'],['uv,pv','访客与浏览'],['profit','经营利润'],['cash','货款到账']].map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>`)
+ return panel('经营趋势',`<div class="legend" id="legend"></div><div class="plot"><canvas id="chart" aria-label="每日经营趋势，可用方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>`,`<select id="trend" aria-label="趋势指标">${[['income,spend','实收与推广'],['adNet,spend','推广净交易额与花费'],['gmv,success','支付与退款'],['orders','订单数'],['uv,pv','访客与浏览'],['profit','经营利润'],['cash','货款到账']].map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>`)
 }
 function mountTrend(){
  const c=$('chart');if(!c)return;
@@ -357,8 +357,8 @@ function renderTable(fields,list,onrow,initial=''){
 
 const dailyViews={
  attribution:['日期 花费¥ 推广交易额¥ 投产倍 推广净交易额¥ 净投产倍 结算交易额¥ 成交笔数 净成交笔数 点击量 曝光量 点击率% 已分配花费¥ 未分配花费¥ 核验','day spend adRevenue adROI adNet netROI adSettled adOrders adNetOrders clicks views ctr adAssigned unassigned adStatus'],
- dailySales:['日期 成交金额¥ 订单实收¥ 成交单数 成交买家 客单价¥ 成功退款¥ 日报依据','day gmv income orders buyers aov success tradeBasis'],
- trend:['日期 访客数 浏览量 成交买家 成交转化率% 成交单数 成交金额¥','day uv pv buyers convert orders gmv'],
+ dailySales:['日期 支付金额¥ 支付单数 成交单数 订单实收¥ 支付买家 支付单均¥ 成功退款¥ 日报依据','day gmv reportedOrders detailOrders income buyers aov success tradeBasis'],
+ trend:['日期 访客数 浏览量 支付买家 支付转化率% 支付单数 支付金额¥','day uv pv buyers convert reportedOrders gmv'],
  profits:['日期 订单实收¥ 核算退款¥ 推广消耗¥ 平台费用¥ 其他扣款¥ 申诉补回¥ 回收价值¥ 售后额外成本¥ 扣成本前余额¥ 商品成本¥ 经营利润¥ 核算状态','day income refund spend fee otherGross cashback recovery extra beforeCost cost profit reason'],
  refundTrend:['日期 退款单数 成功退款¥ 核算退款¥ 已核扣账¥ 待核扣账笔数','day refundOrders success refund debited refundPending']
 };
@@ -482,7 +482,8 @@ function dayBanner(a){
  const syncing=list.filter(s=>byShop.get(s.id)?.sync?.busy).length;
  const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+' 个店铺日待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
  const reportOnly=slice().filter(d=>d?.orderSource==='交易日报').length;
- const tip=!bad.length&&!syncing&&reportOnly?`当前有 ${reportOnly} 个店铺日的成交金额和单数取自交易日报。订单明细待核，实收、成本和利润暂不合计。`:alert;
+ const split=slice().filter(d=>d?.orderSource==='支付与成交分列').length;
+ const tip=bad.length||syncing?alert:reportOnly?`当前有 ${reportOnly} 个店铺日的支付金额和单数取自交易日报。订单明细待核，实收、成本和利润暂不合计。`:split?`有 ${split} 个店铺日的支付单数与成交单数不同。交易日报已分列，订单实收按成交日统计，利润待核。`:alert;
  $('info').innerHTML=tip?`<div class="banner">${icon('alert')}<span>${esc(tip)}</span>${drill('查看详情','health')}</div>`:'';
  $('notice').classList.toggle('dot',!!alert||list.some(s=>byShop.get(s.id)?.signals.length))
 }
@@ -498,7 +499,7 @@ function comparison(a,prev){
   negative:'列出已核算利润为负、或扣除商品成本前余额已为负的日期。退款与费用按各自发生日归集，点击查看当日拆解。'
  };
  const labels={
-  comparison:'店铺 成交金额¥ 订单实收¥ 订单数 访客数 转化率% 推广占比% 退款金额¥ 订单实收投产倍 经营利润¥',
+  comparison:'店铺 支付金额¥ 订单实收¥ 订单数 访客数 转化率% 推广占比% 退款金额¥ 订单实收投产倍 经营利润¥',
   vsPrior:'店铺 本期实收¥ 上期实收¥ 实收环比% 本期成交 上期成交 成交环比% 本期推广¥ 上期推广¥ 推广环比% 本期退款¥ 上期退款¥ 退款环比%',
   quietAds:'店铺 日期 推广花费¥ 点击量 归因订单 归因交易额¥ 归因净交易额¥ 全店实收¥',
   negative:'店铺 日期 订单实收¥ 成功退款¥ 推广消耗¥ 平台费用¥ 其他净扣¥ 扣商品成本前余额¥ 经营利润¥'
@@ -536,7 +537,7 @@ function home(a,prev){
    tableUI('店铺经营明细',false)+
    `<div class="dual">${panel('资金变动',line('货款到账（按入账日）',money(a.cash))+line('平台净费用',money(a.fee))+line('申诉补回（已冲抵扣款）',money(a.cashback)),drill('查回款','funds'))}${panel('交易质量',line('访客数（逐日合计）',fmt(a.uv))+line('成交转化率',fmt(a.convert,'percent'))+line('推广费用占比',fmt(a.share,'percent')),drill('查流量','traffic'))}</div>`;
  mountTrend();
- const fields=columns('店铺 成交金额¥ 订单实收¥ 成交单数 推广消耗¥ 成功退款¥ 经营利润¥ 核算进度');
+ const fields=columns('店铺 支付金额¥ 订单实收¥ 订单数 推广消耗¥ 成功退款¥ 经营利润¥ 核算进度');
  renderTable(fields,shopRows(),item=>go('sales','dailySales',{ids:[item.shop]}))
 }
 function healthTop(){
@@ -638,7 +639,7 @@ async function renderPage(){
 
 function help(){
  dialog('指标与统计口径',[
-  ['成交金额与订单实收','成交金额按平台交易日报统计，订单实收按订单报表的成交日汇总。缺少日报时单独展示已采订单实收。'],
+  ['支付与成交','支付金额和支付单数以平台交易日报为准。成交单数和订单实收按订单成交日汇总。未成团退款不计成交，跨日成团可能使两项单数不同。'],
   ['环比','与所选期间之前等长的一段日期比较。上期为零、数据缺失时不显示增长率。'],
   ['访客与买家','多个日期或店铺相加时，同一个人可能被统计多次。转化率使用成交买家与访客的合计值计算。'],
   ['经营利润','订单实收减成功退款、商品成本、推广消耗、平台净费用和其他经营净扣款。后者包括退券和售后额外成本，并冲抵申诉补回和回收价值。缺少商品成本或对账证据时保留待核算。'],
@@ -703,7 +704,8 @@ function syncResult(label,v){
   <dl class="sync-sources">${p.rows.map(r=>`<div><dt>${esc(r.label)}</dt>
    <dd class="${r.days===p.total?'covered':'partial'}">${esc(r.days)} / ${esc(p.total)} 天</dd></div>`).join('')}</dl>`:'';
  const verification=sources?`<div>各项同时通过核验的天数为 ${esc(p.passed)} / ${esc(p.total)}。下列步骤未完整执行。</div>`:'';
- return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>部分完成</span></header>
+ const status=p?.rows?.length===6&&p.total>0&&p.rows.every(r=>r.days===p.total)?'历史已采全 · 仍有待核项':'部分完成';
+ return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>${status}</span></header>
   ${sources}
   <ul>${v.notices.slice(sources?1:0).map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
   <details><summary>查看核验结果和未完整的步骤</summary>${verification}${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;
