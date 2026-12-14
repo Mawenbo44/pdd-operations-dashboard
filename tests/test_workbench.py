@@ -49,6 +49,8 @@ class Operations(unittest.TestCase):
             self.assertNotIn((str(self.folder.resolve()),123,'b'),desk._cache)
 
     def test_backup_restore_and_scope(self):
+        import decision_book as history
+        history.change(self.folder,123,dict(op='profile',revision=0,state='正常经营',goal='控退款'),None)
         dest=self.root/'snapshots'
         (self.folder/'browser.txt').write_text('not business data')
         (self.folder/'incremental-v1.json').write_text('{"mid":123}')
@@ -58,6 +60,9 @@ class Operations(unittest.TestCase):
         with zipfile.ZipFile(archive) as z:
             self.assertFalse(any('browser' in n for n in z.namelist()))
         self.assertEqual(backup.restore_copy(archive,self.root/'test'),1)
+        restored=history.read(self.root/'test'/self.key,123)
+        self.assertEqual(restored['profile']['goal'],'控退款')
+        self.assertEqual(restored['revision'],1)
         with self.assertRaises(ValueError):backup.restore_copy(archive,self.folder)
         (self.folder/'incremental-v1.json').write_text('{"mid":456}')
         with self.assertRaises(ValueError):backup.create(dest,base=self.base)

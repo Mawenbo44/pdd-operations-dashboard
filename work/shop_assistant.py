@@ -168,7 +168,7 @@ def memory(shop):
     book=shop.get('book')
     if not book:return ''
     profile=book['profile']
-    heading=f'店主记录　{profile["state"]} · {profile["goal"]}'
+    heading=('店主记录　' if 'updated' in profile else '默认档案　')+f'{profile["state"]} · {profile["goal"]}'
     if profile['resume']:heading+='，计划恢复 '+profile['resume']
     if profile['budget'] is not None:heading+='，日预算 '+decisions.cash(profile['budget'])
     if profile['loss'] is not None:heading+='，可接受周利润降幅 '+decisions.cash(profile['loss'])
@@ -319,7 +319,8 @@ def respond(base,workspace,body,fetch):
             if len(facts)==1 or (num in (20,21,22,25) and len(facts)==2):
                 summary.append(card.get('owner','运营')+'先做　'+card['action']+'\n复核　'+card['check']+card.get('stop',''))
         if span[1]<str(today):
-            for key,pattern in [('规格排名','排名|排行|哪款|哪个规格|哪些商品|主力|前五|前5|商品结构'),
+            for key,pattern in [('实收变化','实收|收入|下降|掉单|增长|减少|变化|下滑'),
+                                ('规格排名','排名|排行|哪款|哪个规格|哪些商品|主力|前五|前5|商品结构'),
                                 ('成交波动','波动|哪天|哪一天|最高|最低|峰值|掉单'),
                                 ('履约去向','履约|发货|状态分布|取消')]:
                 if key not in shop.get('research',{}) or not re.search(pattern,combined):continue

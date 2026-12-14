@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime
+from fractions import Fraction
 import re
 import sqlite3
 
@@ -114,6 +115,49 @@ def locate(rows,question):
             return False
         return not sizes or any(re.search(r'(?<![\d.])'+re.escape(size)+r'(?![a-z])',spec) for size in sizes)
     return [r for r in rows if wanted(r)],'、'.join(sorted(sizes|codes))
+
+
+def receipt_bridge(before,after):
+    """Keep pack sizes separate. Round only the aggregate volume effect, with a residual for price."""
+    if not before and not after:
+        return None
+    def pack(r):
+        return (r[2],r[3],r[6])
+    old,new=groups(before,pack),groups(after,pack)
+    volume=Fraction()
+    appearing=disappearing=0
+    diffs=Counter()
+    sizes=defaultdict(Counter)
+    labels={}
+    for k in sorted(old.keys() | new.keys()):
+        a,b=old[k],new[k]
+        prior,current=total(a,10),total(b,10)
+        change=current-prior
+        diffs[k[:2]]+=change
+        sizes[k[:2]][k[2]]+=change
+        row=(b or a)[0]
+        labels[k[:2]]=str(row[5] or row[3])[:36]
+        if a and b:
+            volume+=Fraction(prior*(len(b)-len(a)),len(a))
+        elif b:
+            appearing+=current
+        else:
+            disappearing-=prior
+    change=total(after,10)-total(before,10)
+    if sum(diffs.values())!=change:
+        return None
+    focus=min(diffs,key=diffs.get) if change<0 else max(diffs,key=diffs.get)
+    if change==0:focus=max(diffs,key=lambda k:abs(diffs[k]))
+    qty=max(sizes[focus],key=lambda q:abs(sizes[focus][q]))
+    quantity=cohorts.rounded(volume)
+    price=change-quantity-appearing-disappearing
+    effects=[quantity,price,appearing,disappearing]
+    detail='，'.join(label+' '+delta(v) for label,v in zip(
+        ('同规格同件数的单量','单均实收','仅本期组合','仅上期组合'),effects))
+    note=(f'两期成交实收变化 {delta(change)}。{detail}。'
+          f'{labels[focus]} 合计变化 {delta(diffs[focus])}，其中每单 {qty} 件变化 {delta(sizes[focus][qty])}。'
+          '组合按规格与每单件数区分，只在一期出现不能证明上架或下架。')
+    return dict(change=change,effects=effects,sku=focus[1],largest=diffs[focus],detail=note)
 
 
 def extend(report,folder,mid,info,items,stock,question=''):
@@ -251,6 +295,24 @@ def extend(report,folder,mid,info,items,stock,question=''):
         report['focusedSkus']=len({(r[2],r[3]) for r in rows})
     if question:
         report['research']=research(days,good,rows)
+    if len(good)==n:
+        previous={r['day']:r for r in info['days'] if report['priorFirst']<=r['day']<=report['priorLast']}
+        prior_rows,prior_days=proven(items,previous)
+        prior_rows,_=locate(prior_rows,question)
+        bridge=receipt_bridge(prior_rows,rows) if len(prior_days)==n else None
+        if bridge:
+            if question:
+                report['research']['实收变化']=(4,bridge['detail'])
+            if not focus:
+                contribution=next(c for c in report['cards'] if c['id']==4)
+                contribution['evidence']+=bridge['detail']
+                contribution['receiptBridge']=bridge
+                if bridge['change']<0:
+                    contribution['action']=('在商品明细筛选 SKU '+bridge['sku']+'，核对两期同件数订单、实收和退款。'
+                                            '单量变化先查访客与在售，单均实收变化先查优惠和活动。')
+                    contribution['query']=bridge['sku']
+                    contribution['target']='products.items'
+                    if contribution['status'] in ('稳定','增长','样本不足'):contribution['status']='关注'
     all_cards=report['cards']+insights
     for c in all_cards:
         i=c['id']

@@ -55,6 +55,23 @@ class OperatingTests(unittest.TestCase):
             book.change(self.folder,1,dict(op='profile',revision=0),None)
         self.assertEqual(self.run_report()['cards'][12]['priority'],10)
 
+    def test_receipt_delta_tracks_new_lost_and_matched_packs(self):
+        def item(sku,n,v):
+            r=list(self.items[0])
+            r[3],r[5],r[6],r[10]=sku,sku,n,v
+            return r
+        before=[item('A',1,105),item('A',1,106),item('B',1,330),item('C',1,300)]
+        after=[item('A',1,100),item('A',2,190),item('C',1,310)]
+        result=op.receipt_bridge(before,after)
+        self.assertEqual(result['change'],-241)
+        self.assertEqual(result['effects'],[-106,5,190,-330])
+        self.assertEqual(result['sku'],'B')
+        self.assertEqual(result['largest'],-330)
+        self.assertIsNone(op.receipt_bridge([],[]))
+        self.assertIn('实收变化',self.run_report('实收变化')['research'])
+        self.info['days'][0]['available']['dealEvidence']=False
+        self.assertNotIn('实收变化',self.run_report('实收变化')['research'])
+
     def test_plan_frozen_baseline_holdout_and_review(self):
         self.save('profile',state='正常经营',goal='保利润',loss=500)
         plan=dict(scene=22,title='测试不加投',owner='运营',metric='orders',direction='至少',target=8,stopRule='退款增加')
