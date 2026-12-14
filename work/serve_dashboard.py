@@ -167,7 +167,8 @@ def status_view(snapshot,folder):
         sync=merchant_console.fetch(folder,int(shop['mall']),shop['label'],'summary')['sync']
         if (sync.get('notices') and sync.get('finished')==snapshot.get('finished')
                 and sync.get('revision')==snapshot.get('revision') and sync.get('failed')==snapshot['failed']):
-            return dict(snapshot,message=sync['message'],notices=sync['notices'])
+            return dict(snapshot,message=sync['message'],notices=sync['notices'],
+                        sourceProgress=sync.get('sourceProgress'))
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,InvalidOperation):
         pass
     return snapshot

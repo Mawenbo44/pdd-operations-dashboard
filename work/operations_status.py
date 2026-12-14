@@ -47,7 +47,21 @@ def explain_sync(folder,mid,summary,sources,now):
     closed=[row for row in summary['days'] if row['day']<summary['today']]
     if closed:
         passed=sum(row.get('audit')=='核心核验通过' for row in closed)
-        notes.insert(0,f"截至 {max(row['day'] for row in closed)}，{passed}/{len(closed)} 天通过核心核验。")
+        through=max(row['day'] for row in closed)
+        total=len(closed)
+        coverage=summary.get('coverage',{})
+        fields=(('trade','交易日报'),('orders','订单报表'),('bills','资金账单'),
+                ('refunds','售后记录'),('ad_report','推广消耗'),('traffic','店铺流量'))
+        progress=[dict(label=label,days=coverage[k]) for k,label in fields
+                  if type(coverage.get(k)) is int and 0<=coverage[k]<=total]
+        if progress:
+            sync['sourceProgress']=dict(through=through,total=total,passed=passed,rows=progress)
+            complete='、'.join(x['label'] for x in progress if x['days']==total)
+            missing=[f"{x['label']} {x['days']}/{total} 天" for x in progress if x['days']<total]
+            if complete:missing.insert(0,f'{complete}已覆盖 {total} 天')
+            notes.insert(0,f'截至 {through}，'+ '，'.join(missing)+'。')
+        else:
+            notes.insert(0,f"截至 {through}，{passed}/{total} 天通过核心核验。")
     live=next((d for d in summary['days'] if d['day']==summary['today']),None)
     if live:
         missing=[label for name,label in (('cash','资金流水'),('spend','推广消耗')) if live.get(name) is None]

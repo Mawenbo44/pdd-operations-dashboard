@@ -2,6 +2,13 @@
 .sync-result{padding:14px 16px;margin:12px 0;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
 .sync-result header{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .sync-result header span{flex:none;font-size:13px;color:var(--orange);background:#fff3e0;border-radius:8px;padding:3px 9px}
+.sync-through{font-size:13px;color:var(--sub);margin:12px 0 6px}
+.sync-sources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:var(--light);border-radius:8px;padding:12px}
+.sync-sources dt{font-size:13px;color:var(--sub)}
+.sync-sources dd{margin:2px 0 0;font-weight:650;font-variant-numeric:tabular-nums}
+.sync-sources .covered{color:var(--green)}
+.sync-sources .partial{color:var(--orange)}
+@media(max-width:520px){.sync-sources{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .sync-result ul{margin:10px 0;padding-left:18px;line-height:1.7}
 .sync-result li+li{margin-top:4px}
 .sync-result details{font-size:13px;color:var(--sub)}

@@ -698,9 +698,15 @@ $('applyUpdate').onclick=()=>load();
 function syncResult(label,v){
  if(!v || typeof v==='string')return line(label,v||'等待读取');
  if(v.busy||!v.notices?.length)return line(label,v.message||(v.busy?'同步中':'空闲'));
+ const p=v.sourceProgress;
+ const sources=p?.rows?.length?`<div class="sync-through">已采天数 · 截至 ${esc(p.through)}</div>
+  <dl class="sync-sources">${p.rows.map(r=>`<div><dt>${esc(r.label)}</dt>
+   <dd class="${r.days===p.total?'covered':'partial'}">${esc(r.days)} / ${esc(p.total)} 天</dd></div>`).join('')}</dl>`:'';
+ const verification=sources?`<div>各项同时通过核验的天数为 ${esc(p.passed)} / ${esc(p.total)}。下列步骤未完整执行。</div>`:'';
  return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>部分完成</span></header>
-  <ul>${v.notices.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
-  <details><summary>查看未完整的步骤</summary>${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;
+  ${sources}
+  <ul>${v.notices.slice(sources?1:0).map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
+  <details><summary>查看核验结果和未完整的步骤</summary>${verification}${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;
 }
 async function syncDialog(){
  const shops=chosen();

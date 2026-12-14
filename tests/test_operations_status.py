@@ -18,6 +18,15 @@ class OperationsStatus(unittest.TestCase):
         self.assertIn('1 天有成交',sync['message'])
         self.assertIn('0/2 天',sync['message'])
         self.assertFalse(sync['ok'])
+        summary.update(coverage=dict(trade=2,orders=0,bills=1,traffic=2,refunds=2,ad_report=2))
+        with tempfile.TemporaryDirectory() as tmp:
+            ops.explain_sync(tmp,1,summary,{},now)
+        self.assertEqual(sync['sourceProgress']['passed'],0)
+        self.assertEqual([x['days'] for x in sync['sourceProgress']['rows']],[2,0,1,2,2,2])
+        self.assertIn('交易日报',sync['notices'][0])
+        self.assertIn('订单报表 0/2 天',sync['notices'][0])
+        self.assertIn('资金账单 1/2 天',sync['notices'][0])
+        self.assertNotIn('0/2 天通过核心核验',sync['message'])
 
     def test_restrictions_are_not_history_or_zero(self):
         now=dt.datetime(2026,12,14,14,tzinfo=ops.TZ)
