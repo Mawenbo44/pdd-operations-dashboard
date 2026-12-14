@@ -92,6 +92,31 @@ class Operations(unittest.TestCase):
 
 
 class Desk(unittest.TestCase):
+    def test_report_total_survives_an_empty_order_export_without_inventing_income(self):
+        day='2026-11-02'
+        trade=[day,31543,11,9,0.5,0,0,18,45,0,0,None,None,None]
+        audit=[day,'订单未结或待补']+[None]*9+['平台完整']
+        ad=[day,100,100,0,100,0]
+        row=dict(income=None,cost=0,orders=0,fee=55,refund=0,spend=100,other=0,
+                 profit=None,gaps=['订单尚未采全','商家实收待核'])
+        def view():
+            return desk.day_model({day:row},{},trade,audit,ad)
+        v=view()
+        self.assertEqual((v['gmv'],v['orders']),(31543,11))
+        self.assertEqual(v['orderSource'],'交易日报')
+        self.assertTrue(all(v[k] is None for k in ['income','cost','profit','beforeCost','detailOrders']))
+        trade[1:3]=[0,0]
+        self.assertEqual((view()['gmv'],view()['orders']),(0,0))
+        audit[11]='待补'
+        trade[1:3]=[None,None]
+        self.assertIsNone(view()['orders'])
+        audit[11]='平台完整'
+        trade[1:3]=[31543,11]
+        row.update(income=16003,orders=6,cost=3400,profit=12448,gaps=[])
+        v=view()
+        self.assertEqual((v['gmv'],v['orders'],v['detailOrders']),(31543,11,6))
+        self.assertTrue(all(v[k] is None for k in ['income','cost','profit','beforeCost']))
+
     def test_payments_and_order_income_are_separate(self):
         d='2026-12-11'
         row=dict(income=0,orders=0,profit=-1089,cost=0,spend=967,fee=122,other=0,refund=0,gaps=[])

@@ -277,7 +277,11 @@ def build(db,mid,label,official,choices=None):
                 if type(r['qty']) is int and 0<r['qty']<=line['qty']:refqty[key]+=r['qty']
                 else:unknown_qty.add(key)
         returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],'待核' if not line else exact or ('历史订单' if sn in history else '本期订单'),booking,refid,hint,basis])
-    raw_ref={d:json.loads(v) for d,v in query('select state_date,payload from detail_daily where mall_id=?')}
+    raw_ref={}
+    for d,v in query('select state_date,payload from detail_daily where mall_id=?'):
+        raw=json.loads(v)
+        if isinstance(raw,dict) and raw.get('stateDate',d)==d:
+            raw_ref[d]=raw
     for day,item in proof.items():
         rawday=raw_ref[day]
         raw_ref[day]=item['payload']
@@ -327,6 +331,7 @@ def build(db,mid,label,official,choices=None):
     day_ok={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
         and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""")}
     for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
+    day_ok.intersection_update(raw_ref)
     day_ok.update(d for d,v in proof.items() if v['complete'])
     result['availability']={}
     raw=raw_ref

@@ -71,6 +71,18 @@ class DecisionTests(unittest.TestCase):
                 self.assertNotIn('¥0.00',c['fact'])
         self.assertEqual(dec.compare([],[])['status'],'样本不足')
 
+    def test_official_totals_survive_missing_detail_without_an_inferred_margin(self):
+        day=self.data['days'][-1]
+        day['available']['orders']=False
+        day.update(orderSource='交易日报',detailOrders=None,income=None,profit=None)
+        result=self.run_report()
+        self.assertEqual(result['totals']['current']['gmv'],7420000)
+        self.assertEqual(result['totals']['current']['orders'],7)
+        for key in ('income','profit','cost'):
+            self.assertIsNone(result['totals']['current'][key])
+        day['available']['trade']=False
+        self.assertIsNone(self.run_report()['totals']['current']['gmv'])
+
     def test_cost_gap_is_local_and_waived_zero_is_not_a_gap(self):
         self.items[-1][11]=None
         self.data['days'][-1].update(profit=None,cost=None,gaps=['SKU 成本或件数待核'])

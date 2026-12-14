@@ -17,6 +17,15 @@ def explain_sync(folder,mid,summary,sources,now):
     notes=[]
     if summary.get('needsLogin'):
         notes.append('店铺授权需要检查，请在店铺管理中确认登录。')
+    missing_orders=sum(row.get('orderSource')=='交易日报' and (row.get('reportedOrders') or 0)>0
+                       for row in summary['days'] if row['day']<summary['today'])
+    if missing_orders:
+        notes.append(f'{missing_orders} 天有成交但订单明细待核。成交金额和单数取自交易日报，实收、成本和利润暂不合计。')
+    elif '官方订单报表' in sync['failed']:
+        notes.append('本次官方订单报表未能完整导入，请查看数据来源。')
+    export=sources.get('order_export')
+    if export and export['status']=='error' and '官方订单报表' in sync['failed']:
+        notes.append(export['msg'])
     bill=sources.get('bills')
     if bill and bill['status']=='denied':
         reason=next((str(code) for code in (403,401) if f'（{code}）' in bill['msg']),None)
@@ -126,6 +135,9 @@ def source_health(folder,mid,summary,now=None):
                 if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     window=sources.get('order_window')
+    export=sources.get('order_export')
+    if export and export['status']=='error':
+        rows.append(['官方订单导出',None,None,None,export['stamp'][:19].replace('T',' '),export['msg']])
     if window and window['status']!='ok':
         rows.append(['滚动订单导出',None,None,None,window['stamp'][:19].replace('T',' '),
                      '需核对' if window['status']=='error' else '沿用已核记录'])

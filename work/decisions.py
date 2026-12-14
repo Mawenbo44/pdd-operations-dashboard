@@ -166,16 +166,19 @@ def analyze(info,tables,items,stock,window=None):
         '当前范围完整，保留正常同步频率。' if not issues else None,
         evidence=live+' '.join(f'{d} {notes([d])}' for d in current if notes([d]))[:360],
         tab='health.sources' if live and not issues else None)
-    def sales_ok(period):
-        return ready(period,'trade','orders') and all(
+    def trade_ok(period):
+        return ready(period,'trade') and all(
             db[d]['reportedOrders']==db[d]['orders'] and db[d]['gmv'] is not None for d in period)
+    def sales_ok(period):
+        return trade_ok(period) and ready(period,'orders') and all(
+            db[d].get('detailOrders',db[d]['orders'])==db[d]['orders'] for d in period)
     def exact(period):
         return sales_ok(period) and all(not db[d].get('incomeEstimated') for d in period)
     def profit_ok(period):
         return exact(period) and ready(period,'ads','refunds','debits','bills') and all(
             not db[d]['gaps'] and not db[d].get('estimated') and db[d]['profit'] is not None for d in period)
     def rollup(period):
-        checked=sales_ok(period)
+        checked=trade_ok(period)
         paid=exact(period)
         funds=ready(period,'bills')
         return {k:value(k,period) if ok else None for k,ok in (

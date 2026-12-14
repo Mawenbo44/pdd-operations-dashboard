@@ -68,6 +68,21 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(seen,['details','profit-refresh','refund-refresh','quick-sync','phase-data','report'])
             self.assertFalse(serve_dashboard.state['ok'])
 
+    def test_order_export_stage_never_stores_page_contents_and_clears_on_recovery(self):
+        import profit_refresh
+        def fail(shop,step):
+            step[0]='读取订单文件'
+            raise ValueError('private raw content')
+        with patch.object(profit_refresh.CM,'find_shop',return_value={'mall_id':5}), \
+             patch.object(profit_refresh,'DATA',self.db.parent), \
+             patch.object(profit_refresh,'_refresh',side_effect=fail) as work, \
+             patch('business_ledger.mark') as mark:
+            with self.assertRaises(ValueError):profit_refresh.refresh()
+            mark.assert_called_once_with(self.db.parent,5,'order_export','error','官方订单报表：读取订单文件未通过。')
+            work.side_effect=None
+            profit_refresh.refresh()
+            mark.assert_called_with(self.db.parent,5,'order_export','ok','')
+
     def test_timer_avoids_busy_shops(self):
         with patch.object(daily_sync,'request',return_value={'busy':True}) as req:
             self.assertEqual(daily_sync.refresh('a'*32),'busy')

@@ -8,6 +8,17 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import operations_status as ops
 
 class OperationsStatus(unittest.TestCase):
+    def test_hidden_order_gap_is_visible_even_without_realtime_restrictions(self):
+        now=dt.datetime(2026,12,14,15,tzinfo=ops.TZ)
+        sync=dict(ok=False,busy=False,failed=['官方订单报表'])
+        row=dict(day='2026-11-22',reportedOrders=8,orderSource='交易日报',audit='订单未结或待补')
+        summary=dict(today='2026-12-14',days=[row,dict(row,day='2026-11-23',reportedOrders=0)],sync=sync)
+        with tempfile.TemporaryDirectory() as tmp:
+            ops.explain_sync(tmp,1,summary,{},now)
+        self.assertIn('1 天有成交',sync['message'])
+        self.assertIn('0/2 天',sync['message'])
+        self.assertFalse(sync['ok'])
+
     def test_restrictions_are_not_history_or_zero(self):
         now=dt.datetime(2026,12,14,14,tzinfo=ops.TZ)
         bill=dict(status='denied',stamp=now.isoformat(),msg='资金中心拒绝访问（403），raw')

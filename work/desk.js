@@ -177,6 +177,7 @@ function mountTrend(){
  if(state.page==='returns')sel.value='gmv,success';
  if(state.page==='funds')sel.value='cash';
  if(state.page==='sales')sel.value=ok(totalValues.at(-1).gmv)?'gmv,success':'orders';
+ if((state.page==='home'||multi)&&totalValues.some(d=>!ok(d.income)&&ok(d.gmv)))sel.value=multi?'gmv':'gmv,success';
  function draw(){
   w=c.parentElement.clientWidth;h=c.parentElement.clientHeight;
   if(!w||!h)return;
@@ -480,7 +481,9 @@ function dayBanner(a){
  const adPending=hasY&&minutes<695&&list.some(s=>byShop.get(s.id)?.map.get(shift(today(),-1))?.adStatus==='分天报表，待账户复核');
  const syncing=list.filter(s=>byShop.get(s.id)?.sync?.busy).length;
  const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+' 个店铺日待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
- $('info').innerHTML=alert?`<div class="banner">${icon('alert')}<span>${esc(alert)}</span>${drill('查看详情','health')}</div>`:'';
+ const reportOnly=slice().filter(d=>d?.orderSource==='交易日报').length;
+ const tip=!bad.length&&!syncing&&reportOnly?`当前有 ${reportOnly} 个店铺日的成交金额和单数取自交易日报。订单明细待核，实收、成本和利润暂不合计。`:alert;
+ $('info').innerHTML=tip?`<div class="banner">${icon('alert')}<span>${esc(tip)}</span>${drill('查看详情','health')}</div>`:'';
  $('notice').classList.toggle('dot',!!alert||list.some(s=>byShop.get(s.id)?.signals.length))
 }
 function comparison(a,prev){

@@ -41,9 +41,25 @@ def day_model(selected, flows, trade, audit, ad):
     item['incomeEstimated']=bool(row.get('estimated') and not (inc.get('exact')==item.get('orders') and
         item.get('orders') is not None and audit[2]==item.get('orders') and item['income'] is not None))
     if not row:item['gaps'].append('暂无经营数据')
-    if trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']:
+    # A daily payment total and the order export are independent evidence.
+    # A missing export must not turn a paid day into a zero-order day.
+    missing=not row or any(g in item['gaps'] for g in ('订单尚未采全','缺订单报表'))
+    item['detailOrders']=None if missing else item['orders']
+    confirmed=(trade[0]==d and audit[11] in ('平台完整','明细核验')
+               and type(trade[1]) is int and type(trade[2]) is int)
+    conflict=trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']
+    if conflict and not missing:
         item['gaps'].append('订单数与日报不一致')
-        item['gmv']=None
+    if missing or conflict or item['orders'] is None:
+        if confirmed:
+            item.update(orders=trade[2],orderSource='交易日报')
+        else:
+            item.update(orders=None,orderSource='待核')
+            if conflict:item['gmv']=None
+        item.update(income=None,cost=None,profit=None,incomeEstimated=False)
+        if not item['gaps']:item['gaps'].append('订单明细待核')
+    else:
+        item['orderSource']='订单增量' if item['estimated'] else '订单明细'
     if ad[5] not in (None,0):item['gaps'].append('推广支出差异')
     if item['gaps']:item['profit']=None
     item['beforeCost']=None
@@ -115,6 +131,8 @@ def build(folder,mid,label):
     days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]]) for row in daily]
     for row in days:
         row['available']=report['availability'][row['day']]
+        if row['orderSource'] in ('交易日报','待核'):
+            row['available']['orders']=False
         if row['refundPending']:
             row['debited']=None
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
