@@ -174,8 +174,8 @@ def extend(report,folder,mid,info,items,stock,question=''):
             from decimal import Decimal
             if len(good)==n:
                 future={x['day']:x for x in info['days'] if str(end)<x['day']<=str(until)}
-                valid,_=proven(items,future)
-                matched[20]=cohorts.rapid(rows,src,valid)
+                valid,later_days=proven(items,future)
+                matched[20]=cohorts.rapid(rows,src,valid,good|later_days)
             matched[21]=cohorts.bundles(rows,src,int(Decimal(saving[0])*100) if len(saving)==1 else None)
         except (sqlite3.Error,ValueError,OSError):
             pass

@@ -52,9 +52,12 @@ def windows(days,length):
     return {d for d in days if all(d+i*DAY in days for i in range(1,length))}
 
 
-def rapid(rows,source,validation=()):
+def rapid(rows,source,validation=(),covered=None):
     # Exactly 21 x 24 hours can touch 22 different local calendar dates.
     mature=windows(source['refundDays'],22)
+    covered={date.fromisoformat(d) for d in covered} if covered is not None else {
+        date.fromisoformat(r[0]) for r in [*rows,*validation]}
+    verified=covered & mature
     buckets=defaultdict(lambda:defaultdict(Counter))
     labels={}
     last=max((r[0] for r in rows),default='')
@@ -88,6 +91,8 @@ def rapid(rows,source,validation=()):
         for d in sorted(daily):
             if str(d-5*DAY)<first or str(d+DAY)>last:
                 continue
+            if not all(d+i*DAY in verified for i in range(-5,2)):
+                continue
             a,b=block(d-5*DAY,5),block(d,2)
             if a['unknown'] or b['unknown'] or min(a['n'],b['n'])<50:
                 continue
@@ -101,7 +106,7 @@ def rapid(rows,source,validation=()):
     def describe(g):
         return f'{g["fast"]}/{g["n"]}（{rate(g["fast"],g["n"])}）'
     follow='后续7天未完整覆盖，不能判断持续性。'
-    if not c['unknown'] and c['n']>=50 and all(d+i*DAY in buckets[key] for i in range(2,9)):
+    if not c['unknown'] and c['n']>=50 and all(d+i*DAY in verified for i in range(2,9)):
         follow=f'另看 {d+2*DAY} 至 {d+8*DAY}，快速退款占比 '+describe(c)+'。'
     return dict(query=key[1],sample=f'{d-5*DAY} 至 {d+DAY} · {len(tests)} 个候选分界',
                 fact=f'{labels[key]} 实付 {cash(key[2])}，以 {d} 为界，快速退款占比 {describe(a)} → {describe(b)}。',

@@ -102,6 +102,14 @@ class OperatingTests(unittest.TestCase):
                 if refund:source['requests'][sn]=[(t+timedelta(seconds=300),t+10*dec.DAY)]
                 source['bills'][sn]=[(d,value,'交易收入','交易收入'),(d+45*dec.DAY,-100,'退款','退款')]
         self.assertIn('100/300',cohorts.rapid(rows,source)['fact'])
+        later=str(self.today+8*dec.DAY)
+        more=[[later,'extra'+str(i),*rows[20][2:]] for i in range(60)]
+        for r in more:
+            source['trades'][r[1]]=(cohorts.stamp(later+' 08:00:00'),'s',1,800,'已收货')
+        verified={str(self.today+i*dec.DAY) for i in range(14)}
+        self.assertIn('0/60',cohorts.rapid(rows,source,more,verified)['evidence'])
+        verified.remove(str(self.today+7*dec.DAY))
+        self.assertIn('未完整覆盖',cohorts.rapid(rows,source,more,verified)['evidence'])
         self.assertEqual(cohorts.bundles(rows,source,300)['thresholds'],[300,300])
         self.assertIsNone(cohorts.bundles(rows,dict(source,billDays=days-{self.today+20*dec.DAY})))
         self.assertIsNone(cohorts.rapid(rows,dict(source,requests={})))
