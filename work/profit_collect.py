@@ -19,13 +19,12 @@ def run():
     since = today - dt.timedelta(days=89)
     start, end = midnight(since),int(now.timestamp())
     from business_ledger import connect as open_ledger
-    from order_evidence import init
+    from order_evidence import init,REFUND_FIELDS
     with closing(open_ledger(DATA)) as evidence:
         init(evidence)
         pending=[dt.date.fromisoformat(day) for day, in evidence.execute(
             """select distinct opened from cases where mid=? and opened<? and day is null
                and status not in ('退款关闭','确认完成补寄','已关闭','已完成') order by opened""",(mid,str(since)))]
-    fields = 'id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus closeTime createdAt refundAmount goodsNumber goodsSpec goodsName afterSalesReasonCode afterSalesReasonDesc returnCouponAmount orderAmount'.split()
     try:
         items = {}
         for page in range(1,1001):
@@ -41,7 +40,7 @@ def run():
                 key = str(row.get('id') or '').strip()
                 if not key or key in items:
                     raise ValueError('售后分页重复或缺少编号')
-                items[key] = {k:row.get(k) for k in fields}
+                items[key] = {k:row.get(k) for k in REFUND_FIELDS}
             if len(items) == total:
                 break
             if not data['list'] or len(items) > total:
@@ -73,7 +72,7 @@ def run():
                 for row in data['list']:
                     key=str(row.get('id') or '').strip()
                     if not key or key in follow:raise ValueError('历史售后单号缺失或重复')
-                    follow[key]={k:row.get(k) for k in fields}
+                    follow[key]={k:row.get(k) for k in REFUND_FIELDS}
                 if len(follow)==expected:break
                 if not data['list'] or len(follow)>expected:raise ValueError('历史售后分页未完成')
             else:raise ValueError('历史售后分页超过上限')

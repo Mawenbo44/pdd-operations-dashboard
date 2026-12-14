@@ -15,7 +15,7 @@ SCENES = {
         '检查日报和订单笔数，再按商品比较成交结构。', '下个等长周期核对单量和单均金额。'),
     3: ('订单状态变化', 'sales.changes', '按发现日统计状态变化，非完整支付漏斗',
         '抽查变动订单的履约和售后进度。', '比对相同成交批次的最终状态，缺支付全量时不推算流失。'),
-    4: ('商品与规格贡献', 'products.variants', '实收扣关联退款、退券、售后净支出和商品成本，不扣公共费和推广',
+    4: ('商品与规格贡献', 'products.variants', '实收扣关联退款、退券、含同单补偿的售后净支出和商品成本，未分摊申诉补回、公共费或推广',
         '拆看主力规格的件数、退款和采购价。', '用相同售后观察期比较该规格的每件毛利。'),
     5: ('在售与库存', 'products.stock', '最新可售数量和在售标记，非历史库存',
         '核对实际可售量、在途量及补货周期。', '下次同步检查缺货规格和在售状态，未核实交期不预测采购量。'),
@@ -371,12 +371,23 @@ def analyze(info,tables,items,stock,window=None):
         insufficient(10,'推广账户和分天报表尚未逐日对齐。',evidence='，'.join(details[:5]))
     if ready(current,'refunds'):
         claims=[r for r in rows('returns') if r[10]=='退款成功']
-        if not claims and value('refundOrders')==0:few(11,'本期成功退款为 0 单，没有可排序的退款原因。')
+        undated=sum(len(r)>16 and r[16]!=r[0] for r in claims)
+        if undated:
+            insufficient(11,f'已采售后中 {undated} 笔退款完成日待核，暂不按完成日汇总。',
+                         '核对售后完成日期，避免用申请日代替。',tab='returns.returns')
+        elif not claims and value('refundOrders')==0:few(11,'本期成功退款为 0 单，没有可排序的退款原因。')
         elif claims:
             reason=Counter(x[11] or '未披露' for x in claims).most_common(1)[0]
-            debit=total(claims,6)
+            debit,coupon=total(claims,6),total(claims,7)
             missing=sum(x[6] is None for x in claims)
-            clear=ready(current,'debits','bills') and not missing and value('debited')==debit
+            unallocated=sum(x[7] is None and len(x)>14 and '同单退券待分配' in (x[14] or '') for x in claims)
+            missing_coupon=sum(x[7] is None for x in claims)-unallocated
+            orders=len({x[2] for x in claims})
+            clear=(ready(current,'debits','bills') and debit is not None and not missing_coupon
+                   and value('debited')==debit and all(
+                       total(v,6)==db[d].get('debited') and total(v,7)==db[d].get('refundCoupon',total(v,7))
+                       and len({x[2] for x in v})==db[d].get('refundOrders')
+                       for d,v in groups(claims,lambda r:r[0]).items()))
             prior_debit=value('debited',previous) if ready(previous,'refunds','bills','debits') else None
             trend=f'较上期实扣 {delta(debit-prior_debit)}。' if clear and prior_debit is not None else ''
             sku_counts=Counter(x[3] for x in claims if x[3])
@@ -384,10 +395,12 @@ def analyze(info,tables,items,stock,window=None):
             if sku_counts:
                 top,count=sku_counts.most_common(1)[0]
                 sku_note=f'已关联规格中，SKU {top} 涉及 {count} 笔。'
-            add(11,'待核' if not clear else '关注' if debit else '稳定',
-                f'{len(claims)} 笔成功售后，商家实际扣账 {cash(debit) if clear else "待核"}。最多原因为「{reason[0]}」{reason[1]} 笔。',
-                '按售后编号补核实际扣账，不能用退款额代替。' if not clear else '先从高频原因抽查对应规格，区分补寄与发货前退款。',
-                evidence=trend+sku_note+f'售后金额 {cash(total(claims,5))}，缺扣账依据 {missing} 笔，退券另列。',tab='returns.exceptions' if missing else 'returns.causes')
+            coupon_note='已按整单核实，未分配至单笔' if clear and unallocated else cash(coupon) if clear else '待核'
+            add(11,'待核' if not clear else '关注' if debit or coupon else '稳定',
+                f'{len(claims)} 笔成功售后，涉及 {orders} 单，商家实扣本金 {cash(debit) if clear else "待核"}，退券 {coupon_note}。最多原因为「{reason[0]}」{reason[1]} 笔。',
+                '按售后编号核对本金、退券及跨日扣账，不能用售后金额代替。' if not clear else '先从高频原因抽查对应规格，区分补寄与发货前退款。',
+                evidence=trend+sku_note+f'售后金额 {cash(total(claims,5))}，缺扣账依据 {missing} 笔，退券待核 {missing_coupon} 笔。运费补偿、申诉补回按资金日另列。',
+                tab='returns.exceptions' if missing or missing_coupon or unallocated else 'returns.causes' if clear else 'returns.refundTrend')
     measures=[('income','实收'),('cost','成本'),('refund','退款'),('spend','推广'),('fee','平台费用'),('other','其他扣款')]
     if profit_ok(dates) and all(value(k,dates) is not None for k,_ in measures):
         parts=[(name,(value(k)-value(k,previous))*(1 if k=='income' else -1)) for k,name in measures]
@@ -419,8 +432,10 @@ def analyze(info,tables,items,stock,window=None):
         names=tables['expenses']['fields']
         gr,old=rows('expenses'),rows('expenses',previous)
         detail=''
-        if len(gr)==len(old)==n and all(r[-1]=='已核账单' for r in gr+old):
-            changes=[(names[i].rstrip('¥'),total(gr,i)-total(old,i)) for i in range(1,10)]
+        status=names.index('核验') if '核验' in names else -1
+        if len(gr)==len(old)==n and all(r[status]=='已核账单' for r in gr+old):
+            indices=[*range(1,10),*(i for i,k in enumerate(names) if k in ('消费者体验提升计划¥','平台补贴汇入¥'))]
+            changes=[(names[i].rstrip('¥'),total(gr,i)-total(old,i)) for i in indices]
             label_,diff=max(changes,key=lambda x:abs(x[1]))
             if diff:detail=f'原始流水中{label_}变化最大，按收支方向 {delta(diff)}。'
         add(15,'关注' if change>0 else '稳定',f'费用及其他净扣款较上期 {delta(change)}，另有 {len(rows("moves"))} 笔提现或划转。',

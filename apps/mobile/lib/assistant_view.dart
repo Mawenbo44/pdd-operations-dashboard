@@ -6,7 +6,7 @@ import 'style.dart';
 class AssistantView extends StatefulWidget {
   final DecisionApi api;
   final Report report;
-  final ({bool standard, bool deep})? models;
+  final ModelRoutes? models;
   final String? draft;
   final VoidCallback clearDraft;
   final void Function(Finding) onEvidence;
@@ -123,6 +123,8 @@ class _AssistantViewState extends State<AssistantView> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Tag(source),
+                if (a.mode == 'deep' && a.provider != 'local')
+                  Tag('深度思考'),
                 Text('${brief(a.first)} – ${brief(a.last)}',
                     style: type(12, color: muted)),
                 if (a.provider != 'local')
@@ -188,11 +190,16 @@ class _AssistantViewState extends State<AssistantView> {
   @override
   Widget build(BuildContext context) {
     final caps = widget.models;
+    final deepName = caps?.deepProvider == 'deepseek'
+        ? 'DeepSeek'
+        : (caps?.deepBackup ?? false)
+            ? 'GPT-6.3，连接失败用 DeepSeek'
+            : 'GPT-6.3';
     final status = caps == null
         ? '以回答中标注的来源为准'
         : !caps.standard && !caps.deep
             ? '本地分析 · 未连接在线模型'
-            : '标准 · ${caps.standard ? "DeepSeek" : "本地"}   深度 · ${caps.deep ? "OpenAI" : "本地"}';
+            : '标准 · ${caps.standard ? "DeepSeek" : "本地"}   深度 · ${caps.deep ? deepName : "本地"}';
     return Padding(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
         child: Column(children: [

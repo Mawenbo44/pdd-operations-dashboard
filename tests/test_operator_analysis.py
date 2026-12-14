@@ -1,9 +1,10 @@
 from datetime import date, datetime, timedelta
+from contextlib import closing
 from pathlib import Path
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_decisions import sample,dec
 import decision_book as book
@@ -11,6 +12,7 @@ import decision_cohorts as cohorts
 import operator_analysis as op
 import shop_assistant as ai
 import market_reference as public
+import business_ledger as ledger
 
 
 class OperatingTests(unittest.TestCase):
@@ -100,6 +102,108 @@ class OperatingTests(unittest.TestCase):
         self.save('withdraw',id=2)
         self.assertFalse(book.read(self.folder,1)['observations'])
         with self.assertRaises(ValueError):self.save('observe',value=-5,**data)
+
+    def platform_report(self,question='',*,day='2026-01-14',uv=80,own=0.15,mean=0.10,reason=None,
+                        snapshot='2026-01-14',related=True,state='ok'):
+        stamp='2026-01-15T05:00:00+08:00'
+        peer_rows=[dict(day=day,metric=key,own=value,mean=average,excellent=best,checked=stamp,
+                        reason=reason if key=='cfmUvRto' else None) for key,value,average,best in (
+                            ('uv',uv,100,200),('pv',200,300,500),('cfmUvRto',own,mean,0.2))]
+        peer_rows.append(dict(day='2026-01-11',metric='cfmUvRto',own=0,mean=0.1,
+                               excellent=0.2,checked=stamp,reason=None))
+        candidates=[dict(title='不相关样本',cents=10,heat='5',related=False),
+                    dict(title='标题不能发给外部模型',cents=1290,heat='未知',related=related),
+                    dict(title='同品类',cents=2290,heat='10',related=related)]
+        market=Mock(return_value=dict(day=snapshot,checked=stamp,keyword='关键词不能外发',rows=candidates,state=state))
+        with patch.object(op.peer_daily,'read',return_value={'rows':peer_rows}) as peers, \
+                patch.object(op.competition,'read',market):
+            shop=self.run_report(question)
+        for source in (peers,market):
+            source.assert_called_once_with(self.folder,1,'2026-01-08','2026-01-14')
+        return shop
+
+    def test_peer_platform_daily_scope_and_legacy_separation(self):
+        self.save('observe',kind='同行支付转化率',sku='',day='2026-01-14',match='历史条件',
+                  source='旧来源不可外发',value=3900)
+        for uv,own,advice in ((80,0.15,'优先查获客'),(100,0.05,'优先查转化'),(80,0,'暂缓加投'),(120,0.15,'维持')):
+            with self.subTest(uv=uv,own=own):
+                report=self.platform_report(uv=uv,own=own)
+                card=next(c for c in report['insights'] if c['id']==26)
+                self.assertEqual(card['peer']['comparableDays'],2)
+                self.assertEqual(card['peer']['selectedDays'],7)
+                self.assertIn(advice,card['action'])
+                self.assertIn('支付转化率 39.00%',card['fact'])
+                self.assertIn(f'{100*(own-0.1):+.2f} 个百分点',card['fact'])
+                self.assertIn('100 / 200',card['evidence'])
+        for reason,explanation in [('zero_uv','访客为零'),('invalid_ratio','超出有效范围')]:
+            report=self.platform_report(own=None,reason=reason)
+            card=next(c for c in report['insights'] if c['id']==26)
+            self.assertIn(explanation,card['fact'])
+            self.assertNotIn('百分点',card['fact'])
+            self.assertEqual(card['peer']['comparableDays'],1)
+            self.assertEqual(card['status'],'样本不足')
+        old=self.platform_report(day='2026-01-12')
+        self.assertEqual(next(c for c in old['insights'] if c['id']==26)['status'],'待核')
+
+    def test_competition_only_uses_related_display_prices_and_marks_external_day(self):
+        old=self.platform_report(snapshot='2026-01-15')
+        card=next(c for c in old['insights'] if c['id']==27)
+        self.assertTrue(card['competition']['outsidePeriod'])
+        self.assertEqual(card['competition']['relatedCount'],2)
+        self.assertIn('选期外',card['fact'])
+        self.assertIn('¥12.90 至 ¥22.90',card['fact'])
+        self.assertNotIn('¥0.10',card['fact'])
+        self.assertIn('展示价不能代表成交价',card['evidence'])
+        unrelated=self.platform_report(related=False)
+        card=next(c for c in unrelated['insights'] if c['id']==27)
+        self.assertNotIn('¥',card['fact'])
+        self.assertEqual(card['status'],'样本不足')
+        self.assertFalse(card['competition']['outsidePeriod'])
+        for card in self.run_report()['insights']:
+            if card['id'] in (26,27):
+                self.assertNotRegex(card['action'],'添加|手填|录入')
+
+    def test_read_both_real_tables_on_the_selected_shop_only(self):
+        checked='2026-01-14T05:30:00+08:00'
+        day=date.fromisoformat(checked[:10])
+        stats=dict(statDate=str(day),uv=10,pv=20,uv1dPln=15,uv1dOst=35,pv1dPln=30,pv1dOst=60,
+                   cfmUvRto=0.2,cfmUvRto1dPln=0.1,cfmUvRto1dOst=0.3)
+        with closing(ledger.connect(self.folder)) as db:
+            op.peer_daily.init(db)
+            for mid in (1,2):
+                op.peer_daily.save(db,mid,[dict(stats,uv=10*mid)],day,day)
+                op.competition.save(db,mid,checked,'测试',[dict(title='测试样品',cents=1234*mid,heat='12',related=True)])
+        cards={c['id']:c for c in self.run_report()['insights']}
+        actual={r['metric']:r['own'] for r in cards[26]['peer']['rows']}
+        self.assertEqual(actual,{'uv':10,'pv':20,'cfmUvRto':0.2})
+        self.assertEqual(cards[27]['competition']['relatedCount'],1)
+        self.assertIn('¥12.34',cards[27]['fact'])
+        self.assertNotIn('¥24.68',cards[27]['fact'])
+
+    def test_platform_assistant_uses_aggregates_only_and_keeps_scope(self):
+        question='同行与机会商品如何对标？'
+        self.save('observe',kind='竞品到手价',sku='s',day='2026-01-14',match='旧的匹配条件',
+                  source='旧的证据来源',value=490)
+        shop=dict(self.platform_report(question),label='样例店铺',id='d'*32)
+        report=dict(shops=[shop],missing=[],comparison=dec.compare([shop],[]))
+        body=dict(shops=[shop['id']],question=question,mode='standard')
+        with patch.object(dec,'dashboard',return_value=report), \
+                patch.object(ai,'capabilities',return_value={'standard':True}), \
+                patch.object(ai,'call_provider',return_value='先核对同层转化[1]。') as api:
+            result=ai.respond(self.folder,'peer-synthetic',body,None)
+            self.assertEqual(result['provider'],'deepseek')
+            self.assertEqual([s['detailScene'] for s in result['sources'][:2]],[26,27])
+            sent=str(api.call_args)
+            self.assertIn('15.00%',sent)
+            self.assertIn('访客数 80 / 100 / 200',sent)
+            self.assertIn('¥12.90',sent)
+            self.assertNotRegex(sent,'标题不能发|关键词不能外发|旧的匹配条件|旧的证据来源|样例店铺')
+            shop.update(focus='10斤',focusedCount=0,focusedSkus=0)
+            answer=ai.respond(self.folder,'peer-synthetic',dict(body,question='10斤同款价格？'),None)
+            self.assertEqual(answer['provider'],'local')
+            self.assertIn('无法确认与指定规格相同',answer['answer'])
+            self.assertIn('展示价',answer['answer'])
+            self.assertEqual(api.call_count,1)
 
     def test_rapid_and_bundles(self):
         days={self.today+dec.DAY*i for i in range(65)}

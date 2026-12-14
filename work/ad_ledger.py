@@ -151,9 +151,9 @@ def collect(folder,cdp,mid,port,first,last):
     with closing(connect(folder)) as db, sync_playwright() as pw:
         init(db)
         ctx=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}').contexts[0]
-        home=next(p for p in ctx.pages if urlsplit(p.url).hostname=='mms.pinduoduo.com')
+        from statement_sync import menu_link
         resolve_mall_id(cdp,[],mid)
-        link=home.get_by_text('推广账户',exact=True).first.evaluate("e=>e.closest('a').href")
+        link=menu_link(ctx,'推广账户')
         if urlsplit(link).hostname!=HOST:raise ValueError('推广账户入口异常')
         page=ctx.new_page()
         try:

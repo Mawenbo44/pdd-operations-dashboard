@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
+import peer_daily
 
 MALL = '/sydney/api/mallFlow/queryMallFlowOverViewList'
 GOODS = '/sydney/api/goodsDataShow/queryGoodsStat'
@@ -68,45 +69,81 @@ def matches_latest(items,last):
     return True
 
 
-def collect(directory,cdp,mid,*,retry=False,only_shop=False):
-    from collect_details import resolve_mall_id,post,R,_mms_call
+def _mall_rows(cdp,mid,first,last,*,optional):
+    from collect_details import resolve_mall_id,R,_mms_call
+    def request():
+        data=_mms_call(cdp,MALL,dict(beginDate=str(first),endDate=str(last)))
+        return {'rows':data} if isinstance(data,list) else data
+
+    # Session changes are never optional, even for a peer-only window.
+    resolve_mall_id(cdp,[],mid)
+    try:
+        ok,data,err=R.run(MALL,request,validate=lambda x:isinstance(x.get('rows'),list) and bool(x['rows']),shop='新店铺')
+        if not ok:raise RuntimeError(err['kind']+': 店铺流量不可用')
+    except Exception:
+        if not optional:raise
+        print('同行补采暂不可用，保留已有数据',flush=True)
+        return None
+    time.sleep(1)
+    resolve_mall_id(cdp,[],mid)
+    return data['rows']
+
+
+def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
+    from collect_details import resolve_mall_id,post
     now=dt.datetime.now(TZ)
     today=now.date()
     with closing(connect(directory)) as db:
-        init(db)
-        ready={d for d, in db.execute("select day from source_days where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')",(mid,))}
-        for offset in (1,31,61):
-            last=today-dt.timedelta(days=offset)
-            first=max(today-dt.timedelta(days=89),last-dt.timedelta(days=29))
-            # Yesterday may be a placeholder zero during the first overnight
-            # refresh. Revisit it on the normal morning and midday runs.
-            due=set(dates(first,last))
-            if retry or offset>1:
+        ready=set()
+        if not only_peers:
+            init(db)
+            ready={d for d, in db.execute("select day from source_days where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')",(mid,))}
+        peer_enabled=True
+        windows=peer_days=0
+        for offset in (0,30,60):
+            # Never request yesterday's placeholder before the 03:00 publication.
+            last=peer_daily.published(now)-dt.timedelta(days=offset)
+            first=last-dt.timedelta(days=29)
+            # Keep traffic's existing 90-day horizon including today. Peer history
+            # uses 90 published days and shares the very same three requests.
+            due=set() if only_peers else set(dates(max(today-dt.timedelta(days=89),first),last))
+            if not only_peers and (retry or offset):
                 due-=ready
-                if offset==1:due.add(str(last))
-            if offset==1 and now.hour<3:due.discard(str(last))
-            if not due:continue
+                if not offset and now.hour>=3:due.add(str(last))
             try:
-                def request():
-                    data=_mms_call(cdp,MALL,dict(beginDate=str(first),endDate=str(last)))
-                    return {'rows':data} if isinstance(data,list) else data
-                ok,data,err=R.run(MALL,request,validate=lambda x:isinstance(x.get('rows'),list) and bool(x['rows']),shop='新店铺')
-                if not ok:raise RuntimeError(err['kind']+': 店铺流量不可用')
-                # The dashboard returns a fixed 30-day series even for a shorter edge window.
-                items=[r for r in data['rows'] if r['statDate'] in due]
-                if not items:raise ValueError('未返回指定日期')
-                time.sleep(1)
-                resolve_mall_id(cdp,[],mid)
-                seen=0
-                for d in sorted(due):
-                    day=dt.date.fromisoformat(d)
-                    seen+=save(db,mid,'',[r for r in items if r['statDate']==d],day,day)
-                print('店铺流量',first,last,seen,flush=True)
+                if not offset:peer_daily.init(db)
+                peer_due=peer_enabled and peer_daily.missing(db,mid,first,last)
+            except Exception:
+                if only_peers:raise
+                peer_enabled=peer_due=False
+                print('同行对标暂不可用，继续核验本店流量',flush=True)
+            if not due and not peer_due:continue
+            try:
+                rows=_mall_rows(cdp,mid,first,last,optional=not due and not only_peers)
+                if rows is None:
+                    peer_enabled=False
+                    continue
+                if due:
+                    items=[r for r in rows if r['statDate'] in due]
+                    if not items:raise ValueError('未返回指定日期')
+                    seen=0
+                    for d in sorted(due):
+                        day=dt.date.fromisoformat(d)
+                        seen+=save(db,mid,'',[r for r in items if r['statDate']==d],day,day)
+                    print('店铺流量',first,last,seen,flush=True)
             except Exception:
                 for d in due-ready:
                     day=dt.date.fromisoformat(d)
                     failure(db,mid,'traffic',day,day)
                 raise
+            if peer_enabled:
+                try:
+                    peer_days+=peer_daily.save(db,mid,rows,first,last)
+                    windows+=1
+                except Exception:
+                    if only_peers:raise
+                    print('同行对标未通过校验，保留已有数据',first,last,flush=True)
+        if only_peers:return {'windows':windows,'days':peer_days}
         if now.hour<3 or only_shop:return
         ids=catalog(directory,mid)
         checks={r['gid']:r['checked'] for r in db.execute("select * from product_checks where mid=? and status!='failed'",(mid,))}

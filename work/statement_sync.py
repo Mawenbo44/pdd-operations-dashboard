@@ -30,21 +30,49 @@ def download(page,button,suffix,folder,*,keyboard=False):
             session.detach()
 
 
+MMS='mms.pinduoduo.com'
+ADS='yingxiao.pinduoduo.com'
+CASH='cashier.pinduoduo.com'
+MENU_HOSTS={'推广账户':(ADS,), '推广报表':(MMS,ADS),
+            '对账中心':(MMS,CASH), '资金中心':(MMS,CASH), '保证金':(MMS,CASH)}
+
+
+def _allowed(url,hosts):
+    try:
+        address=urlsplit(url)
+        return (address.scheme=='https' and address.hostname in hosts and address.username is None
+                and address.port in (None,443))
+    except ValueError:
+        return False
+
+
+def menu_link(ctx,label):
+    # A report tab can precede the home page and contain an identically
+    # named heading. Only a real merchant navigation link can open a report.
+    allowed=MENU_HOSTS.get(label,(MMS,))
+    for home in ctx.pages:
+        if not _allowed(home.url,(MMS,)):continue
+        links=home.get_by_text(label,exact=True).evaluate_all(
+            "es=>es.map(e=>e.closest('a')?.href).filter(Boolean)")
+        for link in links:
+            if _allowed(link,allowed):return link
+    raise ValueError('商家后台未找到授权入口')
+
+
 @contextmanager
 def portal(cdp,mid,port,label,host):
     from playwright.sync_api import sync_playwright
     from collect_details import resolve_mall_id
     with sync_playwright() as pw:
         ctx=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}',timeout=16000).contexts[0]
-        home=next(p for p in ctx.pages if urlsplit(p.url).hostname=='mms.pinduoduo.com')
         resolve_mall_id(cdp,[],mid)
-        link=home.get_by_text(label,exact=True).first.evaluate("e=>e.closest('a').href")
+        link=menu_link(ctx,label)
         require(urlsplit(link).hostname in ('mms.pinduoduo.com',host),'商家后台入口发生变化')
         page=ctx.new_page()
         try:
             page.goto(link,wait_until='domcontentloaded',timeout=24000)
             page.wait_for_timeout(3300)
-            require(urlsplit(page.url).hostname==host,'请在商家后台核实登录和权限')
+            require(_allowed(page.url,(host,)),'请在商家后台核实登录和权限')
             resolve_mall_id(cdp,[],mid)
             yield page
         finally:

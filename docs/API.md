@@ -111,7 +111,7 @@
 | --- | --- |
 | `GET /desk/v1/decisions?shop={id}&shop={id2}&from=YYYY-MM-DD&to=YYYY-MM-DD` | 重复 `shop` 选择多家店。日期同时传入或同时省略。默认昨天及此前六日，选期须在含今天的 90 天内 |
 | `GET /shop/{id}/desk/stock` | 最新库存、规格、在售、单买与拼团标价。`fields` 和 `rows` 格式。商品近 30 天销量不能按规格重复累加 |
-| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep`。布尔值表示是否配置模型，调用成功与否以具体回复为准 |
+| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep` 以及各自的 Provider、Model。另有 `deepEffort`、`deepFallback`，仅说明配置。实际回复以 `provider`、`model` 和 `reason` 为准 |
 | `POST /desk/v1/assistant` | 同源 JSON，携带 `X-Dashboard: sync`。请求体最多 16,384 字节，问题及可选的上一轮问题各不超过 500 字 |
 
 决策响应的 `selected` 和 `covered` 是请求店数和已读取店数。`missing` 列不可读的店铺与原因，非空时暂停跨店汇总。`asOf` 表示此次生成时间。`comparison` 为场景 1，`shops` 含每店 `id`、`label`、`first`、`last`、`priorFirst`、`priorLast`、`stamp`、`totals`、`progress` 和 `cards`。`totals.current`、`totals.prior` 是两期核验结果，金额单位分，未知值为 `null`。单独查询今日可含暂估 `progress`。
@@ -218,3 +218,9 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 `updated_at` 保留来源更新时间及原时区。`row_count` 是来源记录条数，不能当作成交订单数。空数组表示没有覆盖记录，不能推断采集完成、零成交或利润为零。查询不会刷新数据或返回原始消息和订单。
 
 `401` 表示登录失败或需重新登录，`403` 表示角色无权访问，`404` 表示店铺不存在或不在本空间，`409` 表示店铺未就绪，`413` 表示登录请求长度不合要求，`422` 表示参数校验失败。`429` 时按 `Retry-After` 等待。`503` 表示身份服务、数据或会话容量暂不可用，稍后重试，禁止触发全量采集作为补救。
+
+## 决策明细与售后
+
+`/desk/v1/decisions` 的店铺 `insights` 保持原有编号。第 26 项的 `peer.rows` 提供日期、指标、店铺、同层均值、优秀值和采集时间，成交转化率为小数。第 27 项的 `competition.rows` 含标题、分计展示价、热度和品类匹配标志。查看 `outsidePeriod` 判断选期外快照，缺失与零分开。
+
+店铺摘要以成功日返回 `refundCases`、`debited`、`refundCoupon`、`refundPending`。以资金日返回 `cashRefund`、`cashRefundCoupon`、`shippingCompensation`、`cashback`、`subsidy` 和 `experienceFee`。金额用分，未核实保留 null。整单退券明细 `ordercoupons` 用于追溯，已包含在资金日退券，切勿再减一次。

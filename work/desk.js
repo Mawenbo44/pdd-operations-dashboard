@@ -37,7 +37,7 @@ const tabs={
  products:{top:'商品排行',variants:'SKU 排行',products:'商品日报',goods:'SKU 日报',items:'订单明细',stock:'在售与库存'},
  traffic:{trend:'店铺流量',traffic:'商品流量'},
  ads:{attribution:'推广表现',adproducts:'商品推广',economics:'商品盈亏',ads:'消耗核验',adjustments:'返款与退款',campaigns:'列表快照'},
- returns:{refundTrend:'退款日报',returns:'售后明细',care:'售后核算',impact:'售后影响',skuReturns:'退款排行',causes:'售后原因',exceptions:'退款复核'},
+ returns:{refundTrend:'退款日报',exceptions:'退款复核',returns:'售后明细',refundCash:'售后资金流水',ordercoupons:'整单退券',care:'售后核算',impact:'售后影响',skuReturns:'退款排行',causes:'售后原因'},
  funds:{receipts:'分笔回款',subsidies:'优惠对账',pending:'待核回款',aging:'回款账龄',cash:'资金流水',expenses:'费用日报',charges:'费用明细',moves:'提现划转',balance:'余额快照',limits:'资金限制',fundchanges:'限制变化',deposits:'保证金'},
  profit:{profits:'利润明细',orderMargin:'订单核算',costGaps:'待核成本'},
  health:{daily:'逐日核验',sources:'数据来源',evidence:'日报补核',exceptions:'退款复核',ads:'推广核验',changes:'订单变化'},
@@ -55,7 +55,7 @@ const state={page:'home',tab:'',shops:[],all:[],ids:[],lo:'',hi:'',view:'',busy:
 let seq=0,tableData,chartObserver,toastTimer;
 const cache=new Map(),byShop=new Map();
 const chosen=()=>state.shops.filter(s=>state.ids.includes(s.id));
-const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success','refund','orders','spend','fee','other','profit','uv','pv','buyers','cash','refundOrders','reportedRefund','debited','adCash','adReport','adCredit','cost','beforeCost','cashback','otherGross','extra','recovery','adRevenue','adNet','adOrders','adNetOrders','adSettled','views','clicks','adAssigned','unassigned'])out[key]=sum(list.map(x=>x?.[key]));
+const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success','refund','orders','spend','fee','other','profit','uv','pv','buyers','cash','refundOrders','reportedRefund','detailRefund','refundCases','refundPending','refundCoupon','refundUnallocated','unallocatedCouponCases','orderCouponCash','experienceFee','subsidy','serviceDebit','shippingCompensation','cashRefund','cashRefundCoupon','debited','adCash','adReport','adCredit','cost','beforeCost','cashback','otherGross','extra','recovery','adRevenue','adNet','adOrders','adNetOrders','adSettled','views','clicks','adAssigned','unassigned'])out[key]=sum(list.map(x=>x?.[key]));
  out.aov=ratio(out.gmv,out.orders);out.convert=ratio(out.buyers,out.uv);out.share=ratio(out.spend,out.income);
  out.adROI=ratio(out.adRevenue,out.spend);out.netROI=ratio(out.adNet,out.spend);out.ctr=ratio(out.clicks,out.views);
  out.roas=ratio(out.income,out.spend);out.netRatio=ok(out.refund)&&ok(out.income)?ratio(out.income-out.refund,out.spend):null;
@@ -233,6 +233,28 @@ function bars(list,style='money'){
  const max=Math.max(0,...list.map(r=>r[1]).filter(ok));
  return '<div class="mix">'+list.map(([label,v,more,color],i)=>`<div class="rank"><label><span>${esc(label)}</span><b>${fmt(v,style)}</b></label><div class="bar"><i style="background:${color||palettes[i%5][0]};width:${max&&ok(v)?100*Math.max(v,0)/max:0}%"></i></div>${more?'<small>'+esc(more)+'</small>':''}</div>`).join('')+'</div>'
 }
+function refundPanels(a){
+ const periodText=state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi;
+ const days=slice(),pending=days.filter(d=>ok(d?.refundPending)),known=sum(pending.map(d=>d.refundPending));
+ const count=ok(known)?(pending.length<days.length?'已见 ':'')+fmt(known)+' 笔':'待核';
+ const incomplete=days.filter(d=>!ok(d?.debited)).length;
+ const success=panel('退款完成日 · '+periodText,
+  line('平台日报成功退款',money(a.reportedRefund))+line('已采售后成功金额',money(a.detailRefund))+
+  line('商家已核退款本金',money(a.debited))+line('关联退券',money(a.refundCoupon))+
+  line('计入经营利润的退款本金',money(a.refund))+
+  line('待匹配扣账',count,known?'loss':'')+line('已核金额，流水号未分配',fmt(a.refundUnallocated))+
+  (a.unallocatedCouponCases?line('整单退券未拆分的售后',fmt(a.unallocatedCouponCases)+' 笔'):'')+
+  note((incomplete?incomplete+' 个店铺日的本金合计待核。':'')+'同一订单多次成功退款分别计笔。售后金额可能含券，核算退款不重复扣券。'),
+  drill('查异常','returns','exceptions'));
+ const cash=panel('资金发生日 · '+periodText,
+  line('退款本金支出',money(a.cashRefund))+line('退券支出',money(a.cashRefundCoupon))+
+  line('其中整单退券',money(a.orderCouponCash))+
+  line('售后补偿支出',money(a.serviceDebit))+line('其中运费补偿',money(a.shippingCompensation))+
+  line('申诉补回收入',money(a.cashback))+
+  note('扣账可能晚于退款。两栏按不同日期归集，不能直接相减。申诉补回冲抵店铺其他扣款，未分配至具体退款。'),
+  drill('看流水','returns','refundCash'));
+ return '<div class="dual">'+success+cash+'</div>'
+}
 function secondary(a){
  if(state.page==='home'&&chosen().length>1||state.page==='compare'){
   const list=chosen().map((s,i)=>[s.label,summary([s]).income,null,palettes[i]?.[0]||'#78899c']).sort((a,b)=>(b[1]??-1)-(a[1]??-1));
@@ -241,8 +263,8 @@ function secondary(a){
  if(state.page==='traffic')return panel('访问与成交',line('浏览量 PV',fmt(a.pv))+line('访客数 UV（每日合计）',fmt(a.uv))+line('成交买家（每日合计）',fmt(a.buyers))+line('成交转化率',fmt(a.convert,'percent'),'total')+note('转化率按每天的成交买家数之和除以访客数之和计算。跨天、跨店未去重。'));
  if(state.page==='funds')return recentFunds();
  if(state.page==='ads')return panel('推广效率',line('推广现金消耗',money(a.adCash))+line('推广净成交',fmt(a.adNetOrders)+' 笔')+line('点击量 / 曝光量',fmt(a.clicks)+' / '+fmt(a.views))+line('未分配到商品的花费',money(a.unassigned))+line('消耗占全店实收',fmt(a.share,'percent'))+note('净投产比按平台归因的净交易额除以花费计算。全店托管未明示的单品花费不做分摊。'));
- if(state.page==='returns')return panel('退款复核',line('成功退款',money(a.success))+line('退款订单数',fmt(a.refundOrders))+line('计入核算的退款',money(a.refund))+line('近 90 天待核扣款',fmt(sum(chosen().map(s=>byShop.get(s.id)?.missingRefunds)))+' 笔')+note('成功退款按完成日统计。跨日扣账按原售后单核对，平台承担金额需独立凭证。'),drill('复核','returns','exceptions'));
- if(state.page==='profit')return panel('利润拆解',line('订单实收',money(a.income))+line('减 核算退款',money(a.refund))+line('减 推广消耗',money(a.spend))+line('减 平台净费用',money(a.fee))+line('减 其他经营扣款',money(a.otherGross))+line('加 申诉补回',money(a.cashback))+line('加 售后回收价值',money(a.recovery))+line('减 售后额外成本',money(a.extra))+line('减 商品成本',money(a.cost))+line('经营利润',ok(a.profit)?money(a.profit):'待核算','total'));
+ if(state.page==='returns')return panel('退款复核',line('成功退款',money(a.success))+line('已采售后成功金额',money(a.detailRefund))+line('商家已核退款本金',money(a.debited))+line('关联退券',money(a.refundCoupon))+line('售后补偿（资金日）',money(a.serviceDebit))+line('计入核算的退款',money(a.refund))+line('所选期间待核扣账笔数',fmt(a.refundPending))+note('日报金额缺失时显示已采售后金额。退券、售后补偿按资金发生日计入其他经营扣款，不能再从核算退款中扣除。'),drill('复核','returns','exceptions'));
+ if(state.page==='profit')return panel('利润拆解',line('订单实收',money(a.income))+line('减 核算退款',money(a.refund))+line('减 推广消耗',money(a.spend))+line('减 平台净费用',money(a.fee))+line('减 其他经营扣款',money(a.otherGross))+line('其中消费者体验提升计划',money(a.experienceFee))+line('加 平台补贴汇入',money(a.subsidy))+line('加 申诉补回',money(a.cashback))+line('加 售后回收价值',money(a.recovery))+line('减 售后额外成本',money(a.extra))+line('减 商品成本',money(a.cost))+line('经营利润',ok(a.profit)?money(a.profit):'待核算','total'));
  return panel('经营支出',bars([['核算退款',a.refund],['推广消耗',a.spend],['平台净费用',a.fee],['其他经营扣款',a.other]])+'<p class="caption" style="margin-top:22px">支出按各自发生日统计，不含商品成本。</p>',drill('去核算','profit'))
 }
 const moneyName=name=>name.endsWith('¥');
@@ -333,15 +355,20 @@ function renderTable(fields,list,onrow,initial=''){
   if(onrow)return onrow(item);
   const label=state.tab&&tabs[state.page]?.[state.tab]||'明细';
   let detail=fields.map(({t,kind},i)=>line(t,display(item.cells[i],kind))).join('');
-  if(item.order)detail+=`<div class="row"><button class="text" id="relatedPay">查本单回款</button><button class="text" id="relatedRefund">查本单售后</button></div>`;
+  if(item.order)detail+=`<div class="row"><button class="text" id="relatedPay">查本单回款</button><button class="text" id="relatedRefund">查本单售后</button><button class="text" id="relatedCash">查本单流水</button></div>`;
+  if(item.order)detail+=note('关联查询只看当前店铺，日期自动扩展到近 90 天，以便核对跨日记录。');
+  if(state.tab==='refundTrend')detail+='<div class="row"><button class="text" id="dayAfter">本日售后</button><button class="text" id="dayCases">本日退款复核</button><button class="text" id="dayCash">本日售后资金</button></div>';
   const gid=item.shop&&item.cells[fields.findIndex(c=>c.t==='商品ID')];
   const linked=[['sales','items','成交订单'],['products','goods','SKU 日报'],['traffic','traffic','商品流量'],['ads','adproducts','商品推广']].filter(([,k])=>k!==state.tab);
   if(gid)detail+='<div class="row crosslinks">'+linked.map(([,k,label])=>`<button class="text" id="product-${k}">${label}</button>`).join('')+'</div>';
   dialog(label,detail);
   if(gid)for(const [page,key] of linked)$('product-'+key).onclick=()=>go(page,key,{view:String(gid),ids:[item.shop]});
   if(state.tab==='care')reviewForm(item);
+  if(state.tab==='refundTrend')for(const [id,key] of [['dayAfter','returns'],['dayCases','exceptions'],['dayCash','refundCash']]){
+   $(id).onclick=()=>go('returns',key,{ids:[item.shop],lo:item.cells[1],hi:item.cells[1]})
+  }
   if(item.service)purposeForm(item);
-  for(const [id,p,k] of [['relatedPay','funds','receipts'],['relatedRefund','returns','returns']])if($(id))$(id).onclick=()=>go(p,k,{view:item.order,ids:[item.shop],lo:shift(today(),-89),hi:today()})
+  for(const [id,p,k] of [['relatedPay','funds','receipts'],['relatedRefund','returns','returns'],['relatedCash','funds','cash']])if($(id))$(id).onclick=()=>go(p,k,{view:item.order,ids:[item.shop],lo:shift(today(),-89),hi:today()})
  }
  $('heads').onclick=e=>{const btn=e.target.closest('button[data-sort]');if(!btn)return;const n=Number(btn.dataset.sort);t.asc=n===t.sort?!t.asc:false;t.sort=n;t.page=0;paint()};
  $('body').onclick=e=>{const tr=e.target.closest('[data-row]');if(tr)openRow(tr)};
@@ -359,8 +386,8 @@ const dailyViews={
  attribution:['日期 花费¥ 推广交易额¥ 投产倍 推广净交易额¥ 净投产倍 结算交易额¥ 成交笔数 净成交笔数 点击量 曝光量 点击率% 已分配花费¥ 未分配花费¥ 核验','day spend adRevenue adROI adNet netROI adSettled adOrders adNetOrders clicks views ctr adAssigned unassigned adStatus'],
  dailySales:['日期 支付金额¥ 支付单数 成交单数 订单实收¥ 支付买家 支付单均¥ 成功退款¥ 日报依据','day gmv reportedOrders detailOrders income buyers aov success tradeBasis'],
  trend:['日期 访客数 浏览量 支付买家 支付转化率% 支付单数 支付金额¥','day uv pv buyers convert reportedOrders gmv'],
- profits:['日期 订单实收¥ 核算退款¥ 推广消耗¥ 平台费用¥ 其他扣款¥ 申诉补回¥ 回收价值¥ 售后额外成本¥ 扣成本前余额¥ 商品成本¥ 经营利润¥ 核算状态','day income refund spend fee otherGross cashback recovery extra beforeCost cost profit reason'],
- refundTrend:['日期 退款单数 成功退款¥ 核算退款¥ 已核扣账¥ 待核扣账笔数','day refundOrders success refund debited refundPending']
+ profits:['日期 订单实收¥ 核算退款¥ 推广消耗¥ 平台费用¥ 其他扣款¥ 申诉补回¥ 回收价值¥ 售后额外成本¥ 扣成本前余额¥ 商品成本¥ 经营利润¥ 核算状态 其中消费者体验提升计划¥ 平台补贴汇入¥','day income refund spend fee otherGross cashback recovery extra beforeCost cost profit reason experienceFee subsidy'],
+ refundTrend:['日期 退款单数 成功退款¥ 核算退款¥ 已核扣账¥ 待核扣账笔数 关联退券¥ 成功退款依据 日报成功退款¥ 日报退款单数 售后成功金额¥ 明细退款订单数 成功售后笔数 流水号未分配笔数 资金日退款本金¥ 资金日退券¥ 售后补偿支出¥ 其中运费补偿¥ 申诉补回¥ 待分配退券涉及笔数 资金日退券中整单退券¥','day refundOrders success refund debited refundPending refundCoupon refundBasis reportedRefund reportedRefundOrders detailRefund detailRefundOrders refundCases refundUnallocated cashRefund cashRefundCoupon serviceDebit shippingCompensation cashback unallocatedCouponCases orderCouponCash']
 };
 const fullSet=new Set(['top','variants','goods','products','orderMargin','costGaps','causes','skuReturns','items','campaigns','adproducts','economics','traffic']);
 function fullRows(d,k,daily){
@@ -398,15 +425,16 @@ function fullRows(d,k,daily){
  const tail=success.filter(r=>between(r[16]));
  if(k==='causes'||k==='skuReturns'){
   const groups=group(tail,r=>k==='causes'?r[11]||'原因未提供':r[3]||'SKU 待核');
-  return {fields:[k==='causes'?'售后原因':'SKU','成功退款笔数','订单数','售后金额¥','已核扣账¥','待核笔数'],rows:[...groups].map(([key,v])=>[key,v.length,new Set(v.map(r=>r[2])).size,add(v,5),add(v,6),v.filter(r=>!ok(r[6])).length]).sort((a,b)=>b[1]-a[1])}
+  const unallocated=r=>!ok(r[7])&&String(r[14]||'').includes('同单退券待分配');
+  return {fields:[k==='causes'?'售后原因':'SKU','成功退款笔数','订单数','售后金额¥','已核扣账¥','待核笔数','退券¥','整单退券涉及笔数'],rows:[...groups].map(([key,v])=>[key,v.length,new Set(v.map(r=>r[2])).size,add(v,5),add(v,6),v.filter(r=>!ok(r[6])||(!ok(r[7])&&!unallocated(r))).length,add(v,7),v.filter(unallocated).length]).sort((a,b)=>b[1]-a[1])}
  }
  const perOrder=group(success,r=>r[2]),costs=active.filter(r=>!ok(r[11]));
  if(k==='costGaps')return {fields:['SKU','商品','规格','涉及件数','订单数','首单日期','最近成交日'],rows:[...group(costs,r=>JSON.stringify([r[2],r[3],r[5]]))].map(([_,v])=>{
   const dates=v.map(r=>r[0]).sort();return [v[0][3],v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
  }).sort((a,b)=>b[3]-a[3])};
- if(k==='orderMargin')return {fields:['成交日','订单号','商品','订单实收¥','已关联退款扣账¥','退券¥','售后净成本¥','商品成本¥','商品毛利¥','核算说明'],rows:active.map(r=>{
-   const value=[10,11,14,15,16].every(j=>ok(r[j]))?r[10]-r[14]-r[15]-r[16]-r[11]:null;
-   return [r[0],r[1],r[4],r[10],r[14],r[15],r[16],r[11],value,r[17]]
+ if(k==='orderMargin')return {fields:['成交日','订单号','商品','订单实收¥','已关联退款扣账¥','退券¥','售后净成本¥','商品成本¥','商品毛利¥','核算说明','其中售后补偿¥'],rows:active.map(r=>{
+   const value=r.length>19?r[19]:[10,11,14,15,16].every(j=>ok(r[j]))?r[10]-r[14]-r[15]-r[16]-r[11]:null;
+   return [r[0],r[1],r[4],r[10],r[14],r[15],r[16],r[11],value,r[17],r[18]]
  })};
  const groups=group(active,r=>k==='top'?r[2]||'商品待核':JSON.stringify([r[2],r[3]||r[5]]));
  const result=[];
@@ -433,14 +461,14 @@ async function tableFor(shop,key){
    if(!groups.has(k))groups.set(k,[]);
    groups.get(k).push(row)
   }
-  f=columns('处理方式 笔数 商家扣账¥ 已见退券¥ 额外成本¥ 回收价值¥ 已核净支出¥ 待核笔数');
+  f=columns('处理方式 笔数 商家扣账¥ 已核退券¥ 额外成本¥ 回收价值¥ 已核净支出¥ 待核或未分配笔数');
   rows=[...groups].map(([k,group])=>{
    const refund=k!=='补寄',review=['退货或取回','补寄'].includes(k);
    const net=group.map(x=>{
-    const parts=[refund?x[5]:0,refund&&ok(x[5])?x[6]??0:0,review?x[8]:0,review&&k!=='补寄'?x[7]:0];
+    const parts=[refund?x[5]:0,refund?x[6]:0,review?x[8]:0,review&&k!=='补寄'?x[7]:0];
     return parts.every(ok)&&!/待核|重新核对/.test(x[9])?parts[0]+parts[1]+parts[2]-parts[3]:null
    });
-   const column=i=>sum(group.map(x=>i===6&&ok(x[5])?x[6]??0:x[i]));
+   const column=i=>sum(group.map(x=>x[i]));
    return [k,group.length,refund?column(5):null,refund?column(6):null,review?column(8):null,k==='退货或取回'?column(7):null,sum(net),net.filter(v=>!ok(v)).length]
   })
  }else if(key==='tasks'){
@@ -450,9 +478,9 @@ async function tableFor(shop,key){
   let tab;
   if(fullSet.has(key))tab=fullRows(await detail(shop,'items'),key,daily);
   else{
-   const raw=await detail(shop,key==='charges'?'cash':key);
+   const raw=await detail(shop,['charges','refundCash'].includes(key)?'cash':key);
    reviews=raw.serviceReviews;
-   tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources','stock'].includes(key)||between(x[0]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
+   tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources','stock'].includes(key)||between(x[0]))&&(key!=='refundCash'||['订单退款','退款退券','售后补偿','申诉补回'].includes(x[3]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('%')?col(k.slice(0,-1),'percent'):k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }
@@ -461,17 +489,21 @@ async function tableFor(shop,key){
  return {f,rows:rows.map(cells=>({shop:shop.id,order:index>=0?cells[index]:null,service:reviews&&Object.hasOwn(reviews,cells[8])?reviews[cells[8]]:null,cells:[shop.label,...cells]}))}
 }
 const messages={
+ ordercoupons:'按退券资金发生日列示。该笔退券已核实到订单，无法唯一分配至某一笔售后。已在资金日和订单毛利中各按对应口径扣一次，请勿重复扣减。',
+ exceptions:'按退款完成日列出未匹配和金额已核但流水编号未分配的记录。点击一笔查看核验说明和同单资金流水。当日待结扣账仅作线索。',
+ refundCash:'所选资金发生日内的退款、退券、售后补偿和申诉补回。支出为负，收入为正。点击一笔可查同单售后。未结日流水仅供核对。',
  stock:'显示最新库存快照，不随历史日期回溯。近 30 天销量为商品级数据，同款各规格不能重复相加。单买和拼团均为标价，实际到手价请查订单。',
  traffic:'商品流量从首次采集的近 30 天开始积累，平台可能晚于店铺流量发布。未披露的访客和浏览量留空，商品访客不能相加作为店铺独立访客。',
- impact:'按售后核算日和处理方式汇总。净支出为商家扣账、已见退券与额外成本之和，再减回收价值。未计商品原成本。组内有未核项时不汇总净支出。',
+ refundTrend:'成功退款和退款单数优先取平台日报，缺项时分别显示已采售后明细。同一订单每天只计一单，多次成功退款分别计笔。本金与退券按退款完成日核对，补偿支出及申诉补回按资金日统计。',
+ impact:'按售后核算日汇总商家退款本金、退券及额外成本，减回收价值。按单扣取的补偿另见费用日报与订单核算。组内有未核项时不汇总净支出。',
  goods:'销售件数按成交日汇总，涉及退款的件数和金额按退款完成日汇总。售后金额取平台记录，商家承担额请查售后明细。',
  products:'按商品和日期汇总。销售按成交日、退款按退款完成日统计。点击商品可查看同期 SKU、流量和推广。',
  subsidies:'按成交日核对买家实付和平台优惠，分别匹配订单回款与优惠券入账。已含在订单实收中的优惠不重复计入收入。退款与退券另列。',
  fundchanges:'比较同一店铺相邻有效快照，按限制原因汇总。采集时间只表示何时观察到变化。金额未披露时留空，“本次未见”仍需在平台核实是否解除。',
  aging:'固定核对最近 90 天。仅列未见全额回款的订单，按成交日至今天计算账龄。退款订单另列，未确认的资金扣账不作实收冲减。',sources:'按近 89 个已结束经营日计算覆盖，记录时间为北京时间。历史资金与实时资金权限分别显示，成本暂缺会影响利润核算。',
  attribution:'推广交易额与净交易额取自官方推广分天报表，平台归因可能随退款变化。列表快照仅反映采集时可见的计划。',adproducts:'官方报表按日期和推广商品列示。全店托管不提供逐件分摊的花费，相关花费和单品投产比保留为空。',economics:'按成交日归集商品实收，扣同单退款、退券、售后净成本和商品成本，得到可承受推广费上限。保本实收投产倍数按实收除以上限，未分摊店铺级费用。',
- care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'前十项按实际资金方向列出，支出为负，收入为正。最后两列是利润表的扣减额。其他经营净扣款已冲抵申诉补回及回收价值，并包含售后额外成本。',
- top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。退款按原单归集，与按退款日统计的经营利润不同。',profits:'扣成本前余额已冲抵申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日期汇总成功退款。只要有一笔扣账待确认，该组扣账总额就留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
+ care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'流水按资金发生日列示，支出为负，收入为正。售后补偿已含运费补偿。其他经营净扣款含消费者体验提升计划及售后额外成本，已冲抵平台补贴汇入、申诉补回和回收价值。',
+ top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。售后净成本含按单扣取的补偿和额外成本，减回收价值。申诉补回只在店铺利润按入账日冲抵。',profits:'其他扣款含消费者体验提升计划，扣成本前余额已冲抵平台补贴汇入、申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。商家实扣和退券分列，平台承担金额须有直接凭证。',causes:'按退款完成日分组，同单多次售后分别计笔。本金和退券分别核对，各项有未核记录时对应合计留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
 };
 function dayBanner(a){
  const list=chosen(),bad=list.filter(s=>!byShop.has(s.id));
@@ -502,7 +534,7 @@ function comparison(a,prev){
   comparison:'店铺 支付金额¥ 订单实收¥ 订单数 访客数 转化率% 推广占比% 退款金额¥ 订单实收投产倍 经营利润¥',
   vsPrior:'店铺 本期实收¥ 上期实收¥ 实收环比% 本期成交 上期成交 成交环比% 本期推广¥ 上期推广¥ 推广环比% 本期退款¥ 上期退款¥ 退款环比%',
   quietAds:'店铺 日期 推广花费¥ 点击量 归因订单 归因交易额¥ 归因净交易额¥ 全店实收¥',
-  negative:'店铺 日期 订单实收¥ 成功退款¥ 推广消耗¥ 平台费用¥ 其他净扣¥ 扣商品成本前余额¥ 经营利润¥'
+  negative:'店铺 日期 订单实收¥ 核算退款¥ 推广消耗¥ 平台费用¥ 其他净扣¥ 扣商品成本前余额¥ 经营利润¥'
  };
  const change=(x,y)=>state.hi<today()&&ok(x)&&ok(y)&&y>0?(x-y)/y:null;
  const rows=[];
@@ -578,7 +610,8 @@ function recentFunds(){
  return panel('近 90 天待核回款',line('未全额回款订单',fmt(total('orders'))+' 单')+
   moneyline('报表待核差额',total('income'))+line('其中满 15 天',fmt(total('older'))+' 单')+
   line('另有部分退款待核',fmt(total('partial'))+' 单')+moneyline('最近可用余额',available)+
-  note('差额按订单实收减去已见回款计算。实际待结算金额以平台清单为准。'),drill('查账龄','funds','aging'))
+  note('差额按订单实收减去已见回款计算。实际待结算金额以平台清单为准。')+
+  drill('核对退款与售后补偿','returns','refundTrend'),drill('查账龄','funds','aging'))
 }
 function focusTab(v){
  const active=v.querySelector('.tabs .active');
@@ -615,7 +648,7 @@ async function renderPage(){
  if(page==='decisions'){v.innerHTML='<div class="loading">正在核对各店业务数据…</div>';return}
  if(page==='home')return home(a,prev);
  if(page==='compare')return comparison(a,prev);
- const keys={sales:['gmv','income','orders','buyers','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','refund','income'],profit:['income','beforeCost','cost','profit']}[page];
+ const keys={sales:['gmv','income','orders','buyers','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','debited','refund'],profit:['income','beforeCost','cost','profit']}[page];
  const opts=tabs[page],links=`<div class="tabs" aria-label="明细类别">${Object.entries(opts).map(([k,v])=>`<button class="${k===tab?'active':''}" data-go="${page}" data-tab="${k}">${v}</button>`).join('')}</div>`;
  const heading=(keys?metrics(keys,a,prev):'')+(state.role==='owner'&&page==='profit'?'<div class="cost-link"><span>按店铺维护 SKU 价格和订单成本</span>'+drill('去成本管理','costs',tab==='costGaps'?'missing':'catalog')+'</div>':'');
  const snapshot=tab==='traffic'?chosen().map(s=>{
@@ -623,7 +656,7 @@ async function renderPage(){
   if(!report?.through)return s.label+' 暂无快照';
   return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 件商品，'+report.published+' 条记录披露访客和浏览量'+(report.waiting?'，昨日数据待发布':'')
  }).join('。'):'';
- const panels=page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;
+ const panels=['refundTrend','exceptions','refundCash','ordercoupons'].includes(tab)?refundPanels(a):page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;
  v.innerHTML=heading+panels+links+(messages[tab]?note(messages[tab]+snapshot):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';
  focusTab(v);
  mountTrend();
@@ -642,8 +675,8 @@ function help(){
   ['支付与成交','支付金额和支付单数以平台交易日报为准。成交单数和订单实收按订单成交日汇总。未成团退款不计成交，跨日成团可能使两项单数不同。'],
   ['环比','与所选期间之前等长的一段日期比较。上期为零、数据缺失时不显示增长率。'],
   ['访客与买家','多个日期或店铺相加时，同一个人可能被统计多次。转化率使用成交买家与访客的合计值计算。'],
-  ['经营利润','订单实收减成功退款、商品成本、推广消耗、平台净费用和其他经营净扣款。后者包括退券和售后额外成本，并冲抵申诉补回和回收价值。缺少商品成本或对账证据时保留待核算。'],
-  ['成功退款与核算退款','成功退款优先取平台日报，日报未出时显示已采的退款金额。退款扣账未核实的日期，核算退款与经营利润留空。'],
+  ['经营利润','订单实收减核算退款、商品成本、推广消耗、平台净费用和其他经营净扣款。后者包括退券和售后额外成本，含消费者体验提升计划，按到账日冲抵平台补贴汇入、申诉补回和回收价值。缺少商品成本或对账证据时保留待核算。'],
+  ['成功退款与核算退款','成功退款优先取平台日报，日报金额缺失时显示已采的售后成功金额，可能含退券。退款扣账未核实的日期，核算退款与经营利润留空。'],
   ['售后和退券','已核实的券退款单列扣除，避免与退款本金重复扣除。平台出资需有凭证。明确标注的申诉补回按实际入账日冲减经营扣款。'],
   ['到账与销售','一笔订单可在数日后分笔到账。到账按账单日统计，已按成交日计算的收入不会再加一次。'],
   ['空白与零值','横线代表暂无可核数据。多店中有任意一天数据缺失的指标不展示不完整合计，真实的零保留为零。']

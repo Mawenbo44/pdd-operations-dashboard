@@ -48,7 +48,7 @@ class _JournalState extends State<DecisionJournal> {
             children: [
               if (op == 'plan') const Text('全店前后各7天，不含今天。金额目标填元，笔数和人次填整数。'),
               if (op == 'observe')
-                const Text('以本店一件为单位，转化率填百分数。按同一来源、规格和日期更正。'),
+                const Text('以本店一件商品的原料用量为单位，按相同来源、规格和日期更正。'),
               for (final e in fields.entries)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
@@ -266,25 +266,23 @@ class _JournalState extends State<DecisionJournal> {
                       : null,
                 ),
               const Divider(),
+              const Text('同行与机会商品由拼多多自动同步，详情见全部决策。历史对标记录保留在下方。'),
               if (owner)
                 OutlinedButton(
                   onPressed: () => edit(
                     'observe',
-                    '添加对标记录',
+                    '添加原料到仓价',
                     const {
-                      'kind': '类型',
                       'source': '来源',
                       'day': '观察日期 YYYY-MM-DD',
-                      'sku': '本店SKU（同行转化可空）',
-                      'match': '可比条件、地区、优惠',
-                      'value': '价格（元）或转化率（%）',
+                      'sku': '本店 SKU',
+                      'match': '每件用量、运费与含税条件',
+                      'value': '每件原料到仓价（元）',
                     },
                     values: {'day': widget.report.scope.last},
-                    choices: {
-                      'kind': menu(['竞品到手价', '原料到仓价', '同行支付转化率']),
-                    },
+                    fixed: const {'kind': '原料到仓价'},
                   ),
-                  child: const Text('添加对标记录'),
+                  child: const Text('添加原料到仓价'),
                 ),
               for (final r in book['observations'])
                 ListTile(

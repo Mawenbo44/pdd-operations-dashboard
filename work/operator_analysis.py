@@ -11,6 +11,8 @@ from decisions import DAY, cash, delta, div, rate, groups, total
 import decision_book as book
 import decision_cohorts as cohorts
 import market_reference
+import peer_daily
+import competition
 
 # name, evidence view, owner, risk or stopping condition
 RULES = {
@@ -39,8 +41,8 @@ RULES = {
     23:('平台优惠退出压力','products.items','活动运营','平台券与商家让利分开，禁止重复扣减。'),
     24:('买家变化来源','traffic.trend','运营','两期访客口径不同或活动切换时重新分组。'),
     25:('主力规格与采购敏感度','products.variants','采购','缺实际库存、周转与账期时不决定囤货量。'),
-    26:('同行转化对标','traffic.trend','运营','不同类目、层级和统计日不能直接比较。'),
-    27:('竞品到手价跟踪','products.items','商品运营','优惠条件、地区、规格不同不得据此跟价。'),
+    26:('同行同层成交对标','traffic.trend','运营','类目、层级或统计日改变时停止对比。'),
+    27:('竞品展示价线索','products.items','商品运营','未核实规格、地区与优惠条件前不跟价。'),
     28:('原料到仓报价','products.variants','采购','含税、交期、等级或运费条件变化时重新询价。'),
     29:('食糖行业供需','products.stock','采购','全国年度预测不能代替当地现货或成交成本。'),
 }
@@ -289,7 +291,7 @@ def extend(report,folder,mid,info,items,stock,question=''):
             query=g[0][3],quantity=total(g,6))
     else:
         add(25,'已履约单中按规格汇总。','请选有成交的历史窗口，或核对商品规格。','复核实际履约状态。')
-    market(add,ledger['observations'],days,rows,stock,today,start,end)
+    market(add,ledger['observations'],days,rows,stock,today,start,end,folder,mid)
     if focus:
         report['focusedCount']=len(rows)
         report['focusedSkus']=len({(r[2],r[3]) for r in rows})
@@ -367,39 +369,127 @@ def research(days,good,rows):
     return result
 
 
-def market(add,observations,days,rows,stock,today,start,end):
-    # Compare only a matched series; stale quotes never trigger a price recommendation.
-    for i,kind in enumerate(('同行支付转化率','竞品到手价','原料到仓价'),26):
-        candidates=[s for s in observations if s['kind']==kind and str(start)<=s['day']<=str(end)]
-        basis=['同日、同类目、同层级的买家人次/访客人次。','同日同规格、同券条件，含运费单件实付均值。','同一来源、同规格用量和相同条款的每件原料到仓价。'][i-26]
-        action=['按同层流量入口查差距，先核对商品分布。','核实券门槛、邮费和区域，保留同条件观察组。','重新询价，并复核含税、损耗与运输条款。'][i-26]
-        check='再取同口径样本复核，单次记录不能代表行业走势。'
-        if not candidates:
-            add(i,basis,'在对标记录中添加有日期、来源和可比条件的样本。',check,
-                fact='选期内缺少'+kind+'记录。',sample='商家录入')
-            continue
-        s=candidates[0]
+def _historical(observations,kind,start,end):
+    # These older samples measure different things. Never merge them with platform benchmarks.
+    old=next((s for s in observations if s['kind']==kind and str(start)<=s['day']<=str(end)),None)
+    if not old:return ''
+    value=f'{old["value"]/100:.2f}%' if kind=='同行支付转化率' else cash(old['value'])
+    return f'历史记录 {old["day"]} {kind} {value}，口径不同，仅供回看。'
+
+
+def _peer_card(add,folder,mid,today,start,end,history):
+    try:
+        rows=peer_daily.read(folder,mid,str(start),str(end))['rows'] if folder else []
+    except (sqlite3.Error,OSError,ValueError):
+        rows=[]
+    day=max((r['day'] for r in rows),default=None)
+    latest={r['metric']:r for r in rows if r['day']==day}
+    pairs=[r for r in rows if r['metric']=='cfmUvRto' and r['own'] is not None and r['mean'] is not None]
+    selected=(end-start).days+1
+    details=dict(day=day,checked=max((r['checked'] for r in rows),default=None),
+                 rows=rows,comparableDays=len(pairs),selectedDays=selected)
+    basis='拼多多流量看板的全店成交转化率，按日对比同行同层均值和优秀值。支付转化率另算。'
+    sample=f'全店 · 成交转化可比 {len(pairs)}/{selected} 天'
+    check='下次同步后按相同星期、同一流量入口复核访客、成交转化和履约贡献。'
+    status='样本不足'
+    action='下次店铺流量同步时自动复查，先不按同行差距调整价格和投放。'
+    fact='选期内暂无已发布的同行同层数据。'
+    evidence=''
+    if day:
+        def fmt(value,ratio=False):
+            if value is None:return '待核'
+            return f'{value:.2%}' if ratio else str(value)
+        def trio(key):
+            return ' / '.join(fmt(latest.get(key,{}).get(k),key=='cfmUvRto') for k in ('own','mean','excellent'))
+        ratio=latest.get('cfmUvRto',{})
+        uv=latest.get('uv',{})
+        uv_gap=(uv['own']-uv['mean']) if uv.get('own') is not None and uv.get('mean') is not None else None
+        evidence=f'本店 / 同层均值 / 同层优秀值，访客数 {trio("uv")}，浏览量 {trio("pv")}。'
+        if pairs:
+            below=sum(r['own']<r['mean'] for r in pairs)
+            evidence+=f'{len(pairs)} 个可比日中有 {below} 天成交转化低于同层均值。'
+        fact=f'{day} 全店成交转化率（本店 / 同层均值 / 同层优秀值）为 {trio("cfmUvRto")}。'
+        if ratio.get('own') is None or ratio.get('mean') is None:
+            reason={'zero_uv':'本店访客为零','invalid_ratio':'本店转化率超出有效范围',
+                    'missing_uv':'本店访客待核','missing_ratio':'本店转化率待核'}
+            fact+=reason.get(ratio.get('reason'),'缺同口径转化数据')+'，不作转化差距比较。'
+        else:
+            gap=100*(ratio['own']-ratio['mean'])
+            fact+=f'本店与同层均值相差 {gap:+.2f} 个百分点。'
+            status='关注' if gap<0 or (uv_gap is not None and uv_gap<0) else '稳定'
+            if uv_gap is None:
+                action='先核实访客规模，再按相同入口对照主力款成交转化，暂缓调价。'
+            elif uv_gap<0 and gap<0:
+                action='访客和转化均低于同层均值。先核对主力款库存与配送，再分入口查曝光和点击，暂缓加投。'
+            elif gap<0:
+                action='访客不低于同层均值，优先查转化。固定入口和售价，对照主力款券门槛与配送承诺，每次只改一项。'
+            elif uv_gap<0:
+                action='转化不低于同层均值，优先查获客。先固定售价，按入口对比主力款曝光与点击，保留原主图作对照。'
+            else:
+                action='访客与成交转化均不低于同层均值。维持当前条件，核对退款和推广后的单均贡献，再评估扩量。'
+        if day<str(min(today-DAY,end)) or day<str(today-7*DAY):
+            status='待核'
+            reason='最新样本距今超过7天' if day<str(today-7*DAY) else '选期末数据不完整'
+            fact+=reason+'，仅供历史复盘。'
+            action='等同层数据自动更新后再复核，暂缓按旧差距调整投放或价格。'
+    add(26,basis,action,check,status=status,fact=fact+history,evidence=evidence,sample=sample,peer=details)
+
+
+def _competition_card(add,folder,mid,today,start,end,history):
+    empty=dict(day=None,checked=None,keyword='',rows=[],state='missing')
+    try:
+        data=competition.read(folder,mid,str(start),str(end)) if folder else empty
+    except (sqlite3.Error,OSError,ValueError):
+        data=dict(empty,state='unavailable')
+    day=data['day']
+    outside=bool(day and not str(start)<=day<=str(end))
+    prices=[r['cents'] for r in data['rows'] if r['related'] is True and type(r['cents']) is int and r['cents']>0]
+    details=dict(data,outsidePeriod=outside,relatedCount=len(prices))
+    basis='拼多多机会商品快照。标题命中品类仅作初筛，无法确认同款同规格。'
+    check='核对相同净含量、件数、配送地区、券门槛及运费后，再比较买家实付和本店履约贡献。'
+    evidence='展示价不能代表成交价、券后到手价或行业均价，热度不能换算成销量。'
+    sample='拼多多机会商品'
+    status='样本不足'
+    action='随店铺同步自动复查，先用本店已核实的成本和实收判断让利上限。'
+    fact='暂未获取机会商品快照。'
+    if day:
+        sample+=f' · 标题相关 {len(prices)}/{len(data["rows"])}'
+        fact=f'{day} '+('选期外快照，' if outside else '')
+        if prices:
+            shown=cash(min(prices))
+            if min(prices)!=max(prices):shown+=' 至 '+cash(max(prices))
+            fact+=f'{len(prices)} 个标题命中品类的机会商品，展示价 {shown}。'
+            status='待核'
+            action='先从标题相关的样本中筛出相同净含量和件数，再核对券后含运费价格，暂不跟价。'
+        else:
+            fact+='没有命中品类的有效展示价，其他商品不参与比较。'
+        if outside or day<str(today-7*DAY):
+            fact+='仅供参考，不用于判断选期内的价格竞争力。'
+            action='等待选期内同条件样本，不用这次快照调整价格。'
+    if data['state']=='unavailable':
+        status='待核'
+        fact+='本次未能更新，等待下次授权同步。'
+    add(27,basis,action,check,status=status,fact=fact+history,evidence=evidence,sample=sample,
+        competition=details)
+
+
+def market(add,observations,days,rows,stock,today,start,end,folder=None,mid=None):
+    _peer_card(add,folder,mid,today,start,end,_historical(observations,'同行支付转化率',start,end))
+    _competition_card(add,folder,mid,today,start,end,_historical(observations,'竞品到手价',start,end))
+    basis='同一来源、同规格用量和相同条款的每件原料到仓价。'
+    check='再取同口径样本复核，单次记录不能代表行业走势。'
+    s=next((s for s in observations if s['kind']=='原料到仓价' and str(start)<=s['day']<=str(end)),None)
+    if not s:
+        add(28,basis,'核对供应商的含税、运费和交期条款。',check,fact='选期内缺少原料到仓价记录。',sample='商家录入')
+    else:
         d=s['day']
         series=[z for z in observations if z['day']<d and all(z[k]==s[k] for k in ('kind','source','sku','match'))]
-        price=s['value']
-        fmt=(lambda v:f'{v/100:.2f}%') if i==26 else cash
         evidence=f'{s["source"]} · {s["match"]}。'
-        if series:
-            evidence+=f'上次同条件记录 {series[0]["day"]} 为 {fmt(series[0]["value"])}。'
         status='待核'
-        fact=f'{d} {kind} {fmt(price)}。'
-        group=[x for x in rows if x[3]==s['sku'] and x[0]==d and x[6]==1 and type(x[8]) is int]
-        day=days.get(d,{})
-        if i==26 and all(day.get('available',{}).get(k) for k in ('trade','traffic')) and day.get('uv') and type(day.get('buyers')) is int and 0<=day['buyers']<=day['uv']:
-            diff=100*day['buyers']/day['uv']-price/100
-            fact+=f'本店 {rate(day["buyers"],day["uv"])}，相差 {diff:+.2f} 个百分点。'
-            status='关注' if diff<0 else '稳定'
-        elif i==27 and group:
-            diff=int(div(total(group,8),len(group)))-price
-            fact+=f'本店同日 {len(group)} 笔单件实付均值与样本相差 {delta(diff)}。'
-            status='关注' if diff>0 else '稳定'
-        elif i==28 and series:
-            diff=price-series[0]['value']
+        fact=f'{d} 原料到仓价 {cash(s["value"])}。'
+        if series:
+            evidence+=f'上次同条件记录 {series[0]["day"]} 为 {cash(series[0]["value"])}。'
+            diff=s['value']-series[0]['value']
             fact+=f'每件报价变化 {delta(diff)}。'
             status='关注' if diff else '稳定'
         else:
@@ -407,15 +497,22 @@ def market(add,observations,days,rows,stock,today,start,end):
         if (today-date.fromisoformat(d)).days>7:
             status='待核'
             fact+='超过7天，仅供历史复盘。'
-        add(i,basis,action,check,fact=fact,evidence=evidence,sample='选期最近一条 · 商家录入',query=s['sku'],status=status)
+        add(28,basis,'重新询价，并复核含税、损耗与运输条款。',check,fact=fact,evidence=evidence,
+            sample='选期最近一条 · 商家录入',query=s['sku'],status=status)
     if any(re.search('白砂糖|白糖|蔗糖',str(r[3])+' '+str(r[4])) for r in stock) or any('白砂糖' in str(r[5]) for r in rows):
         ref=market_reference.latest(today)
         if ref and today-date.fromisoformat(ref['day'])<=45*DAY:
-            changed=[ref['low'],ref['high']]!=ref['previous']
+            previous=ref['previous']
+            if previous is None:
+                comparison='新年度首次预测，没有同年度上月区间可比。'
+                status='样本不足'
+            else:
+                comparison=f'上月预测区间为每吨 {previous[0]:,} 至 {previous[1]:,} 元。'
+                status='关注' if [ref['low'],ref['high']]!=previous else '稳定'
             add(29,'农业农村部 CASDE 年度预测。','用预测区间做采购压力测试，另取当前产地同等级含税到仓报价。','下期发布时重核预测与报价方向。',
                 fact=f'{ref["period"]} 年度国内食糖价格预测区间为每吨 {ref["low"]:,} 至 {ref["high"]:,} 元。',
-                evidence=f'上月预测区间为每吨 {ref["previous"][0]:,} 至 {ref["previous"][1]:,} 元。不能代替云南、广西现货。',
-                sample='行业资料 · '+ref['day'],status='关注' if changed else '稳定',
+                evidence=comparison+'不能代替云南、广西现货。',
+                sample='行业资料 · '+ref['day'],status=status,
                 url='https://'+market_reference.HOST+market_reference.ROOT+ref['path'])
         else:
             add(29,'仅使用注明发布日期的行业资料。','查阅最新供需平衡表并更新报价。','核实产地与等级。',fact='没有时效内的食糖行业资料。',sample='行业资料')

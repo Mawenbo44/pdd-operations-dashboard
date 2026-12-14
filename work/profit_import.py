@@ -115,8 +115,8 @@ def refund_row(mid, key, row):
     return (mid,key,sn,status,day,amount,row.get('afterSalesTypeName') or '')
 
 
-def save_refunds(db, mid, rows, lo, hi):
-    """Called inside the same transaction as the verified paginated source."""
+def upsert_refunds(db, mid, rows):
+    """Check individual cases without claiming coverage of other applications that day."""
     if shop(db) != mid:
         raise ValueError('售后报表店铺不符')
     values = [refund_row(mid,k,v) for k,v in rows.items()]
@@ -125,7 +125,13 @@ def save_refunds(db, mid, rows, lo, hi):
         if old and (sn != old[0] or old[2] and (day,amount) != (old[2],old[3])):
             raise ValueError('已确认退款发生变化，保留上次快照并等待复核')
     db.executemany('insert or replace into p_ref values(?,?,?,?,?,?,?)', values)
-    db.execute('insert or replace into p_loaded values(?,?,?,?,?)',(mid,'refunds',lo,hi,len(values)))
+    return len(values)
+
+
+def save_refunds(db, mid, rows, lo, hi):
+    """Called inside the same transaction as the verified paginated source."""
+    count = upsert_refunds(db, mid, rows)
+    db.execute('insert or replace into p_loaded values(?,?,?,?,?)',(mid,'refunds',lo,hi,count))
 
 
 def import_reports(directory,order_lo,order_hi,ref_lo,ref_hi):

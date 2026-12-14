@@ -6,6 +6,10 @@ from business_ledger import connect,record,dates,stamp
 from profit_store import cash
 from incremental_profit import day_of
 
+REFUND_FIELDS = ('id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus closeTime createdAt '
+                 'refundAmount goodsNumber goodsSpec goodsName afterSalesReasonCode afterSalesReasonDesc '
+                 'returnCouponAmount orderAmount').split()
+
 
 def init(db):
     db.executescript("""
@@ -67,20 +71,28 @@ def parts(db,mid,rows,lo,hi):
     return {sn for sn,g in groups.items() if len(g)>1}
 
 
+def case_row(mid,key,r,now):
+    from profit_import import refund_row
+    _,_,sn,status,closed,amount,_=refund_row(mid,key,r)
+    opened=day_of(r['createdAt'])
+    if closed and closed<opened:
+        raise ValueError('售后结案日早于申请日')
+    return (mid,key,sn,opened,closed,amount,r.get('goodsNumber'),str(r.get('goodsSpec') or '').strip(),
+            r.get('afterSalesReasonDesc'),r.get('afterSalesTypeName'),status,r.get('returnCouponAmount'),
+            r.get('orderAmount'),now)
+
+
 def cases(db,mid,items,start,end):
     counts=dict.fromkeys(dates(start,end),0)
     now=stamp()
     values=[]
     for key,r in items.items():
-        opened=day_of(r['createdAt'])
-        status=r['afterSalesTitle'].split('，')[-1].strip()
-        closed=day_of(r['closeTime']) if status=='退款成功' else None
-        if not key or not r.get('orderSn') or opened not in counts or type(r['refundAmount']) is not int:
+        row=case_row(mid,key,r,now)
+        opened=row[3]
+        if opened not in counts:
             raise ValueError('售后来源缺少关键字段')
         counts[opened]+=1
-        values.append((mid,key,str(r['orderSn']),opened,closed,r['refundAmount'],r.get('goodsNumber'),
-                       str(r.get('goodsSpec') or '').strip(),r.get('afterSalesReasonDesc'),r.get('afterSalesTypeName'),
-                       status,r.get('returnCouponAmount'),r.get('orderAmount'),now))
+        values.append(row)
     with db:
         db.execute('begin immediate')
         for key,opened in db.execute('select ref,opened from cases where mid=?',(mid,)):

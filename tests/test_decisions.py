@@ -120,6 +120,20 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('缺扣账依据 1',cards[11]['evidence'])
         self.assertEqual(cards[8]['status'],'样本不足')
 
+    def test_coupon_completeness_and_claim_count_not_order_count(self):
+        claims=self.tabs['returns']['rows']
+        claims[-1][5:8]=[117500,117000,500]
+        claims.append([claims[-1][0],'r2',*claims[-1][2:5],1000,1000,0,*claims[-1][8:]])
+        self.items[-1][15]=500
+        card=self.cards()[11]
+        self.assertIn('8 笔成功售后，涉及 7 单',card['fact'])
+        self.assertIn('退券 ¥5.00',card['fact'])
+        claims[-1][7]=self.items[-1][15]=None
+        cards=self.cards()
+        self.assertEqual((cards[4]['status'],cards[11]['status']),('待核','待核'))
+        self.assertIn('退券待核 1 笔',cards[11]['evidence'])
+        self.assertEqual(cards[11]['target'],'returns.exceptions')
+
     def test_date_guard_and_zero_baseline(self):
         today=dt.date(2026,1,15)
         self.assertEqual(dec.parse_window({},today),('2026-01-08','2026-01-14'))

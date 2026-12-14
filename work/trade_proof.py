@@ -62,10 +62,12 @@ def derive(main,db,mid):
     cases=list(db.execute("select * from cases where mid=? and status='退款成功'",(mid,)))
     successful={x['day'] for x in cases}
     successful.update(x[0] for x in main.execute("select distinct day from p_ref where mid=? and status='退款成功'",(mid,)))
-    charges=list(db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",(mid,)))
+    from business_ledger import is_shipping_compensation
+    charges=[b for b in db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",(mid,))
+             if not is_shipping_compensation(b)]
     links=reconcile(cases,charges,bills)
-    tied={bid for r in cases if r['day'] and links[r['ref']][0] is not None
-          for bid in (links[r['ref']][4] or '').split(' / ')}
+    from refund_links import verified_order_ids
+    tied={bid for ids in verified_order_ids(cases,charges,links,bills).values() for bid in ids}
     # A later bank posting belongs to its verified earlier refund, not to a new refund on posting day.
     unknown={r['day'] for r in charges if r['bid'] not in tied}
     proof={}

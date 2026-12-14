@@ -3,6 +3,7 @@ import 'dart:async';
 typedef Json = Map<String, dynamic>;
 typedef Transport = Future<Json> Function(DeskRequest request);
 typedef Shop = ({String id, String label});
+typedef ModelRoutes = ({bool standard, bool deep, String deepProvider, bool deepBackup});
 
 class DeskRequest {
   final Uri uri;
@@ -65,6 +66,8 @@ String money(int? cents, {bool delta = false}) {
 
 class Finding {
   final String? shop;
+  final Scope? scope;
+  final Json? peer, competition;
   final String label;
   final int id;
   final String name,
@@ -80,8 +83,10 @@ class Finding {
   final int? impact;
   final String owner, stop;
   final int priority;
-  Finding(this.shop, this.label, Json data)
-    : owner = data['owner'] ?? '',
+  Finding(this.shop, this.label, Json data, {this.scope})
+    : peer = data['id'] == 26 ? data['peer'] as Json? : null,
+      competition = data['id'] == 27 ? data['competition'] as Json? : null,
+      owner = data['owner'] ?? '',
       stop = data['stop'] ?? '',
       priority = data['priority'] ?? 60,
       id = data['id'],
@@ -98,6 +103,19 @@ class Finding {
       impact = data['impact'] {
     check(shop == null ? id == 1 : (id >= 2 && id <= 29));
     check(const ['待核', '关注', '增长', '稳定', '样本不足'].contains(status));
+  }
+
+  bool matches(String text) {
+    if ('$name$label$fact$query'.contains(text)) return true;
+    if (id == 26 && '同行同层访客数浏览量成交转化率'.contains(text)) return true;
+    if (id == 11 && '售后退款对账退券运费补偿申诉补回'.contains(text)) return true;
+    if (id != 27) return false;
+    if ('竞品机会商品${competition?['keyword'] ?? ''}'.contains(text)) return true;
+    final rows = competition?['rows'];
+    return rows is List &&
+        rows.whereType<Json>().any(
+          (r) => r['title'] is String && (r['title'] as String).contains(text),
+        );
   }
 }
 
@@ -121,7 +139,7 @@ class ShopReport {
       book = row['book'] as Json?,
       cards = [
         for (final c in [...row['cards'], ...?row['insights']])
-          Finding(row['id'], row['label'], c),
+          Finding(row['id'], row['label'], c, scope: scope),
       ] {
     check(
       scope.ids.contains(id) &&
@@ -291,6 +309,81 @@ class DecisionApi {
     if (!_allowed.containsAll(scope.ids)) throw StateError('请重新选择有权限的店铺');
   }
 
+  // Read the same reconciled values as the Web workbench. Retain only the
+  // selected card's shop and dates, including cards opened from AI citations.
+  Future<List<Json>> refundDetails(
+    Finding card, {
+    bool exceptions = false,
+  }) async {
+    final shop = card.shop, scope = card.scope;
+    if (card.id != 11 ||
+        scope == null ||
+        !scope.ids.contains(shop) ||
+        !_allowed.contains(shop)) {
+      throw StateError('请选择有权限的店铺及退款场景');
+    }
+    final section = exceptions ? 'exceptions' : 'summary';
+    final raw = await send(DeskRequest(Uri(path: '/shop/$shop/desk/$section')))
+        .timeout(const Duration(seconds: 30));
+    bool within(dynamic d) =>
+        d is String &&
+        d.compareTo(scope.first) >= 0 &&
+        d.compareTo(scope.last) <= 0 &&
+        DateTime.tryParse(d) != null &&
+        iso(DateTime.parse(d)) == d;
+    final selected = <Json>[];
+    if (exceptions) {
+      // The refund review report can contain multiple claims on one order.
+      for (final row in raw['rows'] as List) {
+        check(row is List && row.length >= 9);
+        if (!within(row[0])) continue;
+        selected.add({
+          'day': row[0],
+          'order': row[1],
+          'claim': row[2],
+          'amount': row[3] as int?,
+          'debited': row[4] as int?,
+          'provisional': row[5] as int?,
+          'booking': row[6],
+          'bill': row[7],
+          'note': row[8],
+        });
+      }
+    } else {
+      check(raw['label'] == card.label);
+      final seen = <String>{};
+      for (final day in (raw['days'] as List).cast<Json>()) {
+        if (!within(day['day'])) continue;
+        check(seen.add(day['day']));
+        selected.add({
+          'day': day['day'],
+          'refundBasis': day['refundBasis'] as String?,
+          for (final key in const [
+            'reportedRefund',
+            'detailRefund',
+            'refundOrders',
+            'refundCases',
+            'refund',
+            'debited',
+            'refundCoupon',
+            'refundPending',
+            'unallocatedCouponCases',
+            'refundUnallocated',
+            'cashRefund',
+            'cashRefundCoupon',
+            'orderCouponCash',
+            'serviceDebit',
+            'shippingCompensation',
+            'cashback',
+          ])
+            key: day[key] as int?,
+        });
+      }
+    }
+    selected.sort((a, b) => (b['day'] as String).compareTo(a['day']));
+    return selected;
+  }
+
   Future<Report> load(Scope scope) async {
     _authorize(scope);
     final uri = Uri(
@@ -322,11 +415,24 @@ class DecisionApi {
     check(data['revision'] == shop.book!['revision'] + 1);
   }
 
-  Future<({bool standard, bool deep})> capabilities() async {
+  Future<ModelRoutes> modelRoutes() async {
     final data = await send(DeskRequest(Uri(path: '/desk/v1/assistant')))
         .timeout(const Duration(seconds: 10));
     check(data['version'] == 1);
-    return (standard: data['standard'] == true, deep: data['deep'] == true);
+    // Older v1 servers offered OpenAI as the only remote deep route.
+    final provider = data['deepProvider'] ?? 'openai';
+    check(const ['openai', 'deepseek', 'local'].contains(provider));
+    return (
+      standard: data['standard'] == true,
+      deep: data['deep'] == true,
+      deepProvider: provider as String,
+      deepBackup: data['deepFallback'] == 'deepseek',
+    );
+  }
+
+  Future<({bool standard, bool deep})> capabilities() async {
+    final routes = await modelRoutes();
+    return (standard: routes.standard, deep: routes.deep);
   }
 
   Future<Answer> ask(

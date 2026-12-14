@@ -2,7 +2,7 @@
 (()=>{
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
  let mode='auto',scope='',previous='',limit=0,turn=0,caps=null;
- const modes={standard:'DeepSeek',deep:'GPT-6.3 Astra'};
+ const labels={standard:'常规',deep:'深度'};
  // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
  const viewport=window.visualViewport;
  const touch=window.matchMedia('(pointer: coarse)');
@@ -16,10 +16,18 @@
  viewport?.addEventListener('resize',fitPanel);
  viewport?.addEventListener('scroll',fitPanel);
  function status(){
+  const names={standard:'DeepSeek',deep:caps?.deepProvider==='deepseek'?'DeepSeek':'GPT'};
+  for(const btn of $('askOptions').children){
+   const k=btn.dataset.mode;
+   if(k in labels)btn.textContent=labels[k]+(caps?' · '+(caps[k]?names[k]:'本地'):'')
+  }
   if(!caps){$('askStatus').textContent='正在读取模型状态…';return}
-  const enabled=Object.keys(modes).filter(k=>caps[k]&&(mode==='auto'||mode===k));
-  $('askStatus').textContent=enabled.length?'已接入 '+enabled.map(k=>modes[k]).join('、')+'。发送时会提交问题和相关经营摘要，未配置的线路使用本地分析。':'当前使用本地分析，问题和数据不会发送给外部模型。'
+  const enabled=Object.keys(labels).filter(k=>caps[k]&&(mode==='auto'||mode===k));
+  const lines=enabled.map(k=>k==='standard'?'DeepSeek 常规':names[k]==='DeepSeek'?'DeepSeek 深度思考':'GPT-6.3 Astra 深度思考');
+  const extra=enabled.includes('deep')&&caps.deepFallback==='deepseek'?'GPT 无法连接时由 DeepSeek 深度思考回答。':'';
+  $('askStatus').textContent=lines.length?'已配置 '+lines.join('、')+'。'+extra+'仅提交问题和相关经营摘要。':'当前使用本地分析，问题和数据不会发送给外部模型。'
  }
+ status();
  function reset(){
   ++turn;limit=0;previous='';send.disabled=false;input.value='';
   turns.innerHTML='<div class="ask-intro"><div class="ask-star">✦</div><h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div>';
@@ -65,7 +73,8 @@
    if(key!==turn)return;
    previous=q;
    const source=res.provider==='local'?'本地分析':res.model;
-   reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${res.mode==='deep'?'深度':'常规'} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
+   const depth=res.mode==='deep'?(res.provider==='local'?'深度请求':'深度思考'):'常规';
+   reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${depth} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
    res.sources.forEach((r,i)=>{
     const btn=document.createElement('button');btn.type='button';btn.textContent='['+(i+1)+'] '+r.title;
     btn.onclick=()=>{

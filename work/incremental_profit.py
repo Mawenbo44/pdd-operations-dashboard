@@ -71,22 +71,26 @@ def refund_records(cache, db):
 def confirmed_principal(cache,records):
     evidence=cache.get('principal_orders',{})
     if not evidence:return set()
+    official=cache.get('case_evidence')
     claims=defaultdict(Counter)
     conflicts=set()
     for r in records:
         if r['status']=='退款成功' and r['sn'] in evidence:
             claims[r['sn']][r['day'],r['cents']]+=1
-            if r.get('conflict'):conflicts.add(r['sn'])
+            if r.get('conflict') or (official is not None and
+                    official.get(str(r['ref']))!=(r['sn'],r['day'],r['cents'])):
+                conflicts.add(r['sn'])
     return {sn for sn,amounts in evidence.items() if sn not in conflicts and claims[sn]==amounts}
 
 
 def _coupon_matches(cache, db, records):
     """Prove each split by order and date, then reconcile the whole day's principal."""
     coupons, payments, refunds = defaultdict(list), defaultdict(list), defaultdict(list)
-    for day, sn, amount, kind, detail, _ in cache['bills'].values():
+    from business_ledger import is_shipping_compensation
+    for day, sn, amount, kind, detail, desc in cache['bills'].values():
         if detail == '退款退优惠券':
             coupons[day, sn].append((kind, amount))
-        elif kind == '退款':
+        elif kind == '退款' and not is_shipping_compensation(dict(kind=kind,detail=detail,description=desc)):
             payments[day, sn].append((detail, amount))
     if not coupons:
         return {}, set()
@@ -106,6 +110,9 @@ def _coupon_matches(cache, db, records):
         order_sets[day].add(sn)
     candidates = defaultdict(dict)
     separate=confirmed_principal(cache,records)
+    for sn in separate:
+        for (day,_,discount),number in cache.get('included_coupons',{}).get(sn,{}).items():
+            candidates[day][sn]=candidates[day].get(sn,0)+discount*number
     for (day, sn), coupons_for_order in coupons.items():
         if sn in separate:continue
         bills, cases = payments[day, sn], refunds[day, sn]
@@ -150,7 +157,7 @@ def _coupon_matches(cache, db, records):
             rejected.add(day)
             continue
         verified[day] = by_order
-    return verified, rejected & {day for day, _ in coupons}
+    return verified, rejected & ({day for day, _ in coupons}|set(candidates))
 
 
 def refund_coupon_offsets(cache, db):
@@ -215,7 +222,7 @@ def summarize(cache, db):
         days[str(day)] = dict(day=str(day), estimated=True, income=0, orders=0, refund=0, refunds=0,
                               spend=None, fee=0, other=0, cash=0, appeal=0, exact=0, matched=0,
                               matchedAmount=0, cost=0, omit=False, unknown=False, unclassified=False,
-                              refundGap=False, refund_coupon=0, unpriced=[], gaps=[])
+                              refundGap=False, refund_coupon=0, subsidy=0, experience_fee=0, unpriced=[], gaps=[])
         day += dt.timedelta(days=1)
     from aftercare import no_fulfilment
     care=cache.get('care',{})
@@ -226,7 +233,25 @@ def summarize(cache, db):
     pending = 0
     records = refund_records(cache, db)
     confirmed=confirmed_principal(cache,records)
+    closed_days=cache.get('closed_bill_days',())
+    official=cache.get('case_evidence',{})
+    # The official case can survive a missing or stale profit import. Flag its
+    # own completion day as well as the conflicting row's day, even if the
+    # statement posts later and a placeholder daily report happens to show zero.
+    if official:
+        successful={str(r['ref']):(r['sn'],r['day'],r['cents']) for r in records
+                    if r['status']=='退款成功' and not r.get('conflict')}
+        for ref,facts in official.items():
+            date=facts[1]
+            if date in days and date in closed_days and successful.get(ref)!=facts:
+                days[date]['refundGap']=True
     offsets, rejected = _coupon_matches(cache, db, records)
+    # Allocate a verified day/order total once, even with several cases.
+    applied=defaultdict(Counter)
+    for sn in confirmed:
+        for (date,value,discount),n in cache.get('included_coupons',{}).get(sn,{}).items():
+            if sn in offsets.get(date,{}):
+                applied[sn,date,value][discount]+=n
     for date in rejected:
         if date in days:
             days[date]['refundGap'] = True
@@ -239,12 +264,18 @@ def summarize(cache, db):
             pending += 1
             continue
         coupon = offsets.get(closed, {}).get(sn, 0)
+        if sn in confirmed:
+            matches=applied[sn,closed,amount]
+            coupon=next((v for v,n in matches.items() if n>0),0)
+            if coupon:matches[coupon]-=1
         if coupon:
             amount -= coupon
-        cases[sn, amount] += 1
+        missing=(closed in closed_days and
+                 (official.get(str(r['ref']))!=(sn,closed,r['cents']) or sn not in confirmed))
+        if not missing:cases[sn, amount] += 1
         if closed in days:
             d = days[closed]
-            if amount is None or not sn or r.get('conflict'):
+            if missing or amount is None or not sn or r.get('conflict'):
                 d['refundGap'] = True
             else:
                 d['refund'] += amount
@@ -252,6 +283,7 @@ def summarize(cache, db):
             d['refunds'] += 1
             refund_orders[closed].add(sn)
 
+    from business_ledger import is_shipping_compensation
     for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
         d = days[date]
         if cents(amount, signed=True) is None:
@@ -260,6 +292,9 @@ def summarize(cache, db):
             if cache['service_decisions'][bid]=='business':d['other']-=amount
         elif detail == '退款退优惠券':
             d['other'] -= amount
+        elif is_shipping_compensation(dict(kind=kind,detail=detail,description=desc)):
+            if amount<0:d['other']-=amount
+            else:d['unclassified']=True
         elif kind in ('交易收入', '优惠券结算'):
             received[sn] += amount
             booked[date][sn] += amount
@@ -276,6 +311,12 @@ def summarize(cache, db):
             d['fee'] -= amount
         elif kind == '扣款':
             d['other'] -= amount
+        elif (kind,detail,desc)==('其他服务','其他服务','服务支出-消费者体验提升计划') and amount<0:
+            d['experience_fee']-=amount
+            d['other']-=amount
+        elif (kind=='其他' and detail in ('其他','其他收入') and desc=='平台补贴-补贴汇入'
+              and amount>0 and not sn):
+            d['subsidy']+=amount
         elif desc == '其他收入-申诉补回' and amount>0:
             d['appeal'] += amount
         elif (kind,detail,desc) == ('转账','转账支出','转账-广告账户') and amount < 0:
@@ -402,6 +443,7 @@ def summarize(cache, db):
         if not d['bill_ready']:
             d['receipt_origins'] = []
             d['other'] = d['fee'] = d['cash'] = d['appeal'] = None
+            d['experience_fee']=d['subsidy']=None
             gaps.append('资金流水有待分类项目' if d['unclassified'] else '资金流水待补采')
         d['fee_source'] = 'bill' if d['bill_ready'] else None
         if date in fees:
@@ -421,7 +463,7 @@ def summarize(cache, db):
         d['other_gross']=d['other']
         if d['bill_ready']:
             # Explicit credits reduce charges on their actual posting date only.
-            d['other']+=d['extra']-d['recovery']-d['appeal']
+            d['other']+=d['extra']-d['recovery']-d['appeal']-d['subsidy']
         d['before_cost'] = None
         d['profit'] = None
         if (not any(g!='SKU 成本或件数待核' for g in gaps)

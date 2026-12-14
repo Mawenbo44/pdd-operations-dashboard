@@ -85,7 +85,7 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
         if not mode:continue
         sn,ref=r['sn'],r['ref']
         day=r['day'] or r['opened']
-        debit,coupon,*_=matched.get(ref,(None,None))
+        debit,coupon,*evidence=matched.get(ref,(None,None))
         pending=False
         recovery=extra=None
         decision=decisions.get(ref,{})
@@ -93,10 +93,14 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
         message='保留发货成本'
         if mode=='发货前退款':
             line=by_order[sn][0] if len(by_order[sn])==1 else None
-            if (line and line['status']=='未发货，退款成功' and claims[sn]==1
+            if (line and sn and line['status']=='未发货，退款成功' and claims[sn]==1
+                    and ('mid' not in r.keys() or ('mid' in line.keys() and line['mid']==r['mid']))
                     and line['day'] in orders and r['opened'] in refunds and day in complete
-                    and type(debit) is int and debit>0 and line['received']==debit+(coupon or 0)
-                    and isinstance(line['qty'],int) and line['qty']>0 and line['qty']==r['qty']):
+                    and line['day']<=r['opened']<=day
+                    and type(debit) is int and debit>0 and type(coupon) is int and coupon>=0
+                    and r['coupon'] in (None,0,coupon) and line['received']==debit+coupon
+                    and (r['amount']==debit or (r['coupon']==coupon and r['amount']==debit+coupon))
+                    and type(line['qty']) is int and line['qty']>0 and line['qty']==r['qty']):
                 exempt[sn]=[line['day'],line['received'],line['qty']]
                 message='未发货且已全额扣回，不计商品成本'
             else:
@@ -117,6 +121,8 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
             else:
                 effect['extra']+=extra
                 effect['recovery']+=recovery
+        if debit is not None and coupon is None and evidence and '同单退券待分配' in evidence[0]:
+            message+='，同单退券待分配'
         rows.append([day,ref,sn,mode,r['status'],debit,coupon,recovery,extra,message,memo,decision.get('revision',0)])
     return dict(exempt=exempt,adjustments=adjustments,rows=rows)
 

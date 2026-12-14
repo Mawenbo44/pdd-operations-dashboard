@@ -31,7 +31,7 @@ class _WorkspaceState extends State<Workspace> {
   Report? report;
   String? error;
   String? draft;
-  ({bool standard, bool deep})? models;
+  ModelRoutes? models;
   String get shopLabel => ids.length == 1
       ? widget.shops.firstWhere((s) => s.id == ids.first).label
       : '${ids.length} 家店铺';
@@ -56,7 +56,7 @@ class _WorkspaceState extends State<Workspace> {
 
   Future<void> getModels(int version) async {
     try {
-      final result = await widget.api.capabilities();
+      final result = await widget.api.modelRoutes();
       if (mounted && version == generation) setState(() => models = result);
     } on DeskError catch (e) {
       if (mounted && e.signedOut) leave(e.message);
@@ -191,14 +191,20 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Future<void> details(Finding finding) async {
-    final ask = await showFinding(context, finding);
+    final ask = await showFinding(
+      context, finding, api: demo ? null : widget.api, onExpired: leave,
+    );
     if (mounted && ask == true) discuss(finding);
   }
 
   Future<void> catalog() async {
     final item = await Navigator.push<Finding>(
       context,
-      MaterialPageRoute(builder: (_) => Catalog(report: report!)),
+      MaterialPageRoute(
+        builder: (_) => Catalog(
+          report: report!, api: demo ? null : widget.api, onExpired: leave,
+        ),
+      ),
     );
     if (item != null && mounted) discuss(item);
   }

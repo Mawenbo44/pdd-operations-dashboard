@@ -170,6 +170,15 @@ class DeskConnection {
   }
 
   Future<Json> send(DeskRequest request) async {
+    final detail = RegExp(r'^/shop/([a-f0-9]{32})/desk/(summary|exceptions)$')
+        .firstMatch(request.uri.path);
+    if (detail != null) {
+      if (request.method != 'GET' || request.uri.hasQuery ||
+          !_ready.contains(detail.group(1))) {
+        throw const DeskError('当前账号无权查看此店铺的售后详情');
+      }
+      return await _json(request) as Json;
+    }
     if (![
       '/desk/v1/decisions',
       '/desk/v1/assistant',

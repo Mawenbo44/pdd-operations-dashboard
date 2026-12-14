@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from collect_details import CM, CDP, _mms_call, find_pdd_page, resolve_mall_id, unwrap
 from incremental_profit import TZ, day_of, read_cache, save_cache, midnight
-from business_ledger import CashDenied, cash_recovered, closed_ad_reports, CASH_DENIED_NOTE
+from business_ledger import CashDenied, allow_cash, cash_recovered, closed_bill_reports, closed_ad_reports, CASH_DENIED_NOTE
 
 def require(condition, message):
     if not condition:
@@ -63,20 +63,38 @@ def select_day(page, day):
         page.wait_for_timeout(400)
     raise ValueError('资金中心日历超出可选范围')
 
+def is_bill_query(request,start,end,number):
+    """Ignore preflights and responses for another page or a background default interval."""
+    url=urlsplit(request.url)
+    if (url.scheme!='https' or url.hostname!='cashier.pinduoduo.com' or request.method!='POST'
+            or not url.path.endswith('/bill/pagingQueryMallBalanceBillListForMms')):
+        return False
+    try:
+        payload=request.post_data_json
+    except ValueError:
+        return False
+    return (isinstance(payload,dict) and payload.get('pageNum')==number
+            and payload.get('inclusiveBeginTime')==midnight(start)
+            and payload.get('exclusiveEndTime') in (midnight(end)+86399,midnight(end)+86400))
+
+
 def read_bills(port, mid, start, end, *, detail=None):
-    from business_ledger import allow_cash,mark
+    from business_ledger import mark
     folder=os.getenv('PDD_ACCOUNT_DIR')
     if folder:allow_cash(folder,mid)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         context = pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}').contexts[0]
-        home = next(p for p in context.pages if urlsplit(p.url).hostname == 'mms.pinduoduo.com')
-        link = home.get_by_text('对账中心', exact=True).first.evaluate("e=>e.closest('a').href")
-        require(urlsplit(link).hostname == 'mms.pinduoduo.com', '资金中心入口不匹配')
+        from statement_sync import menu_link
+        link = menu_link(context,'对账中心')
+        require(urlsplit(link).scheme=='https' and urlsplit(link).hostname in ('mms.pinduoduo.com','cashier.pinduoduo.com'),
+                '资金中心入口不匹配')
         page = context.new_page()
         try:
             page.goto(link, wait_until='domcontentloaded')
             page.get_by_text('入账时间', exact=True).first.wait_for()
+            require(urlsplit(page.url).scheme=='https' and urlsplit(page.url).hostname=='cashier.pinduoduo.com',
+                    '请在商家后台核实对账中心登录和权限')
             size = page.locator('input[value="20"]')
             if size.count() and size.first.is_visible():
                 size.first.click()
@@ -87,13 +105,10 @@ def read_bills(port, mid, start, end, *, detail=None):
             select_day(page, end)
             page.get_by_role('button', name='确认', exact=True).click()
             require(field.input_value() == f'{start} 00:00:00 ~ {end} 23:59:59', '资金日期范围不符')
-            def is_list(response):
-                return (urlsplit(response.url).hostname == 'cashier.pinduoduo.com' and
-                        urlsplit(response.url).path.endswith('/bill/pagingQueryMallBalanceBillListForMms'))
             result = {}
             total = None
             for number in range(1, 1001):
-                with page.expect_response(is_list) as response:
+                with page.expect_response(lambda r:is_bill_query(r.request,start,end,number)) as response:
                     if number == 1:
                         page.get_by_role('button', name='查询', exact=True).click()
                     else:
@@ -103,9 +118,6 @@ def read_bills(port, mid, start, end, *, detail=None):
                         mark(folder,mid,'bills','denied',f'资金中心拒绝访问（{response.value.status}），已保留旧数据。暂停 12 小时后随下次同步检查权限。')
                     raise CashDenied('资金中心拒绝访问')
                 require(response.value.ok,'资金中心响应失败')
-                payload = response.value.request.post_data_json
-                require(payload['pageNum'] == number and payload['inclusiveBeginTime'] == midnight(start)
-                        and payload['exclusiveEndTime'] in (midnight(end)+86399,midnight(end)+86400), '资金分页范围不符')
                 body = response.value.json()
                 require(body.get('success') is True, '账单未成功返回')
                 data = body['result']
@@ -273,8 +285,23 @@ def collect(directory, mid, port, cache_dir=None):
             # Only replace a source after all pages in this window have passed validation.
             # Retain its prior data on failure but revoke the affected dates.
             covered = (set(cache.get(key,legacy)) & days) - refresh
+            missing=days-covered
+            if key=='bill_days':
+                # The historical ledger participates only at read time. An official
+                # statement must never turn a skipped live date into a zero amount.
+                closed=closed_bill_reports(directory,mid,today)
+                covered-=closed
+                missing-=closed
+                try:
+                    if allow_cash(directory,mid):
+                        # Recheck the current day alone. The independent official
+                        # statement collector handles any unverified closed days.
+                        missing.intersection_update({str(today)})
+                except CashDenied:
+                    errors.append(CASH_DENIED_NOTE)
+                    missing.clear()
             cache[key] = sorted(covered)
-            for start,end in windows(days-covered):
+            for start,end in windows(missing):
                 try:
                     reader(start,end)
                 except CashDenied:

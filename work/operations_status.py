@@ -49,6 +49,8 @@ def explain_sync(folder,mid,summary,sources,now):
     except (OSError,AttributeError,TypeError,KeyError,ValueError,OverflowError):pass
     closed=[row for row in summary['days'] if row['day']<summary['today']]
     bills_covered=summary.get('coverage',{}).get('bills')
+    if bill and bill['status']=='denied' and closed and type(bills_covered) is int and bills_covered==len(closed):
+        notes.append('已结日资金账单已核齐。实时明细受限期间，今日余额不能代替今日流水。')
     if type(bills_covered) is int and 0<=bills_covered<len(closed):
         wait=''
         if 'export_request' in sources:

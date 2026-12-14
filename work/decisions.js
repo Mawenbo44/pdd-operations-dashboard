@@ -71,7 +71,9 @@ window.DecisionDesk=(()=>{
     return `<div class="dc-book"><div class="dc-name"><strong>${esc(s.label)}</strong>
     <small>${esc(p.state)} · ${esc(p.goal)}${p.resume?' · 恢复日 '+esc(p.resume):''} · ${esc(s.coverage)}</small>
     ${owner?`<button class="text" data-profile="${k}">经营档案</button>`:''}
-    <button class="text" data-observe="${k}">对标记录 (${s.book.observations.length})</button>
+    ${[26,27].map(id=>{const index=cards.findIndex(c=>c.shop===s.id&&c.id===id);
+      return index<0?'':'<button class="text" data-proof="'+index+'">'+(id===26?'同行对比':'竞品线索')+'</button>'}).join('')}
+    <button class="text" data-observe="${k}">原料与历史记录 (${s.book.observations.length})</button>
     <button class="text" data-review="${k}">行动复盘 (${s.book.actions.filter(t=>t.status==='进行中').length})</button></div></div>`
    }).join('')+'</section>'
  }
@@ -138,18 +140,14 @@ window.DecisionDesk=(()=>{
    }
    if(a.observe!==undefined){
     const s=data.shops[Number(a.observe)];
-    edit(s,'对标记录','<p>记录同类目、同条件的真实样本。报价按本店一个销售规格的用量折算，转化率填百分数。相同来源、日期、类型和规格的更正会替代原记录。</p>'+
-     (owner?form('observe',select('kind','记录类型',menu(['竞品到手价','原料到仓价','同行支付转化率']))+
-      field('day','观察日',s.last,'date',true,'max="'+today()+'"')+field('source','来源或对标对象','','text',true,'maxlength="60"')+
-      field('sku','本店 SKU 编号','','text',true,'maxlength="40"')+field('match','可比条件（地区、规格、券门槛或层级）','','text',true,'maxlength="100"')+
-      field('value','单件价格（元）或转化率（%）','','number',true,'step="0.01" min="0"'),'保存样本'):'')+
+    edit(s,'原料与历史记录','<p>同行对比和竞品线索随店铺自动更新。原料到仓价按本店一个销售规格的用量折算。相同来源、日期和规格的更正会替代原记录。</p>'+
+     (owner?form('observe','<input type="hidden" name="kind" value="原料到仓价">'+
+      field('day','报价日',s.last,'date',true,'max="'+today()+'"')+field('source','报价来源','','text',true,'maxlength="60"')+
+      field('sku','本店 SKU 编号','','text',true,'maxlength="40"')+field('match','可比条件（产地、等级、运费）','','text',true,'maxlength="100"')+
+      field('value','单件原料到仓价（元）','','number',true,'step="0.01" min="0"'),'保存报价'):'')+
      s.book.observations.map(r=>`<article class="dc-entry"><strong>${esc(r.kind)} · ${(r.value/100).toFixed(2)}${r.kind==='同行支付转化率'?'%':' 元'}</strong>
      <p>${esc([r.day,r.source,r.sku,r.match].filter(Boolean).join(' · '))}</p>
      ${owner?form('withdraw','<input type="hidden" name="id" value="'+r.id+'">','撤回此样本'):''}</article>`).join(''));
-    if(owner){
-     const f=$('details').querySelector('form'),sku=f.elements.sku;
-     f.elements.kind.onchange=()=>{sku.disabled=f.elements.kind.value==='同行支付转化率';sku.parentNode.hidden=sku.disabled}
-    }
    }
    if(a.review!==undefined){
     const s=data.shops[Number(a.review)];
@@ -193,9 +191,42 @@ window.DecisionDesk=(()=>{
   };
   paint('全部')
  }
+ function benchmarks(c,lo,hi){
+  const p=c.peer||c.competition,stamp=p.checked?String(p.checked).slice(0,16).replace('T',' '):'待同步';
+  const row=cols=>'<tr>'+cols.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>';
+  const grid=(head,body)=>'<div class="dc-ledger"><table><thead><tr>'+head.map(x=>'<th scope="col">'+x+'</th>').join('')+
+    '</tr></thead><tbody>'+body+'</tbody></table></div>';
+  const intro='<p class="dc-when">'+esc(c.label)+' · 采集 '+esc(stamp)+'</p><h3>'+esc(c.fact)+'</h3>';
+  if(!p.rows?.length)return dialog(c.name,intro+'<p>'+esc(c.action)+'</p>');
+  if(c.peer){
+   const metrics={uv:'访客数',pv:'浏览量',cfmUvRto:'成交转化率'},order=['uv','pv','cfmUvRto'];
+   dialog('同行同层对比',intro+'<p>'+esc(lo)+' 至 '+esc(hi)+' · 成交转化可比 '+esc(p.comparableDays)+' / '+esc(p.selectedDays)+
+    ' 天。按日比较，空缺保留为待核。</p><div class="dc-switch">'+order.map(k=>'<button data-metric="'+k+'">'+metrics[k]+'</button>').join('')+
+    '</div><div class="dc-market"></div><p>来源为拼多多流量看板。成交转化与支付转化口径不同，差值以百分点表示。</p>');
+   const buttons=$('details').querySelectorAll('[data-metric]');
+   const paint=metric=>{
+    for(const btn of buttons)btn.setAttribute('aria-pressed',String(btn.dataset.metric===metric));
+    const ratio=metric==='cfmUvRto',fmt=n=>!Number.isFinite(n)?'待核':ratio?(n*100).toFixed(2)+'%':n.toLocaleString('zh-CN');
+    const items=p.rows.filter(r=>r.metric===metric);
+    $('details').querySelector('.dc-market').innerHTML=items.length?grid(['日期','本店','同层均值','优秀值','与均值差'],items.map(r=>{
+     const diff=Number.isFinite(r.own)&&Number.isFinite(r.mean)?r.own-r.mean:null;
+     return row([r.day,r.reason||fmt(r.own),fmt(r.mean),fmt(r.excellent),
+       diff==null?'—':(diff>0?'+':'')+(ratio?(diff*100).toFixed(2)+' 个百分点':Math.round(diff*100)/100)])
+    }).join('')):'<p>所选日期暂无该指标</p>'
+   };
+   for(const btn of buttons)btn.onclick=()=>paint(btn.dataset.metric);
+   paint(order.find(m=>p.rows.some(r=>r.metric===m))||'uv')
+  }else{
+   const rows=p.rows.map(r=>row([r.title,'¥'+(r.cents/100).toFixed(2),r.heat??'—',r.related?'标题相关':'未命中'])).join('');
+   dialog('机会商品展示价',intro+'<p>'+esc(p.keyword||'平台推荐')+' · '+esc(p.day)+(p.outsidePeriod?' · 选期外快照':'')+
+    ' · 相关 '+esc(p.relatedCount)+' / '+esc(p.rows.length)+' 条</p><p>来源为拼多多机会商品。热度不能折算销量，展示价未核对规格、运费及优惠，不能直接跟价。</p>'+
+    grid(['平台标题','展示价','热度','品类筛选'],rows))
+  }
+ }
  function link(button,all,lo,hi){
   const c=all[Number(button.dataset.proof)];
   if(!c)return;
+  if(c.peer||c.competition)return benchmarks(c,lo,hi);
   const [page,tab]=c.target.split('.');
   go(page,tab,{lo,hi,ids:c.shop?[c.shop]:state.ids,view:c.query||''})
  }

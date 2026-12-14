@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'decision_api.dart';
+import 'finding_evidence.dart';
 import 'style.dart';
 
 class Overview extends StatelessWidget {
@@ -273,7 +274,12 @@ class FindingTile extends StatelessWidget {
                       ])))));
 }
 
-Future<bool?> showFinding(BuildContext context, Finding c) =>
+Future<bool?> showFinding(
+  BuildContext context,
+  Finding c, {
+  DecisionApi? api,
+  ValueChanged<String>? onExpired,
+}) =>
     showModalBottomSheet<bool>(
         context: context,
         showDragHandle: true,
@@ -299,6 +305,7 @@ Future<bool?> showFinding(BuildContext context, Finding c) =>
                       Text(c.name, style: type(23, weight: FontWeight.bold)),
                       const SizedBox(height: 8),
                       Text(c.fact, style: type(17)),
+                      FindingEvidence(card: c, api: api, onExpired: onExpired),
                       for (final (label, value) in [
                         ('数据依据', c.evidence),
                         ('统计口径', c.basis),
@@ -322,7 +329,9 @@ Future<bool?> showFinding(BuildContext context, Finding c) =>
 
 class Catalog extends StatefulWidget {
   final Report report;
-  const Catalog({super.key, required this.report});
+  final DecisionApi? api;
+  final ValueChanged<String>? onExpired;
+  const Catalog({super.key, required this.report, this.api, this.onExpired});
   @override
   State<Catalog> createState() => _CatalogState();
 }
@@ -334,7 +343,7 @@ class _CatalogState extends State<Catalog> {
     final items = widget.report.ranked
         .where((c) =>
             (filter == '全部' || c.status == filter) &&
-            '${c.name}${c.label}${c.fact}${c.query}'.contains(query))
+            c.matches(query))
         .toList();
     return Scaffold(
         appBar: MediaQuery.viewInsetsOf(context).bottom > 0 &&
@@ -374,7 +383,9 @@ class _CatalogState extends State<Catalog> {
                           itemCount: items.length,
                           itemBuilder: (_, i) =>
                               FindingTile(items[i], onTap: () async {
-                                if (await showFinding(context, items[i]) ==
+                                if (await showFinding(context, items[i],
+                                        api: widget.api,
+                                        onExpired: widget.onExpired) ==
                                         true &&
                                     context.mounted)
                                   Navigator.pop(context, items[i]);

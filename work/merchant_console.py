@@ -24,10 +24,14 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None):
     item={k:row.get(k) for k in ('income','cost','orders','spend','fee','other','refund','profit',
                                    'estimated','spend_source','fee_source','basis')}
     item.update(day=d,gmv=trade[1],buyers=trade[3],uv=trade[7],pv=trade[8],
-                reportedOrders=trade[2],refundOrders=trade[10],debited=trade[11],
-                reportedRefund=trade[5],refundPending=trade[12],
+                reportedOrders=trade[2],refundOrders=trade[6] if trade[6] is not None else trade[10],
+                reportedRefund=trade[5],reportedRefundOrders=trade[6],
+                detailRefund=trade[9],detailRefundOrders=trade[10],
+                debited=trade[11] if not trade[12] else None,refundPending=trade[12],
                 cash=inc.get('cash') if inc.get('bill_ready') else None,
                 cashback=inc.get('appeal',0) if inc.get('bill_ready') else None,
+                subsidy=inc.get('subsidy') if inc.get('bill_ready') else None,
+                experienceFee=inc.get('experience_fee') if inc.get('bill_ready') else None,
                 otherGross=inc.get('other_gross',row.get('other')),
                 recovery=inc.get('recovery',0),extra=inc.get('extra',0),
                 coupon=inc.get('receipt_coupon'),adCash=ad[2],adAccount=ad[1],adReport=ad[4],
@@ -35,9 +39,21 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None):
                 tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
     # A missing cost does not turn individually verified receipts into estimates.
     # Platform success and verified expense are separate, including for a missing debit.
-    item['success']=trade[5] if trade[5] is not None else row.get('refund')
-    if trade[5]==0 and trade[6]==0 and trade[9]==0 and trade[10]==0:
+    item['success']=trade[5] if trade[5] is not None else trade[9]
+    item['refundBasis']='平台日报' if trade[5] is not None else '已采售后明细' if trade[9] is not None else '待补采'
+    # Older snapshots did not return a debit for a verified no-refund day.
+    if (trade[5:7]==[0,0] and trade[9:11]==[0,0] and trade[11:13]==[None,None]
+            and inc.get('bill_ready') and audit[1]=='核心核验通过'):
         item.update(debited=0,refundPending=0)
+    conflict=(None not in (trade[6],trade[10]) and trade[6]!=trade[10])
+    unresolved=(trade[12] or inc.get('refundGap') or conflict or
+                (any((trade[5],trade[6],trade[9],trade[10])) and item['debited'] is None) or
+                (item['debited'] is not None and any(v is not None and v!=item['debited']
+                                                     for v in (trade[5],item['refund']))))
+    if unresolved:
+        item['refund']=None
+        if not any('退款' in g or '售后' in g for g in item['gaps']):
+            item['gaps'].append('退款金额或扣账待核')
     item['incomeEstimated']=bool(row.get('estimated') and not (inc.get('exact')==item.get('orders') and
         item.get('orders') is not None and audit[2]==item.get('orders') and item['income'] is not None))
     if not row:item['gaps'].append('暂无经营数据')
@@ -128,6 +144,61 @@ def ad_tables(folder,mid,report,days):
     return dict(fields='日期 商品ID 商品名称 推广场景 花费¥ 归因交易额¥ 净交易额¥ 成交笔数 净成交笔数 曝光量 点击量 结算交易额¥ 直接交易额¥ 间接交易额¥ 直接成交笔数 间接成交笔数 结算成交笔数 推广名称 是否已删除'.split(),rows=lines)
 
 
+def order_coupons(tables):
+    """A confirmed cash debit can belong to an order without a unique claim."""
+    records=tables.get('ordercoupons',{}).get('rows',[])
+    ids=Counter(r[3] for r in records)
+    groups=defaultdict(list)
+    for r in records:groups[r[1]].append(r)
+    return {sn:v for sn,v in groups.items() if sn and all(
+        r[3] and ids[r[3]]==1 and type(r[2]) is int and r[2]>0 for r in v)}
+
+
+def refund_views(days,tables):
+    """Match by completion day. Count claims and distinct orders independently."""
+    claims=defaultdict(list)
+    coupons=order_coupons(tables)
+    posted=Counter()
+    for entries in coupons.values():
+        for entry in entries:posted[entry[0]]+=entry[2]
+    def unallocated(case):
+        return case[2] in coupons and case[7] is None and '同单退券待分配' in (case[14] or '')
+    tables['returns']['fields'].extend(['售后金额减本金¥','差额说明'])
+    for case in tables['returns']['rows']:
+        delta=note=None
+        if case[10]=='退款成功':
+            if case[16]:claims[case[16]].append(case)
+            if not case[16]:note='退款完成日待核'
+            elif type(case[5]) is not int or type(case[6]) is not int:note='售后金额或商家扣账待核'
+            else:
+                delta=case[5]-case[6]
+                note=('同单退券待分配' if unallocated(case) else '退券待核' if case[7] is None else
+                      '本金一致，另扣退券' if not delta and case[7] else
+                      '本金一致' if not delta else
+                      '售后金额含退券' if delta==case[7] else '差额待核')
+        case.extend([delta,note])
+    trade={r[0]:r for r in tables['trade']['rows']}
+    for row in days:
+        d=row['day']
+        # Keep the raw trade export in sync with the workbench's all-or-none subtotal.
+        trade[d][11:13]=[row['debited'],row['refundPending']]
+        group=claims[d]
+        row['refundCases']=len(group) if group or row['detailRefundOrders']==0 else None
+        row['refundUnallocated']=sum(not r[20] and r[6] is not None for r in group) if row['refundCases'] is not None else None
+        row['orderCouponCash']=posted[d] if row['available'].get('bills') else None
+        row['unallocatedCouponCases']=sum(unallocated(r) for r in group) if row['refundCases'] is not None else None
+        row['refundCoupon']=None
+        if (row['detailRefundOrders']==len({r[2] for r in group}) and row['debited'] is not None
+                and all(type(r[7]) is int for r in group)):
+            row['refundCoupon']=sum(r[7] for r in group)
+        if any(r[6] is not None and r[7] is None and not unallocated(r) for r in group):
+            row['refund']=row['profit']=row['beforeCost']=None
+            row['available']['debits']=False
+            if '退券扣账待核' not in row['gaps']:row['gaps'].append('退券扣账待核')
+    return sum(r[10]=='退款成功' and (r[6] is None or not r[16] or (r[7] is None and not unallocated(r)))
+               for r in tables['returns']['rows'])
+
+
 def build(folder,mid,label):
     report=collection_report.report(folder,mid,label)
     data=profit_store.data(folder,mid)
@@ -143,10 +214,9 @@ def build(folder,mid,label):
         row['available']['dealEvidence']=bool(proof and proof==(row['detailOrders'],row['income']))
         if row['orderSource'] in ('交易日报','待核'):
             row['available']['orders']=False
-        if row['refundPending']:
-            row['debited']=None
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
             row['incomeEstimated']=True
+    missing_refunds=refund_views(days,tables)
     tables['adproducts']=ad_tables(folder,mid,report,days)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
@@ -167,7 +237,7 @@ def build(folder,mid,label):
                  sync=state,stamp=data['incremental']['stamp'],balance=latest[0] if latest else None,
                  unposted=backlog,
                  carePending=sum('待核' in x[9] or '重新核对' in x[9] for x in tables['care']['rows']),
-                 missingRefunds=sum(x[10]=='退款成功' and x[6] is None for x in tables['returns']['rows']),
+                 missingRefunds=missing_refunds,
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
     tables['sources']=operations_status.source_health(folder,mid,summary)
     summary['signals']=operations_status.signals(summary,tables)
@@ -180,20 +250,29 @@ def expense_table(cash_rows,days,inc):
         d,cat,amount=x[0],x[3],x[4]
         if type(amount) is not int:continue
         key={'技术服务费':'fee','技术服务费返还':'back','退款退券':'coupon','售后补偿':'service',
+             '消费者体验提升计划':'experience','平台补贴汇入':'subsidy',
              '申诉补回':'credit','平台运费补贴与服务费':'freight','平台活动服务费':'event'}.get(cat)
         if cat.startswith('平台扣款'):key='penalty'
         if cat.startswith('经营服务费'):key='business'
         if cat.startswith(('未分类','服务消费')):key='unknown'
         if key:totals[d][key]+=amount
+        if cat=='订单退款':totals[d]['principal']+=amount
+        if cat=='售后补偿' and len(x)>7 and x[7]=='售后费用-运费补偿':totals[d]['shipping']+=amount
     rows=[]
     for row in days:
         d=row['day']
         detail=inc.get(d,{})
         known=detail.get('bill_ready') or detail.get('unclassified')
         parts=totals[d]
+        for field,key in (('serviceDebit','service'),('shippingCompensation','shipping'),
+                          ('cashRefund','principal'),('cashRefundCoupon','coupon')):
+            row[field]=-parts[key] if detail.get('bill_ready') else None
         values=[parts[k] if known else None for k in ('fee','back','coupon','penalty','service','freight','event','credit','business','unknown')]
-        rows.append([d,*values,row['fee'],row['other'],'已核账单' if detail.get('bill_ready') else '用途待核' if detail.get('unclassified') else '资金未齐'])
-    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 运费补偿¥ 活动服务¥ 申诉补回¥ 经营服务费¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验'.split(),rows=rows)
+        rows.append([d,*values,row['fee'],row['other'],'已核账单' if detail.get('bill_ready') else '用途待核' if detail.get('unclassified') else '资金未齐',
+                     parts['experience'] if detail.get('bill_ready') else None,
+                     parts['subsidy'] if detail.get('bill_ready') else None,
+                     parts['shipping'] if detail.get('bill_ready') else None])
+    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 平台运费补贴与服务费¥ 活动服务¥ 申诉补回¥ 经营服务费¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验 消费者体验提升计划¥ 平台补贴汇入¥ 售后补偿中运费补偿¥'.split(),rows=rows)
 
 
 def item_tables(folder,mid,tables,data):
@@ -228,6 +307,16 @@ def item_tables(folder,mid,tables,data):
     associated=defaultdict(list)
     for case in data['incremental'].get('care',{}).get('rows',[]):
         associated[case[2]].append(case)
+    reported=defaultdict(list)
+    for case in tables.get('returns',{}).get('rows',[]):
+        if case[10]=='退款成功':reported[case[2]].append(case)
+    # Compensation is an order expense, never a principal refund. A cash entry
+    # may lack a claim ID, so attach it once per order, not once per refund.
+    compensation=defaultdict(list)
+    for tx in tables.get('cash',{}).get('rows',[]):
+        if tx[2] and tx[3]=='售后补偿':compensation[tx[2]].append(tx)
+    flows=data['incremental'].get('days',{})
+    coupons=order_coupons(tables)
     for x in orders+extra:
         d,sn,gid,sku,qty=x[:5]
         sale=sales.get(str(sn),{})
@@ -237,21 +326,42 @@ def item_tables(folder,mid,tables,data):
         if waived:cost=0
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']
-        resolved=unique and all(type(r[5]) is int for r in refunds) and ('退款成功' not in str(x[9]) or refunds)
-        principal=sum(r[5] for r in refunds) if resolved else None
-        coupon=sum(r[6] or 0 for r in refunds) if resolved else None
-        pending=any('待核' in r[9] or '重新核对' in r[9] for r in claims)
-        net=None if pending else sum((r[8] or 0)-(r[7] or 0) for r in claims)
-        reason=('多商品分摊待核' if not unique else '退款扣账待核' if not resolved else
+        evidence=reported[sn]
+        by_ref={r[1]:r for r in refunds}
+        aligned=(unique and len(by_ref)==len(refunds) and len({r[1] for r in evidence})==len(evidence)
+                 and ('退款成功' not in str(x[9]) or bool(refunds))
+                 and all(r[1] in by_ref and (len(r)<=16 or r[16]) for r in evidence))
+        def matched_sum(i):
+            if (not aligned or any(type(r[i]) is not int for r in refunds)
+                    or any(r[i+1]!=by_ref[r[1]][i] for r in evidence)):return None
+            return sum(r[i] for r in refunds)
+        principal,coupon=matched_sum(5),matched_sum(6)
+        if sn in coupons:
+            verified=(principal is not None and len(evidence)==len(refunds)>1 and
+                      all(r[7] is None and '同单退券待分配' in (r[14] or '')
+                          and by_ref[r[1]][6] is None for r in evidence))
+            coupon=sum(tx[2] for tx in coupons[sn]) if verified else None
+        service=compensation[sn]
+        paid=(-sum(tx[4] for tx in service) if unique and all(type(tx[4]) is int and tx[4]<0
+               and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
+        pending=paid is None or any('待核' in r[9] or '重新核对' in r[9]
+                or (r[3] in ('退货待核','补寄') and type(r[8]) is not int)
+                or (r[3]=='退货待核' and type(r[7]) is not int) for r in claims)
+        net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
+        reason=('多商品分摊待核' if not unique else '退款扣账待核' if principal is None else
+                '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
-                '缺商品成本' if cost is None else '已核关联扣账' if claims else '无已知退款')
+                '缺商品成本' if cost is None else '退券按整单扣一次' if sn in coupons else
+                '已核关联扣账' if claims or service else '无已知退款')
         label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
+        margin=(x[8]-cost-principal-coupon-net if all(type(v) is int for v in
+                (x[8],cost,principal,coupon,net)) else None)
         orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
             x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
-            x[8] if unique else None,cost,x[9],x[10],principal,coupon,net,reason])
+            x[8] if unique else None,cost,x[9],x[10],principal,coupon,net,reason,paid,margin])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
-    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明',orderRows),
+    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥',orderRows),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
                 catalog=table('商品ID 商品名称',list(names.items())))
 

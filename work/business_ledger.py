@@ -93,7 +93,7 @@ def save_bills(db,mid,start,end,bills,detail):
 def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
     from incremental_collect import read_bills,windows
     from collect_details import resolve_mall_id
-    allow_cash(folder,mid)
+    recheck=allow_cash(folder,mid)
     with closing(connect(folder)) as db:
         done={d for d,n,actual in db.execute("""select s.day,s.n,count(b.bid) from source_days s
             left join bills b on b.mid=s.mid and b.day=s.day where s.mid=? and s.source='bills'
@@ -101,7 +101,7 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
         missing=set(dates(first,last))-(set() if force else done)
         # The next phase covers closed days via verified official statements.
         # Do not page through months of historical activity on the live screen.
-        if not force and len(missing)>14:
+        if recheck or (not force and len(missing)>14):
             missing.intersection_update({str(last)})
         for start,end in windows(missing):
             detail={}
@@ -125,11 +125,14 @@ class CashDenied(PermissionError):
 
 
 def allow_cash(folder,mid):
-    if not (Path(folder)/'collection.db').is_file():return
+    """Refuse a request during the cooldown; flag the first recovery check afterwards."""
+    if not folder or not (Path(folder)/'collection.db').is_file():return False
     with closing(connect(folder)) as db:
         row=db.execute("select status,stamp from source_state where mid=? and source='bills'",(mid,)).fetchone()
-        if row and row[0]=='denied' and dt.datetime.now(TZ)-dt.datetime.fromisoformat(row[1])<CASH_COOLDOWN:
+        if not row or row[0]!='denied':return False
+        if dt.datetime.now(TZ)<next_request(row[1],CASH_COOLDOWN):
             raise CashDenied('资金中心上次拒绝访问，等待下一轮授权检查')
+        return True
 
 
 def cash_recovered(folder,mid):
@@ -142,12 +145,21 @@ def cash_recovered(folder,mid):
             (now.isoformat(timespec='seconds'),mid,(now-CASH_COOLDOWN).isoformat(timespec='seconds')))
 
 
+def is_shipping_compensation(bill):
+    """PDD posts a freight award under the same kind/detail as refund principal."""
+    return (bill['kind']=='退款' and bill['detail']=='退款' and
+            'description' in bill.keys() and bill['description']=='售后费用-运费补偿')
+
+
 def category(kind,detail,text):
     """Classify only explicit platform labels; no guessed order attribution."""
     if kind=='交易收入':return '订单回款'
     if detail=='退款退优惠券':return '退款退券'
     if kind=='优惠券结算' and detail=='优惠券补贴':return '优惠券补贴'
+    if is_shipping_compensation(dict(kind=kind,detail=detail,description=text)):return '售后补偿'
     if kind=='退款':return '订单退款'
+    if kind=='其他服务' and detail=='其他服务' and text=='服务支出-消费者体验提升计划':return '消费者体验提升计划'
+    if kind=='其他' and detail in ('其他','其他收入') and text=='平台补贴-补贴汇入':return '平台补贴汇入'
     if '申诉补回' in text:return '申诉补回'
     if detail=='技术服务费返还':return '技术服务费返还'
     if detail=='技术服务费' or text=='技术服务费-技术服务费':return '技术服务费'
@@ -166,6 +178,20 @@ def verified_days(db,mid,source):
     return {day:ts for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
         where s.mid=? and s.source=? and s.status='complete' and s.n=(
         select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))}
+
+
+def closed_bill_reports(folder,mid,today):
+    """Only exclude closed days that enrich() can actually read from this shop."""
+    if not folder or not (Path(folder)/'collection.db').is_file():return set()
+    try:
+        with closing(connect(folder,True)) as db:
+            db.execute('begin')
+            tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+            if not {'bills','ad_flow','parts','cases','source_days'}<=tables:return set()
+            first=str(today-dt.timedelta(days=89))
+            return {d for d,t in verified_days(db,mid,'bills').items() if first<=d<str(today) and t and t[:10]>d}
+    except sqlite3.Error:
+        return set()
 
 
 def closed_ad_reports(folder,mid,today,*,goods=False):
@@ -251,29 +277,45 @@ def enrich(cache,folder,mid):
         if 'promotion_report' in tables:
             out['daily_ads']={d:v for d,v in db.execute(
                 'select day,amount from promotion_report where mid=? and day<?',(mid,str(today)) ) if type(v) is int and v>=0}
-        from refund_links import reconcile
+        from refund_links import reconcile,verified_order_ids
         complete={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
-        cases=list(db.execute('select * from cases where mid=? and day is not null',(mid,)))
-        matched=reconcile(cases,db.execute('select * from bills where mid=?',(mid,)),complete)
+        cases=list(db.execute("select * from cases where mid=? and status='退款成功' and day is not null",(mid,)))
+        debits=list(db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",(mid,)))
+        matched=reconcile(cases,debits,complete)
+        verified=verified_order_ids(cases,debits,matched,complete)
         # A coupon booking can post later than the refund it accompanies.
-        # Carry a proof only when every claim is fully explained by principal
-        # alone, and the merged cache still contains exactly the official debits.
+        # Require exact agreement with the merged cache before carrying proof.
         from collections import defaultdict,Counter
         grouped=defaultdict(list)
         official=defaultdict(Counter)
         cached=defaultdict(Counter)
         for row in cases:grouped[row['sn']].append(row)
-        for d,sn,v,k,t in db.execute("select day,sn,amount,kind,detail from bills where mid=?",(mid,)):
-            if k=='退款' or t=='退款退优惠券':official[sn][d,v,k,t]+=1
-        for d,sn,v,k,t,_ in out['bills'].values():
-            if k=='退款' or t=='退款退优惠券':cached[sn][d,v,k,t]+=1
+        def index(rows,target):
+            for d,sn,v,k,t,desc in rows:
+                if (k=='退款' or t=='退款退优惠券') and category(k,t,desc)!='售后补偿':
+                    target[sn][d,v,k,t]+=1
+        index((r[1:] for r in evidence),official)
+        index(out['bills'].values(),cached)
         out['principal_orders']={}
+        out['included_coupons']={}
+        out['case_evidence']={str(r['ref']):(r['sn'],r['day'],r['amount']) for r in cases}
+        out['closed_bill_days']=complete
         for sn,rs in grouped.items():
-            if not sn or not official[sn] or official[sn]!=cached[sn]:continue
-            if not all(r['day'] in complete and r['amount']==matched[r['ref']][0] for r in rs):continue
+            if sn not in verified or not official[sn] or official[sn]!=cached[sn]:continue
+            # A charge inside the window may settle a case closed before it.
+            # Accept the posting proof only for fully explained principal,
+            # without creating a covered refund day or moving the refund date.
+            if not all(r['day'] in complete or
+                       (r['day']<out['since'] and r['coupon']==0 and r['amount']==matched[r['ref']][0])
+                       for r in rs):continue
             if not all(d in complete and v<0 and (k,t) in (('退款','退款'),('优惠券结算','退款退优惠券'))
                        for d,v,k,t in official[sn]):continue
+            if sum(matched[r['ref']][0] for r in rs)!=-sum(k[1]*n for k,n in official[sn].items() if k[2]=='退款'):continue
             out['principal_orders'][sn]=Counter((r['day'],r['amount']) for r in rs)
+            for r in rs:
+                delta=r['amount']-matched[r['ref']][0]
+                if delta:
+                    out['included_coupons'].setdefault(sn,Counter())[r['day'],r['amount'],delta]+=1
         from aftercare import policy,reviews
         def closed(source):
             return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d}
@@ -281,6 +323,6 @@ def enrich(cache,folder,mid):
                     db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
                     complete,closed('orders'),closed('refunds'))
         out['care']=care
-        out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and matched[r['ref']][0] is None}
+        out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
         return out

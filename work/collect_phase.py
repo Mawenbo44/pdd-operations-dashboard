@@ -16,6 +16,8 @@ import statement_sync
 import promotion_goods
 import trade_display
 import receivable_check
+import competition
+import refund_backfill
 
 
 def initialize(folder):
@@ -51,6 +53,7 @@ def run():
         for source,label,collect in (
             ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
             ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,last-dt.timedelta(days=1))),
             ('fund_view','资金概览与保证金',lambda:fund_view.collect(folder,cdp,mid,port,first)),
             ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
             ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
@@ -68,6 +71,11 @@ def run():
             except Exception:
                 failed=True
                 ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
+        # Optional pricing evidence must never invalidate an accounting job.
+        try:
+            competition.collect(folder,cdp,mid,port)
+        except Exception:
+            ledger.mark(folder,mid,'competition','error','平台机会商品暂不可用，保留上次快照。')
     finally:
         cdp.close()
     if failed:return 1

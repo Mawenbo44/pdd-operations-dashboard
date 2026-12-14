@@ -1,4 +1,14 @@
 .dc-box{min-width:0;overflow-wrap:anywhere}
+.dc-switch{display:flex;gap:6px;margin:16px 0 10px;flex-wrap:wrap}
+.dc-switch button{padding:7px 12px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:white}
+.dc-switch button[aria-pressed=true]{color:white;background:#066c60;border-color:#066c60}
+.dc-ledger{max-height:48vh;overflow:auto;border:1px solid var(--line);border-radius:10px}
+.dc-ledger table{width:100%;min-width:490px;font-variant-numeric:tabular-nums}
+.dc-ledger th,.dc-ledger td{padding:11px 12px;text-align:right;white-space:nowrap}
+.dc-ledger th{position:sticky;top:0;background:#eff6f5;color:#355448;z-index:1}
+.dc-ledger :is(td,th):first-child{text-align:left}
+.dc-ledger td:first-child{white-space:normal;min-width:115px}
+.dc-when{color:var(--sub);font-size:13px}
 .dc-brief{padding:20px 22px 8px;border-bottom:1px solid var(--line)}
 .dc-brief>h3{font-size:16px;margin:0 0 12px}
 .dc-brief .dc-pick{background:#f5f9f8;border-top:3px solid #92bdb2;font-weight:600}
