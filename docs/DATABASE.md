@@ -96,3 +96,7 @@ LIMIT 1;
 ## 授权行情与跨期证据
 
 每店 collection.db 增加 `peer_daily`、`opportunity_prices` 和 `refund_rechecks`。采集时建表，旧库只读返回缺失。前两者按店铺及自然日隔离，存聚合指标或机会商品快照。后者按商家和订单记录上次核查时间、状态，不能代替整日覆盖。原始订单与售后键不进入模型。详见[同行采集](PEERS.md)和[跨期售后](REFUND_BACKFILL.md)。
+
+## 支付凭据和结算核对
+
+单店的 `collection.db` 在首次接收合格支付报表时增加 `payment_orders` 与 `payment_days`。见[支付与成交分流核验](PAYMENT_EVIDENCE.md)。只读旧库不触发迁移。支付日汇总与成交日入账分别核实，报表未覆盖整日、跨日分流不完整或金额发生冲突时保留待核。待结算复核按订单号关联已核资金和售后，历史无覆盖的日期不能据此视作已结清。

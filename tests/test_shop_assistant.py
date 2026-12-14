@@ -49,7 +49,7 @@ class ShopAssistant(TestCase):
         self.assertEqual(self.ask('比较销售额和利润','standard')['mode'],'standard')
 
     def test_response_protocol_without_network(self):
-        for mode,body in [('standard',b'{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'),
+        for mode,body in [('standard',b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'),
                           ('deep',b'{"model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"test"}]}]}')]:
             with patch.dict(os.environ,{ai.MODELS[mode][2]:'test'}),patch.object(ai.http.client,'HTTPSConnection') as connect:
                 reply=connect.return_value.getresponse.return_value
@@ -79,7 +79,7 @@ class ShopAssistant(TestCase):
             response=connect.return_value.getresponse.return_value
             response.status=200
             answer={'content':'核查同期订单','reasoning_content':'private-placeholder'}
-            response.read.return_value=json.dumps({'choices':[{'finish_reason':'stop','message':answer}]}).encode()
+            response.read.return_value=json.dumps({'model':'deepseek-flash','choices':[{'finish_reason':'stop','message':answer}]}).encode()
             for mode in ('standard','deep','auto'):
                 result=self.ask('为什么利润下降',mode)
                 sent=json.loads(connect.return_value.request.call_args.args[2])
@@ -105,7 +105,7 @@ class ShopAssistant(TestCase):
                 patch.object(ai.http.client,'HTTPSConnection') as connect:
             response=connect.return_value.getresponse.return_value
             response.status=200
-            response.read.return_value=b'{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'
+            response.read.return_value=b'{"model":"deepseek-flash","choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'
             result=self.ask('为什么利润下降','deep')
             self.assertEqual(result['provider'],'local')
             self.assertNotIn('partial',result['answer'])
@@ -118,7 +118,7 @@ class ShopAssistant(TestCase):
         gpt,ds=MagicMock(),MagicMock()
         gpt.connect.side_effect=TimeoutError()
         ds.getresponse.return_value.status=200
-        ds.getresponse.return_value.read.return_value=b'{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'
+        ds.getresponse.return_value.read.return_value=b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'
         with patch.dict(os.environ,config),patch.object(ai.http.client,'HTTPSConnection',side_effect=[gpt,ds]):
             result=self.ask('为什么利润下降')
             gpt.request.assert_not_called()

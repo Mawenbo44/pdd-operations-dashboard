@@ -81,7 +81,11 @@ def collect(folder,cdp,mid,port,first):
             try:
                 history.goto('https://mms.pinduoduo.com/orders/exportExcel',wait_until='domcontentloaded',timeout=18000)
                 def find():
-                    history.wait_for_timeout(1800)
+                    # A loading placeholder cannot prove there is no matching
+                    # export, and must not trigger a second generation request.
+                    history.wait_for_function("""() => /下载报表|暂无数据|暂无报表|报表生成中/.test(document.body.innerText)""",
+                                              timeout=14500)
+                    history.wait_for_function("()=>!document.body.innerText.includes('报表生成中')",timeout=60000)
                     require(urlsplit(history.url).hostname=='mms.pinduoduo.com','订单导出页面已跳转')
                     for b in history.get_by_text('下载报表',exact=True).all():
                         card=b.locator('xpath=ancestor::*[contains(., "拼单成功时间") and contains(., "生成报表时间")][1]')
@@ -92,6 +96,10 @@ def collect(folder,cdp,mid,port,first):
                 found=find()
                 if not found:
                     # Respect the merchant portal's five-minute export interval.
+                    from business_ledger import next_request,ORDER_EXPORT_INTERVAL,mark
+                    last=db.execute("select stamp from source_state where mid=? and source='order_request'",(mid,)).fetchone()
+                    if last and dt.datetime.now(TZ)<next_request(last[0],ORDER_EXPORT_INTERVAL):
+                        raise ValueError('等待官方报表导出间隔')
                     times=re.findall(r'生成报表时间[：:]\s*(\d{4}-\d\d-\d\d \d\d:\d\d)',history.locator('body').inner_text())
                     if times and dt.datetime.now(TZ)-dt.datetime.fromisoformat(max(times)).replace(tzinfo=TZ)<dt.timedelta(minutes=6):
                         raise ValueError('等待官方报表导出间隔')
@@ -107,6 +115,7 @@ def collect(folder,cdp,mid,port,first):
                     require(re.search(r'订单状态\s*全部\s*售后状态\s*全部',form) and
                             all(re.search(k+r'\s*--',form) for k in ('订单编号','商品ID')),'旧单查询范围不符')
                     resolve_mall_id(cdp,[],mid)
+                    mark(folder,mid,'order_request','ok','')
                     with shop.context.expect_page(timeout=14000) as popup:
                         shop.get_by_role('button',name='生成报表',exact=True).last.press('Enter',timeout=4500)
                     history.close()

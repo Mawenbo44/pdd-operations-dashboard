@@ -11,7 +11,7 @@ from profit_calc import yuan
 DAY = dt.timedelta(days=1)
 # name, destination, source definition, fallback action, follow-up
 SCENES = {
-    2: ('成交与单均金额', 'sales.dailySales', '支付额 ÷ 支付单数，先看单量再看单价',
+    2: ('支付与单均金额', 'sales.dailySales', '支付额 ÷ 支付单数，先看单量再看单价',
         '检查日报和订单笔数，再按商品比较成交结构。', '下个等长周期核对单量和单均金额。'),
     3: ('订单状态变化', 'sales.changes', '按发现日统计状态变化，非完整支付漏斗',
         '抽查变动订单的履约和售后进度。', '比对相同成交批次的最终状态，缺支付全量时不推算流失。'),
@@ -21,10 +21,10 @@ SCENES = {
         '核对实际可售量、在途量及补货周期。', '下次同步检查缺货规格和在售状态，未核实交期不预测采购量。'),
     6: ('到手价与平台优惠', 'products.items', '同一商品、SKU 和件数的每单买家实付与商家实收，按单统计优惠覆盖',
         '核实活动条件、平台优惠和规格标价。', '再次比较同一规格的实付、成交和毛利，不把价差重复入账。'),
-    7: ('店铺访客与成交', 'traffic.trend', '汇总买家人次 ÷ 汇总访客人次，浏览深度为 PV ÷ UV',
+    7: ('店铺访客与支付', 'traffic.trend', '汇总支付买家人次 ÷ 汇总访客人次，浏览深度为 PV ÷ UV',
         '核对访客入口、主力商品和活动时段。', '按相同星期复看访客、买家和转化率。'),
-    8: ('商品流量效率', 'traffic.traffic', '仅对比有披露的商品访客与支付件数，按商品逐日核对',
-        '查看重点商品库存、到手价和详情页。', '核对该商品的支付件数与成交件数，件数不能替代人数。'),
+    8: ('商品流量效率', 'traffic.traffic', '按商品、支付日核对平台与订单支付件数，另列成交日件数',
+        '查看重点商品库存、到手价和详情页。', '核对同商品支付日差异，跨日成团保留在实际成交日，件数不能替代人数。'),
     9: ('推广带来的成交', 'ads.adproducts', '点击率为点击 ÷ 展现，净投产为归因净交易额 ÷ 消耗',
         '核实推广效果报表和主投商品的净成交。', '对照相似商品复核净成交、消耗与毛利，归因不等同于增量。'),
     10: ('推广消耗核对', 'ads.ads', '账户、官方分天报表与商品归属分开核对，返款另列',
@@ -109,6 +109,16 @@ def total(rows,i):
     return sum(r[i] for r in rows) if all(type(r[i]) is int for r in rows) else None
 
 
+def verified_payment(day):
+    """Only fully reconciled payment cohorts support same-day / late explanations."""
+    p=day.get('payment') or {}
+    return (day.get('available',{}).get('paymentProof') is True and p.get('verified') is True
+            and all(type(p.get(k)) is int and p[k]>=0 for k in ('sameDay','laterDeals','priorPaid','noDealRefunds'))
+            and not any(p.get(k) for k in ('pending','other','missingPayment'))
+            and day.get('reportedOrders')==p['sameDay']+p['laterDeals']+p['noDealRefunds']
+            and day.get('detailOrders')==p['sameDay']+p['priorPaid'])
+
+
 def analyze(info,tables,items,stock,window=None):
     """One consistent generation, current selection compared with the adjacent equal period."""
     today=dt.date.fromisoformat(info['today'])
@@ -187,11 +197,16 @@ def analyze(info,tables,items,stock,window=None):
         checked=trade_ok(period)
         paid=exact(period)
         funds=ready(period,'bills')
-        return {k:value(k,period) if ok else None for k,ok in (
+        metrics={k:value(k,period) if ok else None for k,ok in (
             ('gmv',checked),('orders',checked),('income',paid),('profit',profit_ok(period)),
+            ('detailOrders',paid),
             ('cost',paid),('fee',funds),('other',funds),('cash',funds),
             ('uv',ready(period,'traffic')),('buyers',checked),('spend',ready(period,'ads')),
             ('debited',funds and ready(period,'refunds','debits')))}
+        if checked and paid and all(verified_payment(db[d]) for d in period):
+            for k in ('sameDay','laterDeals','priorPaid','noDealRefunds'):
+                metrics[k]=sum(db[d]['payment'][k] for d in period)
+        return metrics
     stats=dict(current=rollup(current),prior=rollup(previous))
     if complete and trade_ok(dates):
         g,g0=pair('gmv')
@@ -215,7 +230,7 @@ def analyze(info,tables,items,stock,window=None):
             add(3,'关注',f'{len(changes)} 次状态变化，最多为「{start} → {end}」{count} 次。',
                 f'先抽查变为「{end}」的订单，核实发生时间与退款原因。',query=end,
                 evidence=f'涉及 {len(set(x[1] for x in changes))} 个订单。发现日可能晚于实际变动日。')
-        else:few(3,'期间未观察到状态变化。缺少完整支付事件，无法判断未成交流失。')
+        else:few(3,'期间未观察到状态变化。支付后是否成团请查看支付与成团核对。',tab='sales.payments')
     def itemset(period):
         selected=[x for x in items if x[0] and period[0]<=x[0]<=period[-1]]
         if not exact(period):return None
@@ -307,7 +322,7 @@ def analyze(info,tables,items,stock,window=None):
         else:
             drop=y*u0<y0*u
             add(7,'关注' if u<u0 or drop else '增长' if y>y0 else '稳定',
-                f'访客 {u0} → {u} 人次，转化率 {rate(y0,u0)} → {rate(y,u)}。',
+                f'访客 {u0} → {u} 人次，支付转化率 {rate(y0,u0)} → {rate(y,u)}。',
                 '访客和转化均下降，分别核对流量入口与商品活动。' if u<u0 and drop else
                 '优先排查在售状态和推广入口。' if u<u0 else '优先核对到手价、评价和详情页。' if drop else '保留当前方案，复核增长是否伴随推广成本上升。',
                 evidence=f'买家 {y0} → {y} 人次，本期每次访问平均浏览 {value("pv")/u:.2f} 页。',sample=f'{u} 访客人次')
@@ -315,15 +330,32 @@ def analyze(info,tables,items,stock,window=None):
         traffic=rows('traffic')
         eligible=[r for r in traffic if r[2] is not None and r[4] is not None and r[5] is not None]
         buckets=groups(eligible,lambda r:r[1])
-        valid=[rs for rs in buckets.values() if len(rs)==n and len({r[0] for r in rs})==n and total(rs,2)]
+        valid=[rs for rs in buckets.values() if len(rs)==n and len({r[0] for r in rs})==n and total(rs,2) is not None]
         if valid:
             gr=max(valid,key=lambda x:total(x,2))
-            units,paid=total(gr,5),total(gr,4)
-            diff=any(x[4]!=x[5] for x in gr)
-            add(8,'待核' if diff else '关注' if not paid else '稳定',
-                f'完整披露商品中，{gr[0][1]} 访客最多，{total(gr,2)} 人次，支付 {paid} 件，成交 {units} 件。',
-                '逐日核对平台支付件数与订单件数。' if diff else '有访客但无支付，检查库存、优惠和详情页。' if not paid else '结合库存和毛利判断是否继续引流。',
-                query=gr[0][1],evidence=f'{len(valid)} 个商品具备完整样本。未披露的商品未参加排序。')
+            units,paid,visitors=total(gr,5),total(gr,4),total(gr,2)
+            checked=[x for x in gr if len(x)>=9 and verified_payment(db[x[0]])
+                     and type(x[7]) is int and x[7]>=0 and x[8]==x[7]-x[4]]
+            diff=[x for x in checked if x[8]]
+            # Older snapshots only support displaying platform observations.
+            legacy=all(len(x)==7 and x[4]==x[5] for x in gr)
+            pending=not legacy and len(checked)!=len(gr)
+            if diff:
+                x=max(diff,key=lambda r:abs(r[8]))
+                proof=f'{len(diff)} 天支付件数不符，{x[0]} 平台 {x[4]} 件，订单 {x[7]} 件，差 {x[8]:+d} 件。'
+            elif pending:proof=f'订单支付件数仅核实 {len(checked)}/{n} 天，暂不判断差异。'
+            elif legacy:proof='历史记录缺少按支付时间的订单件数，仅展示平台数据。'
+            else:
+                proof=f'按支付时间核实 {total(gr,7)} 件，逐日与平台一致。'
+                if any(x[6] for x in gr):proof+='支付和成交分别按发生日统计。'
+            lead=f'完整披露商品中，{gr[0][1]} 访客最多' if visitors else f'商品 {gr[0][1]}'
+            add(8,'待核' if diff or pending else '样本不足' if not visitors else '关注' if legacy or not paid else '稳定',
+                f'{lead}，{visitors} 人次，平台支付 {paid} 件，按成交日计 {units} 件。',
+                '查看该商品逐日支付差异，复核支付明细、商品和件数。' if diff or pending else
+                '访客为零，暂不判断转化效率。' if not visitors else
+                '补齐支付时间明细后复核商品支付件数。' if legacy else
+                '有访客但无当日支付，检查库存、优惠和详情页。' if not paid else '结合库存和毛利判断是否继续引流。',
+                query=gr[0][1],evidence=proof+f'{len(valid)} 个商品具备完整样本。未披露的商品未参加排序。')
         elif eligible:
             focus=max(eligible,key=lambda x:x[2])
             few(8,f'已披露 {len(eligible)}/{len(traffic)} 条商品日，缺连续可比数据。{focus[0]} 商品 {focus[1]} 有 {focus[2]} 访客人次、支付 {focus[4]} 件。',
@@ -460,7 +492,11 @@ def analyze(info,tables,items,stock,window=None):
             missing_prior=num in (2,6,7,13,15) and previous[0]<info['first']
             reason='今日未结，单独查看实时进度。' if not complete else '对照期超出报表覆盖范围。' if missing_prior else requires.get(num,'相关数据')+'尚未完整核实。'
             insufficient(num,reason,evidence='请选已结束的自然日。' if not complete else '本期 '+(notes(current) or '核对明细字段或暂估状态')[:150])
-    progress={k:db.get(hi,{}).get(k) for k in ('orders','income','spend','profit')} if hi==lo==info['today'] else None
+    progress=None
+    if hi==lo==info['today']:
+        live=db.get(hi,{})
+        progress=dict(orders=live.get('reportedOrders'),detailOrders=live.get('detailOrders'),
+                      income=live.get('income'),spend=live.get('spend'),profit=live.get('profit'))
     return dict(version=1,first=lo,last=hi,priorFirst=previous[0],priorLast=previous[-1],totals=stats,progress=progress,
                 stamp=sync.get('finished') or info.get('stamp'),cards=[cards[i] for i in sorted(cards)])
 
@@ -476,7 +512,7 @@ def compare(results,missing):
                     action='检查缺失店铺的数据来源和最近同步状态。',evidence='、'.join(x['label'] for x in missing))
     if count<2:
         return dict(card,status='样本不足',fact='当前只有一家可比店铺。',action='选择至少两家已就绪店铺再比较。',evidence='')
-    for key,label in [('profit','利润'),('income','实收'),('gmv','成交金额')]:
+    for key,label in [('profit','利润'),('income','实收'),('gmv','支付金额')]:
         if all(all(type(x['totals'][k][key]) is int for k in ('current','prior')) for x in results):
             changes=[(x['totals']['current'][key]-x['totals']['prior'][key],x['label']) for x in results]
             diff=sum(x[0] for x in changes)

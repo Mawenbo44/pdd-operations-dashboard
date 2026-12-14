@@ -8,6 +8,7 @@ from business_ledger import TZ,connect,ad_days,category,verified_days,dates
 from profit_calc import count,yuan
 from detail_store import verified_promotion_days
 from refund_links import reconcile as refund_links,order_vouchers
+from payment_reconciliation import matches as payment_matches,read_checked
 
 
 def coverage(db,mid):
@@ -37,6 +38,60 @@ def sale_totals(db,mid,parts,closed):
     return {d:(len(source[d]),sum(source[d].values())) for d in eligible if source[d]==posted[d]}
 
 
+def payment_units(db,mid,parts,payments,sale_totals,days):
+    """Return whole payment-day product counts, never a subtotal of mapped orders."""
+    from profit_import import NO_DEAL_REFUND
+    days={d for d in days if d in sale_totals and payments.get(d,{}).get('verified') is True}
+    if not days:return {}
+    coverage={d:(n,m) for d,n,m in db.execute(
+        'select day,paid_n,deal_n from payment_days where mid=?',(mid,))}
+    # Require the same unique order, product, units and amounts in both order
+    # imports. The payment export contains timestamps, not product quantities.
+    sales={}
+    for r in db.execute('select sn,day,goods_id,sku,qty,income,status from mainshop.p_sale where mid=?',(mid,)):
+        sn=r['sn']
+        sales[sn]=r if sn not in sales else None
+    totals=defaultdict(Counter)
+    units=defaultdict(Counter)
+    invalid=set()
+    for row in db.execute('select * from payment_orders where mid=?',(mid,)):
+        pay=(row['paid_at'] or '')[:10]
+        deal=(row['deal_at'] or '')[:10] or None
+        if pay not in days and deal not in days:continue
+        sn=row['sn']
+        lines=parts.get(sn,())
+        entry=lines[0] if len(lines)==1 else None
+        sale=sales.get(sn)
+        if (not sn or not pay or not entry or not sale
+                or entry['day']!=deal or sale['day']!=deal
+                or not (entry['gid'] or '').strip() or entry['gid']!=sale['goods_id']
+                or (entry['sku'] or '')!=(sale['sku'] or '')
+                or type(entry['qty']) is not int or entry['qty']<=0 or entry['qty']!=sale['qty']
+                or any(type(row[k]) is not int or row[k]<0 for k in ('buyer','platform'))
+                or (entry['paid'],entry['platform'])!=(row['buyer'],row['platform'])
+                or not entry['received']==sale['income']==row['income']
+                or (deal and (deal not in sale_totals or row['paid_at']>row['deal_at']))
+                or (not deal and not row['status']==entry['status']==sale['status']==NO_DEAL_REFUND)):
+            invalid.update((pay,deal))
+            continue
+        if pay in days:
+            units[pay][entry['gid']]+=entry['qty']
+            totals[pay]['paidOrders']+=1
+            totals[pay]['paidAmount']+=row['buyer']+row['platform']
+            totals[pay]['noDealRefunds' if not deal else 'sameDay' if pay==deal else 'laterDeals']+=1
+        if deal in days:
+            totals[deal]['dealOrders']+=1
+            totals[deal]['dealIncome']+=row['income']
+            if pay!=deal:totals[deal]['priorPaid']+=1
+    # payment_orders is unique by shop/order. Each deal must be a member of
+    # the reconciled sales set, so matching its size proves full membership.
+    keys=('paidOrders','paidAmount','dealOrders','dealIncome','sameDay','laterDeals','priorPaid','noDealRefunds')
+    return {d:units[d] for d in days-invalid
+            if coverage.get(d)==(totals[d]['paidOrders'],totals[d]['dealOrders'])
+            and sale_totals[d]==(totals[d]['dealOrders'],totals[d]['dealIncome'])
+            and all(totals[d][k]==payments[d].get(k) for k in keys)}
+
+
 def split_refund(case,ledger,unique,verified):
     """Separate a merchant debit only with unambiguous evidence; discounts are not platform liabilities."""
     if case['status']!='退款成功':return None,None,'未完成退款'
@@ -59,12 +114,14 @@ def report(folder,mid,label):
             raise ValueError('店铺身份不符')
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as source:
             import service_expenses
-            return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid))
+            return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
+                         read_checked(folder,mid,db))
 
 
-def build(db,mid,label,official,choices=None):
+def build(db,mid,label,official,choices=None,payments=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
+    from receivable_check import refund_totals,review_due
     choices=choices or {}
     service_reviews={}
     now=dt.datetime.now(TZ)
@@ -77,7 +134,7 @@ def build(db,mid,label,official,choices=None):
         return db.execute(sql,(mid,))
     def rows(table):
         return query('select * from '+table+' where mid=?')
-    result=dict(shop=label,first=lo,last=hi,tables={},warnings=[])
+    result=dict(shop=label,first=lo,last=hi,tables={},warnings=[],paymentProof={})
     def table(key,title,fields):
         result['tables'][key]=dict(title=title,fields=fields.split(),rows=[])
         return result['tables'][key]['rows']
@@ -99,7 +156,7 @@ def build(db,mid,label,official,choices=None):
     trade=table('trade','交易与流量','日期 支付金额¥ 支付单数 支付买家数 转化率原值 日报成功退款¥ 日报退款单数 店铺UV 店铺PV 售后成功金额¥ 退款订单数 已核商家扣账¥ 待核退款笔数 明细核验')
     products=table('products','商品汇总','日期 商品ID 销售件数 退款涉及件数 售后金额¥ 核验')
     goods=table('goods','SKU 汇总','日期 商品ID SKU 销售件数 退款涉及件数 售后金额¥ 核验')
-    traffic=table('traffic','商品流量','日期 商品ID 商品UV 商品PV 平台支付件数 订单成交件数 差异')
+    traffic=table('traffic','商品流量','日期 商品ID 商品UV 商品PV 平台支付件数 订单成交件数 差异 订单支付件数 支付日差异 核验')
     changes=table('changes','订单变化','发现日期 订单号 之前状态 最新状态')
     tables={x[0] for x in db.execute("select name from sqlite_master where type='table'")}
     if 'fund_view' in tables:
@@ -147,8 +204,11 @@ def build(db,mid,label,official,choices=None):
         parts[r['sn']].append(r)
         d=r['day']
         if d and lo<=d<=hi:
-            q[d,r['gid'],r['sku']]+=r['qty']
-            saleqty[d,r['gid']]+=r['qty']
+            for counter,key in ((q,(d,r['gid'],r['sku'])),(saleqty,(d,r['gid']))):
+                if type(r['qty']) is not int or r['qty']<=0:
+                    counter[key]=None
+                    missing[d].append('订单件数待核')
+                elif counter[key] is not None:counter[key]+=r['qty']
             order_lines[d]+=1
     refunds=defaultdict(list)
     by_sn=defaultdict(list)
@@ -199,29 +259,22 @@ def build(db,mid,label,official,choices=None):
     settled={d for d in scopes['bills'] if complete('bills',d)}
     links=refund_links(cases,all_bills,settled)
     order_only=order_vouchers(cases,all_bills,links,settled)
-    refunded_sn=Counter()
-    charged_sn=Counter()
-    unresolved=set()
+    refunded_sn,charged_sn,unresolved=refund_totals(cases,links,order_only)
     success_count=Counter()
     assigned={}
     order_bids=set()
     for sn,vouchers in order_only.items():
         for b in vouchers:
-            charged_sn[sn]-=b['amount']
             order_bids.add(b['bid'])
             if lo<=b['day']<=hi:
                 ordercoupons.append([b['day'],sn,-b['amount'],b['bid'],'同单退券待分配'])
     for item in cases:
         if item['day'] and item['status']=='退款成功':
             sn=item['sn']
-            refunded_sn[sn]+=item['amount']
             success_count[sn]+=1
-            debit,coupon,_,_,bill_ids=links[item['ref']]
-            if debit is None or (coupon is None and sn not in order_only):unresolved.add(sn)
-            else:
-                charged_sn[sn]+=debit+(coupon if coupon is not None else 0)
-                if bill_ids:
-                    for bid in bill_ids.split(' / '):assigned[bid]=item['ref']
+            bill_ids=links[item['ref']][4]
+            if bill_ids:
+                for bid in bill_ids.split(' / '):assigned[bid]=item['ref']
     principal=defaultdict(list)
     unknown_postings=set()
     for b in all_bills:
@@ -250,13 +303,13 @@ def build(db,mid,label,official,choices=None):
         note='待回款核对' if paid is None else '一致' if paid==r['received'] else '入账差异'
         if len(lines)>1:note='多行原值，勿重复汇总'
         successful=refunded_sn.get(sn)
-        net=r['received']-charged_sn[sn] if r['received'] and sn in charged_sn and sn not in unresolved else None
-        partial_refund=bool(successful and r['received'] and (net>0 if net is not None else successful<r['received']))
+        due,net=review_due(r['status'],r['received'],paid,successful,charged_sn.get(sn))
+        partial_refund=due and successful is not None
         if '退款成功' in r['status'] and not success_count[sn]:
             note+='，订单显示退款成功，未见对应成功售后'
         elif sn in unresolved:
             note+='，退款扣账待核'
-        if d and d>=lo and len(lines)==1 and r['received'] and (paid is None or paid<r['received']) and ('退款' not in r['status'] or partial_refund):
+        if d and lo<=d<=hi and sn and len(lines)==1 and due:
             fresh=checked.get(sn)
             state=fresh['status'] if fresh else None
             stamp=fresh['checked'][:19].replace('T',' ') if fresh else None
@@ -383,15 +436,14 @@ def build(db,mid,label,official,choices=None):
         values=[sum(x[i] for x in lines) if all(x[i] is not None for x in lines) else None for i in (3,4,5)]
         products.append([d,gid,*values,'当日有未匹配售后' if d in uncertain else '部分数据待核' if None in values else '已匹配记录汇总'])
     shopflow={}
+    product_flow=defaultdict(list)
     good_traffic={d for (d,) in query("select day from source_days where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')")}
-    for r in rows('traffic'):
+    for r in query("""select *,datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') as published
+                     from traffic where mid=?"""):
         d,gid=r['day'],r['gid']
-        if d<lo:continue
+        if not lo<=d<=hi:continue
         if not gid:
             if d not in good_traffic or (d==awaiting and r['uv']==0):
-                good_traffic.discard(d)
-            elif order_count[d] and r['uv']==0:
-                missing[d].append('已成交但访客数为零，流量待核')
                 good_traffic.discard(d)
             else:
                 shopflow[d]=(r['uv'],r['pv'])
@@ -399,18 +451,19 @@ def build(db,mid,label,official,choices=None):
             sold=saleqty.get((d,gid),0 if complete('orders',d) else None)
             diff=sold-r['sold'] if sold is not None and r['sold'] is not None else None
             traffic.append([d,gid,r['uv'],r['pv'],r['sold'],sold,diff])
-            if diff:missing[d].append('商品销量有差异')
+            product_flow[d].append((traffic[-1],r['published']))
     # The 03:00 publication window applies to the acquisition timestamp.
     # An early placeholder must not become a final value merely as time passes.
     premature={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
         and datetime(updated_at,'+8 hours')<datetime(day,'+27 hours')""")}
     day_ok={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
         and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""")}
-    for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
     day_ok.intersection_update(raw_ref)
     day_ok.update(d for d,v in proof.items() if v['complete'])
     result['availability']={}
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)})
+    paid_units=(payment_units(db,mid,parts,payments,result['saleTotals'],product_flow)
+                if payments and {'payment_orders','payment_days'}<=tables else {})
     raw=raw_ref
     for d in reversed(span):
         a=account.get(d)
@@ -428,13 +481,39 @@ def build(db,mid,label,official,choices=None):
         if diff!=0:missing[d].append(note)
         if d==hi:missing[d].append('当日未结')
         ads.append([d,debit,a['cash'] if final else None,a['credit'] if final else None,promo,diff,note,listing,debit-listing if debit is not None and listing is not None else None])
-        flow=shopflow.get(d,(None,None))
-        if None in flow or d not in good_traffic:missing[d].append('店铺流量待补')
         day={} if d in premature and d<hi else raw.get(d,{})
         paid=count(day.get('payOrdrCnt'))
         rf=yuan(day.get('sucRfOrdrAmt1d'))
         rc=count(day.get('sucRfOrdrCnt1d'))
         values=[yuan(day.get('payOrdrAmt')),paid,count(day.get('payOrdrUsrCnt')),day.get('payUvRto'),rf,rc]
+        payment=(payments or {}).get(d)
+        deals=result['saleTotals'].get(d)
+        explained=bool(payment and d in day_ok and deals and deals[0]==order_count[d]
+                       and payment_matches(payment,paid,values[0],*deals))
+        flow=shopflow.get(d,(None,None))
+        if (order_count[d] and flow[0]==0
+                and not (explained and paid==0 and payment['priorPaid']==order_count[d])):
+            missing[d].append('已成交但访客数为零，流量待核')
+            shopflow.pop(d,None)
+            flow=(None,None)
+        if None in flow or d not in good_traffic:missing[d].append('店铺流量待补')
+        for row,published in product_flow.get(d,()):
+            # Keep the original deal-day delta for traceability only.
+            qty=paid_units[d][row[1]] if explained and d in paid_units else None
+            delta=qty-row[4] if published and qty is not None and row[4] is not None else None
+            if delta is None:
+                note=('平台支付件数待补' if not published or row[4] is None else
+                      '订单商品或件数待核' if explained else '支付与成交分流待核')
+                # The platform also emits blank rows for inactive catalogue
+                # items. Keep the blank on that row without blocking the day.
+                if row[6] or (explained and (row[4] is not None or qty or row[5])):
+                    missing[d].append('商品支付件数待核')
+            elif delta:
+                note='支付日件数不符'
+                missing[d].append('商品销量有差异')
+            else:
+                note='支付日一致，成交日件数不同' if row[6] else '支付日一致'
+            row.extend([qty,delta,note])
         source=proof.get(d)
         if source and source['na']:values[3]='不适用'
         seen=len({x[0] for x in refunds[d]})
@@ -458,7 +537,13 @@ def build(db,mid,label,official,choices=None):
         elif d not in day_ok:missing[d].append('日报快照未核实')
         for k,name in [('orders','订单'),('refunds','售后申请'),('bills','资金')]:
             if not complete(k,d):missing[d].append(name+'未结或待补')
-        if complete('orders',d) and paid is not None and paid!=order_count[d]:
+        if payment:
+            item=dict(payment,verified=explained)
+            if not explained:
+                if payment.get('verified'):item['reason']='当日支付与成交凭据不一致'
+                missing[d].append(item.get('reason') or '支付与成交凭据待核')
+            result['paymentProof'][d]=item
+        if complete('orders',d) and paid is not None and paid!=order_count[d] and not explained:
             missing[d].append(f'支付 {paid} 单，成交 {order_count[d]} 单，差异待核')
         refcount=len({x[0] for x in refunds[d]})
         if complete('refunds',d) and rc is not None and rc!=refcount:missing[d].append(f'退款差 {refcount-rc:+d} 单')
@@ -469,16 +554,18 @@ def build(db,mid,label,official,choices=None):
         # Coverage belongs to a source and a business date, never the whole run.
         result['availability'][d]=dict(
             trade=d in day_ok and paid is not None and values[0] is not None,
-            orders=complete('orders',d) and paid==order_count[d],
+            orders=complete('orders',d) and (explained or (not payment and paid==order_count[d])),
+            paymentProof=explained,
             refunds=complete('refunds',d) and rc==refcount and rf==known,
             bills=complete('bills',d), traffic=d in good_traffic and None not in flow,
-            ads=diff==0, debits=debit_ok)
+            ads=diff==0, debits=debit_ok, unmatchedRefundPosting=d in unknown_postings)
         daily.append([d,'；'.join(issues) if issues else '核心核验通过',
                       order_lines[d] if complete('orders',d) or order_lines[d] else None,
                       refcount if amount is not None else None,
                       bill_count[d] if complete('bills',d) else None,debit,promo,diff,*flow,
                       ('官方导出' if d in exported else '线上明细') if complete('bills',d) else '当日未结' if d==hi else '待补',
                       '明细核验' if source and source['complete'] else '平台完整' if d in day_ok else '待补'])
+    for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
     result['coverage']['trade']=sum(day in day_ok for day in span if day<hi)
     result['coverage']['traffic']=sum(d in good_traffic and None not in shopflow.get(d,(None,None)) for d in span)
     return result

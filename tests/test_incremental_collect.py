@@ -108,6 +108,18 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(read_cache(self.root,1)['bills'],self.bills.return_value)
         self.assertIn('订单',result['errors'][0])
 
+    def test_changed_bill_keeps_previous_identity_and_signed_amount(self):
+        row=[self.days[0],'order-a',-800,'退款','退款','']
+        for index,value in ((0,self.days[1]),(1,'order-b'),(2,800),(2,-799)):
+            with self.subTest(index=index,value=value):
+                self.prior['bills']={'a':row.copy()}
+                changed=row.copy()
+                changed[index]=value
+                self.bills.return_value={'a':changed}
+                result=self.collect()
+                self.assertEqual(result['bill_days'],[])
+                self.assertEqual(read_cache(self.root,1)['bills']['a'],row)
+
     def test_bills_missing_old_id_and_refund_exception_do_not_invent_zeros(self):
         self.prior['bills'] = {'b':[self.days[0],'x',-8,'扣款','','']}
         self.pages.side_effect = [{},ValueError('not public')]
@@ -161,6 +173,19 @@ class IncrementalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'mall_id_mismatch'):
             self.collect()
         self.assertEqual(read_cache(self.root,1),self.prior)
+
+    def test_overnight_grouping_and_unconfirmed_refund_do_not_move_revenue(self):
+        order=dict(order_time=ic.midnight(self.yesterday)+80000,confirm_time=ic.midnight(self.today)+200,
+                   pay_status=2,order_status_str='已发货',goods_amount=890,shipping_amount=0,
+                   merchant_discount=10,goods_id=51,spec='小',goods_number=1)
+        refund=dict(order,pay_status=4,order_status_str='未成交，退款成功',confirm_time=None)
+        prior=dict(order,confirm_time=ic.midnight(self.yesterday)+83000)
+        self.pages.return_value={'closed':order,'void':refund,'other':prior}
+        ic.collect_orders(None,self.prior,self.today,self.today)
+        self.assertEqual(self.pages.call_args.args[2]['groupStartTime'],ic.midnight(self.yesterday))
+        self.assertEqual(self.prior['sales'],{'closed':[str(self.today),880,'51','小',1]})
+        with self.assertRaises(ValueError):ic.confirmed_day(dict(refund,confirm_time=order['confirm_time']))
+        with self.assertRaises(ValueError):ic.confirmed_day(dict(order,confirm_time=None))
 
     def test_first_attempt_failure_has_explicit_empty_coverage(self):
         self.pages.side_effect = ValueError('partial')

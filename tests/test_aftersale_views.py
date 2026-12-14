@@ -54,6 +54,22 @@ class AftersaleViews(unittest.TestCase):
         self.assertIsNone(model(self.trade,0,False)['debited'])
         self.assertEqual(model(self.trade,0)['debited'],0)
 
+    def test_orphan_posting_blocks_profit_even_with_two_zero_refund_totals(self):
+        trade=self.trade
+        trade[5:7]=[0,0]
+        trade[9:13]=[0,0,None,None]
+        row=dict(income=1500,orders=1,profit=1300,cost=200,spend=0,fee=0,other=0,refund=0,gaps=[])
+        flows={CLOSED:dict(bill_ready=True)}
+        audit=[CLOSED,'退款扣账待核']+[None]*10
+        day=console.day_model({CLOSED:row},flows,trade,audit,[CLOSED,0,0,0,0,0])
+        self.assertEqual(day['success'],0)
+        for key in ('refund','profit','beforeCost','debited'):self.assertIsNone(day[key])
+        audit[1]='退款 SKU 待核'
+        day=console.day_model({CLOSED:row},flows,trade,audit,[CLOSED,0,0,0,0,0])
+        self.assertEqual(day['profit'],1300)
+        day=console.day_model({CLOSED:row},flows,trade,audit,[CLOSED,0,0,0,0,0],unmatched_posting=True)
+        self.assertIsNone(day['profit'])
+
     def test_partial_match_and_daily_order_count_conflict(self):
         self.trade[6]=2
         self.trade[11:13]=[300,1]

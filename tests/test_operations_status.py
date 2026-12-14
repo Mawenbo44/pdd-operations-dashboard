@@ -76,7 +76,8 @@ class OperationsStatus(unittest.TestCase):
             return [day,'sn',1200,paid,None,'未收货',None,None,'一致',refund,None,'核对']
         table=dict(rows=[row('2026-11-28',None,None),row('2026-12-04',150,None),row('2026-11-23',None,350)])
         x,y=ops.backlog(table,'2026-12-13')
-        self.assertEqual(x,dict(orders=2,income=2250,partial=1,longest=15,older=1))
+        self.assertEqual(x,dict(orders=2,income=2250,partial=1,longest=15,older=1,
+                                partialOlder=1,partialLongest=20,partialUnverified=1))
         self.assertEqual(y['rows'][0][3],'单列退款')
         self.assertIsNone(y['rows'][0][7])
         self.assertEqual(y['rows'][1][3],'15 天及以上')

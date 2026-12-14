@@ -12,11 +12,57 @@ from business_ledger import TZ, connect
 import collection_report
 import aftercare
 import operations_status
+import payment_reconciliation
 import profit_store
 from profit_calc import yuan
 
 
-def day_model(selected, flows, trade, audit, ad, verified_sales=None):
+def payment_view(proof,trade,verified_sales,row):
+    """Do not use one verified side or a stale snapshot to explain a gap."""
+    proof=proof or {}
+    confirmed=(row.get('paymentVerified') is True and row.get('paymentProof')==proof
+               and verified_sales==(row.get('orders'),row.get('income'))
+               and payment_reconciliation.matches(proof,trade[2],trade[1],*verified_sales))
+    diagnostics={}
+    for key in ('pending','other','missingPayment','paidAmount','paidOrders'):
+        value=proof.get(key)
+        diagnostics[key]=value if type(value) is int and value>=0 and proof.get('checked') else None
+    # Keep the two displayed sources independent. Deltas are diagnostic only,
+    # with the same sign convention for integer fen and order counts.
+    for key,raw,detail,delta in [('reportedAmount',trade[1],'paidAmount','amountDelta'),
+                                 ('reportedOrders',trade[2],'paidOrders','orderDelta')]:
+        diagnostics[key]=raw if type(raw) is int and raw>=0 else None
+        diagnostics[delta]=(diagnostics[detail]-diagnostics[key]
+                            if None not in (diagnostics[detail],diagnostics[key]) else None)
+    parts={k:proof[k] if confirmed else None for k in ('sameDay','laterDeals','priorPaid','noDealRefunds')}
+    reason=('支付日报与成交明细均已核对' if confirmed else
+            '支付与成交核算来源待重新核对' if proof.get('verified') else
+            proof.get('reason') or '待同步含支付时间的官方订单报表')
+    status='双向已核' if confirmed else '待核' if proof.get('checked') else '待补采'
+    if diagnostics['orderDelta']:
+        status='单数及金额待核' if diagnostics['amountDelta'] else '支付单数待核'
+        reason+='。先核对支付订单清单及付款时间范围。'
+    elif diagnostics['amountDelta']:
+        status='单数相符，金额待核' if diagnostics['orderDelta']==0 else '支付金额待核'
+        reason+='。请核对优惠券、平台优惠与日报统计口径，差额不入账。'
+    return dict(verified=confirmed,checked=proof.get('checked'),reason=reason,status=status,
+                **parts,**diagnostics)
+
+
+def payment_table(days):
+    fields='日期 核验状态 支付单数 当日支付当日成团 当日支付后续成团 未成交退款 待成交 状态未知 以前支付当日成团 当日成交单数 成交缺支付时间 日报支付额¥ 订单实收¥ 核验说明 采集时间 明细支付单数 支付单数差额 按支付时间订单合计¥ 支付金额差额¥'.split()
+    rows=[]
+    for day in days:
+        p=day['payment']
+        rows.append([day['day'],p['status'],day['reportedOrders'],p['sameDay'],p['laterDeals'],
+                     p['noDealRefunds'],p['pending'],p['other'],p['priorPaid'],day['detailOrders'],
+                     p['missingPayment'],p['reportedAmount'],day['income'],p['reason'],p['checked'],
+                     p['paidOrders'],p['orderDelta'],p['paidAmount'],p['amountDelta']])
+    return dict(title='支付与成交核对',fields=fields,rows=rows)
+
+
+def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_proof=None, *,
+              unmatched_posting=None):
     """A cash posting never becomes sale-day revenue. Missing evidence stays missing."""
     d=audit[0]
     row=selected.get(d,{})
@@ -46,7 +92,12 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None):
             and inc.get('bill_ready') and audit[1]=='核心核验通过'):
         item.update(debited=0,refundPending=0)
     conflict=(None not in (trade[6],trade[10]) and trade[6]!=trade[10])
-    unresolved=(trade[12] or inc.get('refundGap') or conflict or
+    # A zero daily total is possible even when cash was debited for a prior
+    # case. Do not publish profit until that posting is accounted for.
+    if unmatched_posting is None:  # Older audit snapshots do not carry a structured flag.
+        unmatched_posting='退款扣账待核' in (audit[1] or '').split('；')
+    if unmatched_posting:item['debited']=None
+    unresolved=(trade[12] or inc.get('refundGap') or conflict or unmatched_posting or
                 (any((trade[5],trade[6],trade[9],trade[10])) and item['debited'] is None) or
                 (item['debited'] is not None and any(v is not None and v!=item['debited']
                                                      for v in (trade[5],item['refund']))))
@@ -63,11 +114,20 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None):
     item['detailOrders']=None if missing else item['orders']
     confirmed=(trade[0]==d and audit[11] in ('平台完整','明细核验')
                and type(trade[1]) is int and type(trade[2]) is int)
+    item['payment']=payment_view(payment_proof,trade,verified_sales,row if confirmed and not missing else {})
+    reconciled=item['payment']['verified']
+    if (payment_proof or row.get('paymentProof')) and not reconciled and '支付与成交凭据待核' not in item['gaps']:
+        item['gaps'].append('支付与成交凭据待核')
     conflict=trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']
     split=(confirmed and verified_sales is not None and verified_sales[0]!=trade[2])
     if conflict and not missing and not split:
         item['gaps'].append('订单数与日报不一致')
-    if split:
+    if reconciled:
+        # Keep the v1 order count on the payment basis. The underlying ledger,
+        # its cost, and its revenue use the separate, verified deal count.
+        item.update(orders=trade[2],detailOrders=verified_sales[0],orderSource='支付与成交已核',
+                    incomeEstimated=False)
+    elif split:
         n,amount=verified_sales
         item.update(orders=trade[2],detailOrders=n,orderSource='支付与成交分列',
                     income=amount,incomeEstimated=False,cost=None,profit=None)
@@ -206,16 +266,25 @@ def build(folder,mid,label):
     daily=tables['daily']['rows']
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
-    days=[day_model(data['selected'],inc,byday['trade'][row[0]],row,byday['ads'][row[0]],
-                    report.get('saleTotals',{}).get(row[0])) for row in daily]
+    days=[]
+    for audit in daily:
+        d=audit[0]
+        proof=report.get('paymentProof',{}).get(d)
+        if proof and proof.get('verified') and not report['availability'][d].get('paymentProof'):
+            proof=dict(proof,verified=False,reason='支付与成交核验来源待更新')
+        days.append(day_model(data['selected'],inc,byday['trade'][d],audit,byday['ads'][d],
+                              report.get('saleTotals',{}).get(d),proof,
+                              unmatched_posting=report['availability'][d].get('unmatchedRefundPosting')))
     for row in days:
         row['available']=report['availability'][row['day']]
         proof=report.get('saleTotals',{}).get(row['day'])
         row['available']['dealEvidence']=bool(proof and proof==(row['detailOrders'],row['income']))
-        if row['orderSource'] in ('交易日报','待核'):
+        row['available']['paymentProof']=row['payment']['verified']
+        if row['orderSource'] in ('交易日报','待核','支付与成交分列'):
             row['available']['orders']=False
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
             row['incomeEstimated']=True
+    tables['payments']=payment_table(days)
     missing_refunds=refund_views(days,tables)
     tables['adproducts']=ad_tables(folder,mid,report,days)
     care=data['incremental'].get('care',{})

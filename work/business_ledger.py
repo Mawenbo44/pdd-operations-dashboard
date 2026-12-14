@@ -244,6 +244,8 @@ def enrich(cache,folder,mid):
         through=max(old['through'],str(today))
         old_dates=set(dates(dt.date.fromisoformat(old['since']),dt.date.fromisoformat(old['through'])))
         out=dict(old,since=min(start,old['since']),through=through,bills=dict(old['bills']))
+        from payment_reconciliation import read_checked
+        out['payment_proof']=read_checked(folder,mid,db,cache)
         for key,source in [('bill_days','bills'),('order_days','orders'),('refund_days','refunds')]:
             covered=set(old.get(key,old_dates))
             accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from profit_calc import TZ, cents, count, known_sum, report, report_gaps, yuan
 from profit_store import has_table
+from payment_reconciliation import matches as payment_matches
 
 def midnight(day):
     return int(dt.datetime.combine(day,dt.time(),TZ).timestamp())
@@ -227,7 +228,8 @@ def summarize(cache, db):
     from aftercare import no_fulfilment
     care=cache.get('care',{})
     exempt=care.get('exempt',{})
-    received, cases = Counter(), Counter()
+    received = Counter()
+    live_cases,live_debits=defaultdict(list),defaultdict(list)
     booked, vouchers = defaultdict(Counter), Counter()
     refund_orders = defaultdict(set)
     pending = 0
@@ -272,7 +274,9 @@ def summarize(cache, db):
             amount -= coupon
         missing=(closed in closed_days and
                  (official.get(str(r['ref']))!=(sn,closed,r['cents']) or sn not in confirmed))
-        if not missing:cases[sn, amount] += 1
+        if (not missing and sn and sn not in confirmed and amount is not None
+                and amount>0 and not r.get('conflict')):
+            live_cases[sn,amount].append(closed)
         if closed in days:
             d = days[closed]
             if missing or amount is None or not sn or r.get('conflict'):
@@ -302,11 +306,13 @@ def summarize(cache, db):
                 vouchers[date] += amount
             d['cash'] += amount
         elif kind == '退款':
-            key = (sn, -amount)
-            if cases[key] > 0:
-                cases[key] -= 1
-            elif sn not in confirmed:
+            # An older export or a more recent live case is never sufficient
+            # proof for a closed posting without a reconciled official order.
+            if sn in confirmed:continue
+            if date in closed_days or not sn or amount>=0:
                 d['refundGap'] = True
+            else:
+                live_debits[sn,-amount].append(date)
         elif detail in ('技术服务费', '技术服务费返还') or desc == '技术服务费-技术服务费':
             d['fee'] -= amount
         elif kind == '扣款':
@@ -328,6 +334,14 @@ def summarize(cache, db):
             d['other']-=amount
         elif kind != '提现':
             d['unclassified'] = True
+
+    # Intraday evidence is provisional. Match in posting order, independently
+    # of pagination order, and never spend a future case or reuse a prior one.
+    for key,dates in live_debits.items():
+        eligible=sorted(live_cases[key],reverse=True)
+        for date in sorted(dates):
+            if eligible and eligible[-1]<=date:eligible.pop()
+            else:days[date]['refundGap']=True
 
     from cost_book import Rates
     costs = Rates.from_db(db,mid)
@@ -451,8 +465,19 @@ def summarize(cache, db):
             d['fee_source'] = 'manual'
             if d['fee'] is None:
                 gaps.append('平台净费用待核')
+        d['paymentVerified']=False
         if date < today:
-            gaps.extend(report_gaps(daily.get(date), date, d['orders'], recorded_refund, len(refund_orders[date])))
+            payment=cache.get('payment_proof',{}).get(date)
+            if payment:
+                raw=report(daily.get(date))
+                d['paymentProof']=payment
+                d['paymentVerified']=(date not in partial and raw.get('stateDate',date)==date
+                                      and d['exact']==d['orders']
+                                      and payment_matches(payment,count(raw.get('payOrdrCnt')),yuan(raw.get('payOrdrAmt')),
+                                                          d['orders'],d['income']))
+                if not d['paymentVerified']:gaps.append('支付与成交凭据待核')
+            gaps.extend(report_gaps(daily.get(date), date, d['orders'], recorded_refund, len(refund_orders[date]),
+                                    payment_verified=d['paymentVerified']))
             if date in partial and '交易日报待补采' not in gaps:
                 gaps.append('交易日报待补采')
         adjustment=care.get('adjustments',{}).get(date,{})

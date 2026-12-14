@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from profit_store import cash
+from payment_reconciliation import matches as payment_matches
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 
@@ -61,7 +62,7 @@ def report(trade):
     return raw if isinstance(raw, dict) else {}
 
 
-def report_gaps(trade, day, orders, refund, refund_orders):
+def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=False):
     raw = report(trade)
     gaps = []
     if raw.get('stateDate', day) != day or yuan(raw.get('payOrdrAmt')) is None:
@@ -69,7 +70,7 @@ def report_gaps(trade, day, orders, refund, refund_orders):
     paid_orders = count(raw.get('payOrdrCnt'))
     if paid_orders is None:
         gaps.append('支付单数待核')
-    elif paid_orders != orders:
+    elif paid_orders != orders and not payment_verified:
         gaps.append(f'支付 {paid_orders} 单，明细 {orders} 单')
     reported = yuan(raw.get('sucRfOrdrAmt1d'))
     if reported is None:
@@ -123,7 +124,13 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append(f'{missing} 件缺成本')
     if missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
-    if not sales and (not imported('orders') or paid_orders != 0):
+    payment=(inc or {}).get('paymentProof')
+    explained=bool(payment and day<today and not (inc or {}).get('unknown') and inc.get('paymentVerified') is True
+                   and valid_coverage(coverage.get(('daily',day)),1) and imported('orders')
+                   and len(orders)==len(sales) and all(orders) and raw.get('stateDate',day)==day
+                   and payment_matches(payment,paid_orders,yuan(raw.get('payOrdrAmt')),len(orders),income))
+    if payment and not explained:gaps.append('支付与成交凭据待核')
+    if not sales and (not imported('orders') or (paid_orders != 0 and not explained)):
         income = cost = None
 
     if not imported('refunds'):
@@ -141,7 +148,8 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
             refund -= coupon
         else:
             gaps.append('退款与退券金额待核')
-    gaps.extend(report_gaps(trade, day, len(orders), refund, len({r['sn'] for r in refunds})))
+    gaps.extend(report_gaps(trade, day, len(orders), refund, len({r['sn'] for r in refunds}),
+                            payment_verified=explained))
     if not refunds and (not imported('refunds') or reported != 0):
         refund = None
 
@@ -173,6 +181,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
 
     profit = None if gaps else income - cost - refund - spend - fee - (other or 0)
     return dict(day=day, income=income, cost=cost, refund=refund, spend=spend, orders=len(orders),
+                paymentVerified=explained,paymentProof=payment,
                 fee=fee, fee_source=fee_source, spend_source=inc.get("spend_source") if inc else None, other=other, profit=profit, estimated=False,
                 refund_coupon=coupon,appeal=(inc or {}).get('appeal'),recovery=(inc or {}).get('recovery'),extra=(inc or {}).get('extra'),
                 gaps=list(dict.fromkeys(gaps)))

@@ -224,3 +224,7 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 `/desk/v1/decisions` 的店铺 `insights` 保持原有编号。第 26 项的 `peer.rows` 提供日期、指标、店铺、同层均值、优秀值和采集时间，成交转化率为小数。第 27 项的 `competition.rows` 含标题、分计展示价、热度和品类匹配标志。查看 `outsidePeriod` 判断选期外快照，缺失与零分开。
 
 店铺摘要以成功日返回 `refundCases`、`debited`、`refundCoupon`、`refundPending`。以资金日返回 `cashRefund`、`cashRefundCoupon`、`shippingCompensation`、`cashback`、`subsidy` 和 `experienceFee`。金额用分，未核实保留 null。整单退券明细 `ordercoupons` 用于追溯，已包含在资金日退券，切勿再减一次。
+
+## 支付与成交核对
+
+单店经营概览的 `days[].payment` 和「支付与成交核对」表使用同店、同日的[支付凭据](PAYMENT_EVIDENCE.md)。`reportedAmount` 为交易日报支付额，`paidAmount` 为按支付日去重的订单合计，`amountDelta` 按明细减日报计算，单位均为分。对应单数为 `reportedOrders`、`paidOrders`、`orderDelta`。任意一侧缺失时相应差额为 `null`。只在 `verified` 为真时展示跨日分流，不得将摘要的支付单数作为当天成交单数。商品流量表在原列后增加订单支付件数、支付日差异和核验说明。商品未披露且无对应交易时保留空值。

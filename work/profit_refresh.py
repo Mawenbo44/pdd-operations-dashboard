@@ -21,7 +21,26 @@ def all_orders_response(response):
             and str(query.get('afterSaleType',0))=='0')
 
 
-def query_orders(page):
+def whole_store(query):
+    """Only the default all-order search can back a compact export dialog."""
+    fixed={'orderType':0,'afterSaleType':0,'remarkStatus':-1,'urgeShippingStatus':-1,
+           'hideRegionBlackDelayShipping':False,'pageNumber':1}
+    if any(query.get(k)!=v for k,v in fixed.items()):return False
+    metadata={'groupStartTime','groupEndTime','pageSize','anti_content','antiContent'}
+    return all(k in fixed or k in metadata or v in ('',None,[]) for k,v in query.items())
+
+
+def full_form(form,requested,confirmed=False):
+    if not (re.search(r'订单状态\s*全部\s*售后状态\s*全部',form) and
+            all(x.strftime('%Y-%m-%d %H:%M') in form for x in requested)):return False
+    labels=('订单编号','商品ID')
+    # Some merchant variants omit blank filters. The downloaded report must
+    # still show both filters explicitly as 全部, and match the list count.
+    if confirmed and not any(k in form for k in labels):return True
+    return all(re.search(k+r'\s*(?:--|全部)(?=\s|$)',form) for k in labels)
+
+
+def query_orders(page,scope=None):
     # Some stores open with this tab active. Selecting it again emits no request.
     # Initial page load can also return several different counts for the same period.
     page.get_by_text('全部订单(近3个月)',exact=True).last.click(timeout=12000)
@@ -31,6 +50,7 @@ def query_orders(page):
     response=pending.value
     if not response.ok:raise ValueError('全店订单列表请求未成功')
     query=response.request.post_data_json
+    if scope is not None:scope['whole']=whole_store(query)
     expected=response.json()['result']['totalItemNum']
     if type(expected) is not int or expected<0:raise ValueError('全店笔数不符')
     def when(value):
@@ -116,20 +136,17 @@ def _refresh(shop,step):
    notice=o.locator('[data-testid="beast-core-modal"]:visible [data-testid*="close"]:visible')
    if notice.count()==1: notice.first.click(timeout=3000)
    step[0]='核对全店订单列表笔数'
-   expected,requested=query_orders(o)
+   scope={}
+   expected,requested=query_orders(o,scope)
    step[0]='打开批量导出并核验全店范围'
    click(o,'批量导出')
    o.get_by_text('批量导出订单',exact=True).wait_for()
+   o.wait_for_timeout(750)
    form=o.locator('body').inner_text().split('批量导出订单')[-1]
-   if (not re.search(r'订单状态\s*全部\s*售后状态\s*全部',form)
-           or not all(re.search(k+r'\s*(?:--|全部)',form) for k in ('订单编号','商品ID'))
-           or not all(x.strftime('%Y-%m-%d %H:%M') in form for x in requested)):
+   if not full_form(form,requested,scope.get('whole',False)):
     raise ValueError('请核对订单报表是否为全部状态')
    tip=o.get_by_text('我知道了',exact=True).last
-   o.wait_for_timeout(750)
    if tip.is_visible():tip.click()
-   step[0]='选择对账报表'
-   click(o,'对账报表')
    step[0]='检查订单导出间隔'
    identity()
    with closing(connect(DATA)) as db:
@@ -137,6 +154,11 @@ def _refresh(shop,step):
     if prev and dt.datetime.now(TZ)<next_request(prev[0],ORDER_EXPORT_INTERVAL):
      raise ValueError('等待订单报表导出间隔')
    from business_ledger import mark
+   step[0]='核对支付与成交报表字段'
+   from payment_export import select
+   include_payments=select(o)
+   if not include_payments:click(o,'对账报表')
+   identity()
    mark(DATA,int(mid),'order_request','ok','')
    step[0]='等待平台生成报表'
    try:
@@ -171,6 +193,15 @@ def _refresh(shop,step):
    step[0]='核对并保存订单实收'
    save_orders(orders,lo,hi,int(mid))
    mark(DATA,int(mid),'order_window','ok','')
+   if include_payments and orders and all('支付时间' in r for r in orders):
+    try:
+     from payment_evidence import save
+     save(DATA,int(mid),orders,lo,hi)
+     mark(DATA,int(mid),'payment_export','ok','')
+    except (ValueError,KeyError,ArithmeticError):
+     mark(DATA,int(mid),'payment_export','error','支付证据不完整，已保留原凭据。')
+   else:
+    mark(DATA,int(mid),'payment_export','unavailable','未取得支付时间列，支付与成团差异继续待核。')
   finally:
    for p in reversed(pages):
     try:p.close()

@@ -12,6 +12,7 @@ import aftercare
 import business_ledger as ledger
 import ad_ledger
 import order_evidence
+import receivable_check
 import traffic
 import collection_report
 from refund_links import reconcile,order_vouchers,verified_order_ids
@@ -160,6 +161,7 @@ class DailyEvidence(unittest.TestCase):
             self.db.execute("insert into bills values(1,'b',?,'a',-100,'退款','退款','','{}')",(self.day,))
         self.assertIsNone(self.build(0,0)[11])
         self.assertFalse(self.available['debits'])
+        self.assertTrue(self.available['unmatchedRefundPosting'])
         self.assertIn('未见对应成功售后',self.tables['cash']['rows'][0][9])
         self.assertIn('未见对应成功售后',self.tables['orders']['rows'][0][10])
 
@@ -221,3 +223,9 @@ class DailyEvidence(unittest.TestCase):
         self.assertEqual(len(self.tables['exceptions']['rows']),2)
         self.assertTrue(all(row[7] is None for row in self.tables['returns']['rows']))
         self.assertEqual(self.tables['pending']['rows'][0][10],615)
+        self.assertEqual(receivable_check.candidates(self.db,1,self.day),
+                         {r[1]:r[0] for r in self.tables['pending']['rows']})
+        with self.db:self.db.execute("update parts set received=385 where mid=1 and sn='a'")
+        self.build(330,1)
+        self.assertFalse(self.tables['pending']['rows'])
+        self.assertFalse(receivable_check.candidates(self.db,1,self.day))

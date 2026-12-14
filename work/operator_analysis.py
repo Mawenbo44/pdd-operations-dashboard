@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from business_ledger import TZ
-from decisions import DAY, cash, delta, div, rate, groups, total
+from decisions import DAY, cash, delta, div, rate, groups, total, verified_payment
 import decision_book as book
 import decision_cohorts as cohorts
 import market_reference
@@ -22,7 +22,7 @@ RULES = {
     4:('规格贡献','products.variants','商品运营','缺成本、退款或推广分摊时暂停扩量。'),
     5:('可售量','products.stock','仓库','在途与活动锁库存未核实前不增加采购。'),
     6:('活动价格','products.items','活动运营','对照组每单贡献下降即暂停扩大让利。'),
-    7:('访客成交','traffic.trend','运营','入口或活动变化时重做分组对照。'),
+    7:('访客支付','traffic.trend','运营','入口或活动变化时重做分组对照。'),
     8:('商品流量','traffic.traffic','商品运营','商品访客覆盖不全时停止全店外推。'),
     9:('净投产','ads.attribution','投手','未分摊消耗或增量贡献待核时不追加预算。'),
     10:('消耗差异','ads.ads','投手','返款、跨期归因未拆开时不按单品调预算。'),
@@ -34,7 +34,7 @@ RULES = {
     16:('资金','funds.balance','财务','未核付款期限和冻结原因时不作调拨建议。'),
     17:('覆盖','health.daily','数据负责人','缺日报时不以零值决策。'),
     18:('营业状态与复售','products.stock','店主','可购状态确认前，暂缓扩量、补货与降价实验。'),
-    19:('支付与成交错位','sales.dailySales','运营','没有完整支付批次和结果时，不推算流失率。'),
+    19:('支付与成团核对','sales.payments','运营','缺少支付时间或结果时不推算流失，未成交退款不计售后损失。'),
     20:('发货前快速退款','returns.returns','售后','退款改善但有效发货或贡献恶化时停止扩大。'),
     21:('双件优惠门槛','products.items','履约负责人','两种门槛结论不同或分包不明时，不改活动价。'),
     22:('推广归因与加投','ads.attribution','投手','未核归因、毛利或触及预算上限时暂停加投。'),
@@ -162,6 +162,57 @@ def receipt_bridge(before,after):
     return dict(change=change,effects=effects,sku=focus[1],largest=diffs[focus],detail=note)
 
 
+def payment_card(add,days,n):
+    valid=[d for d in sorted(days) if days[d]['available'].get('trade') and verified_payment(days[d])]
+    pending=[d for d in sorted(days) if d not in valid]
+    coverage=f'全店 · 双向核实 {len(valid)}/{n} 天'
+    basis='按支付日追到成团或未成交退款，按成交日反查原支付日。未成交退款不计售后损失。'
+    review='下次同步复查待成交结果，比较相同星期、相同活动条件下的支付后成团情况。'
+    note=''
+    amounts=[d for d in pending if (days[d].get('payment') or {}).get('amountDelta')]
+    audit_action=''
+    if amounts:
+        same_count=sum(days[d]['payment']['orderDelta']==0 for d in amounts)
+        date=max(amounts,key=lambda d:abs(days[d]['payment']['amountDelta']))
+        p=days[date]['payment']
+        counts=('支付单数待核' if p['orderDelta'] is None else f'支付单数均为 {p["paidOrders"]} 单'
+                if p['orderDelta']==0 else f'日报 {p["reportedOrders"]} 单，支付明细 {p["paidOrders"]} 单')
+        note=(f'{len(amounts)} 天支付金额待核，其中 {same_count} 天支付单数相符。'
+              f'金额差异最大日 {date}，{counts}，日报支付额 {cash(p["reportedAmount"])}，'
+              f'按支付时间订单合计 {cash(p["paidAmount"])}，明细减日报 {delta(p["amountDelta"])}。'
+              '差额原因待核，不补差入账。')
+        audit_action=(f'先按支付时间核对 {date} 的订单清单，逐单复核用户实付、优惠券与平台优惠，'
+                      '确认日报金额口径后再判断。')
+    elif pending:
+        date=max(pending,key=lambda d:sum((days[d].get('payment') or {}).get(k) or 0
+                                         for k in ('pending','other','missingPayment')))
+        p=days[date].get('payment') or {}
+        counts='、'.join(f'{label} {p[k]} 单' for k,label in (
+            ('pending','待成交'),('other','状态未知'),('missingPayment','成交缺支付时间')) if p.get(k))
+        note=f'{date} '+(counts or p.get('reason') or '支付时间或成交明细待补采')+'，暂不解释该日差额。'
+    if not valid:
+        add(19,basis,audit_action or '核对含支付时间的官方订单报表，等待支付日报和成交明细都核实后再判断。',review,
+            status='待核',sample=coverage,fact='尚无完整核实的支付批次，支付与成交单数之差不能视为流失。',
+            evidence=note+'未成交退款不计售后损失。')
+        return
+    def count(key):return sum(days[d]['payment'][key] for d in valid)
+    paid=sum(days[d]['reportedOrders'] for d in valid)
+    deals=sum(days[d]['detailOrders'] for d in valid)
+    same,later,prior,returned=map(count,('sameDay','laterDeals','priorPaid','noDealRefunds'))
+    fact=(f'仅已核 {len(valid)} 天，支付 {paid} 单，其中当日成团 {same} 单、后续成团 {later} 单、'
+          f'未成交退款 {returned} 单。按成交日共 {deals} 单，其中以前支付、本日成团 {prior} 单。')
+    evidence='未成交退款不计售后损失。'+note
+    action='跨日成团按实际成交日核实订单实收，不按支付与成交的单数差调整预算。'
+    if returned:
+        peak=max(valid,key=lambda d:days[d]['payment']['noDealRefunds'])
+        sample=days[peak]
+        evidence+=(f'{peak} 未成交退款最多，{sample["payment"]["noDealRefunds"]}/{sample["reportedOrders"]} 单。'
+                   '需核对活动条件和等待时长，不能据此确定原因。')
+        action=f'先抽查 {peak} 的未成交退款，按活动入口核对拼团时限和取消时间，暂不将退款单数折算成损失。'
+    add(19,basis,audit_action or action,review,status='待核' if len(valid)!=n else '关注' if returned else '稳定',
+        sample=coverage,fact=fact,evidence=evidence)
+
+
 def extend(report,folder,mid,info,items,stock,question=''):
     today=date.fromisoformat(info['today'])
     start,end=map(date.fromisoformat,(report['first'],report['last']))
@@ -201,16 +252,7 @@ def extend(report,folder,mid,info,items,stock,question=''):
             proof+=f'截至 {hi}，前后各21天访客 {pair("uv")} 人次，成交 {pair("detailOrders")} 单。'
     add(18,'当前快照无法回溯历史上架时间。',action,'下次同步复核完整商品数和实际可购性。',status='关注' if hold else '稳定',
         sample='最新状态 · '+profile['state'],fact=reason+'。'+proof,evidence='经营目标为'+profile['goal']+'。库存数量不能证明买家可下单。')
-    paired=[d for d in sorted(good) if days[d]['available'].get('trade') and type(days[d].get('reportedOrders')) is int]
-    if paired:
-        worst=max(paired,key=lambda d:abs(days[d]['reportedOrders']-days[d]['detailOrders']))
-        mismatch=sum(days[d]['reportedOrders']!=days[d]['detailOrders'] for d in paired)
-        add(19,'全店支付日与成交日分列。','按差异最大日抽查跨日成团和支付后取消，导入完整支付事件前不折算流失。',
-            '按同一批支付订单追到最终状态。',sample=f'全店 {len(paired)}/{n} 天',status='关注' if mismatch else '稳定',
-            fact=f'{len(paired)} 天中 {mismatch} 天笔数不同，日报支付 {sum(days[d]["reportedOrders"] for d in paired)} 笔，订单成交 {sum(days[d]["detailOrders"] for d in paired)} 笔。',
-            evidence=f'{worst} 支付 {days[worst]["reportedOrders"]} 笔、成交 {days[worst]["detailOrders"]} 笔。两者并非同一批订单。')
-    else:
-        add(19,'按日对齐两种报表。','核实正式订单与支付日报。','补齐后复核业务日期。',sample='全店')
+    payment_card(add,days,n)
     matched={}
     if rows and start<=today-21*DAY:
         try:

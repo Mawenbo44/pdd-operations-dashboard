@@ -75,6 +75,39 @@ class RefundProfit(unittest.TestCase):
         self.assertNotIn(prior,rows)
         self.assertEqual((rows[self.a]['refund'],rows[self.a]['other'],rows[self.a]['refundGap']),(0,319,False))
 
+    def test_unproved_older_or_not_yet_closed_refund_cannot_clear_a_posted_debit(self):
+        self.bill('p',self.b,-100)
+        today=dt.datetime.now(ledger.TZ).date()
+        for day in (str(today-dt.timedelta(days=95)),str(today)):
+            with self.subTest(day=day):
+                with self.db:
+                    self.db.execute("insert or replace into p_ref values(1,'r','a','退款成功',?,100,'退款')",(day,))
+                inc,selected=self.results()
+                self.assertTrue(inc[self.b]['refundGap'])
+                for rows in (inc,selected):
+                    self.assertIsNone(rows[self.b]['refund'])
+                    self.assertIsNone(rows[self.b]['profit'])
+                    self.assertEqual(rows[self.a]['profit'],0)
+
+    def test_live_only_debits_use_completion_dates_and_consume_each_case_once(self):
+        cache=dict(mid=1,stamp=ledger.stamp(),since=self.a,through=self.c,
+                   order_days=self.days,refund_days=self.days,bill_days=self.days,sales={},
+                   refunds={'r':[self.b,self.b,'a',100,'退款成功']},
+                   bills={'later':[self.c,'a',-100,'退款','退款',''],
+                          'earlier':[self.a,'a',-100,'退款','退款','']})
+        self.report(self.b,100,1)
+        for reverse in (False,True):
+            if reverse:cache['bills']=dict(reversed(list(cache['bills'].items())))
+            days=incremental_profit.summarize(cache,self.db)
+            self.assertTrue(days[self.a]['refundGap'])
+            self.assertIsNone(days[self.a]['profit'])
+            self.assertEqual(days[self.b]['profit'],-100)
+            self.assertEqual(days[self.c]['profit'],0)
+        cache['bills']['earlier'][0]=self.b
+        days=incremental_profit.summarize(cache,self.db)
+        self.assertEqual(days[self.b]['profit'],-100)
+        self.assertTrue(days[self.c]['refundGap'])
+
     def test_shipping_compensation_and_appeal_follow_their_own_posting_days(self):
         self.case('r',self.a,300)
         self.report(self.a,300,1)

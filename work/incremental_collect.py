@@ -156,22 +156,35 @@ def windows(days):
         yield start,end
 
 
+def confirmed_day(r):
+    from profit_import import UNDATED
+    stamp=r.get('confirm_time')
+    if r['pay_status'] not in (2,4) or r.get('order_status_str') in UNDATED:
+        require(not stamp, '成交时间与订单状态冲突')
+        return None
+    day=day_of(stamp)
+    require(day_of(r['order_time'])<=day,'成团早于下单')
+    return day
+
+
 def collect_orders(cdp,cache,start,end):
+    # recentOrderList filters by order creation, even though the query
+    # fields are named groupStartTime/groupEndTime. Include the prior day
+    # for overnight groups, then account strictly on the confirmation day.
+    low=start-dt.timedelta(days=1)
     orders = merchant_pages(cdp,'/mangkhut/mms/recentOrderList',
         dict(orderType=0,afterSaleType=0,remarkStatus=-1,urgeShippingStatus=-1,
-             groupStartTime=midnight(start),groupEndTime=min(int(time.time()),midnight(end)+86399),
+             groupStartTime=midnight(low),groupEndTime=min(int(time.time()),midnight(end)+86399),
              hideRegionBlackDelayShipping=False),'pageItems','totalItemNum','order_sn',20)
     quick = {r['sn']:r for r in cache.get('quick',[])}
     sales = {}
     for sn,r in orders.items():
         stamp = r['order_time']
+        require(str(low)<=day_of(stamp)<=str(end),'下单日期超出区间')
         quick[sn] = dict(sn=sn,ordered=dt.datetime.fromtimestamp(stamp/1000 if stamp>10**12 else stamp,TZ).isoformat(timespec='seconds'),
                          goods=r.get('goods_name'),spec=r.get('spec'),qty=r.get('goods_number'),status=r.get('order_status_str'))
-        if r['pay_status'] not in (2,4):
-            require(not r.get('confirm_time'), '成交记录含未识别付款状态')
-            continue
-        day = day_of(r['confirm_time'])
-        require(str(start)<=day<=str(end), '成交日期超出区间')
+        day=confirmed_day(r)
+        if not day or not str(start)<=day<=str(end):continue
         keys = ('goods_amount','shipping_amount','merchant_discount')
         amount = None
         if all(type(r.get(k)) is int for k in keys) and not (r.get('extraGoodsList') or r.get('supplementItems')):
@@ -216,7 +229,8 @@ def collect_refunds(cdp,cache,start,end):
 def collect_bills(port,mid,cache,start,end):
     bills = read_bills(port,mid,start,end)
     require(all(k in bills for k,v in cache['bills'].items() if str(start)<=v[0]<=str(end)), '已入账记录缺失')
-    require(all(k not in cache['bills'] or cache['bills'][k][0]==r[0] for k,r in bills.items()),'账单日期变化')
+    require(all(k not in cache['bills'] or tuple(cache['bills'][k][:3])==tuple(r[:3])
+                for k,r in bills.items()),'账单日期、关联订单或金额变化')
     cache['bills'].update(bills)
 
 
