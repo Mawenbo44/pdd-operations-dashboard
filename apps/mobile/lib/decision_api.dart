@@ -21,7 +21,7 @@ class Scope {
   final List<String> ids;
   final String first, last;
   Scope(List<String> shops, this.first, this.last)
-      : ids = List.unmodifiable(shops) {
+    : ids = List.unmodifiable(shops) {
     if (ids.isEmpty ||
         ids.toSet().length != ids.length ||
         ids.any((s) => !RegExp(r'^[a-f0-9]{32}$').hasMatch(s))) {
@@ -32,14 +32,18 @@ class Scope {
     if (iso(start) != first ||
         iso(end) != last ||
         end.isBefore(start) ||
-        end.difference(start).inDays >= 90) throw ArgumentError('日期范围无效');
+        end.difference(start).inDays >= 90)
+      throw ArgumentError('日期范围无效');
   }
 
   factory Scope.recent(List<String> ids, DateTime now, {int days = 7}) {
     final cn = now.toUtc().add(const Duration(hours: 8));
     final midnight = DateTime.utc(cn.year, cn.month, cn.day);
-    return Scope(ids, iso(midnight.subtract(Duration(days: days))),
-        iso(midnight.subtract(const Duration(days: 1))));
+    return Scope(
+      ids,
+      iso(midnight.subtract(Duration(days: days))),
+      iso(midnight.subtract(const Duration(days: 1))),
+    );
   }
   String get range =>
       first == last ? brief(first) : '${brief(first)} – ${brief(last)}';
@@ -51,9 +55,10 @@ void check(bool ok) {
 
 String money(int? cents, {bool delta = false}) {
   if (cents == null) return '待核';
-  final digits = (cents.abs() ~/ 100)
-      .toString()
-      .replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},');
+  final digits = (cents.abs() ~/ 100).toString().replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+$)'),
+    (m) => '${m[1]},',
+  );
   final sign = cents < 0 ? '−' : (delta && cents > 0 ? '+' : '');
   return '$sign¥$digits.${(cents.abs() % 100).toString().padLeft(2, '0')}';
 }
@@ -73,20 +78,25 @@ class Finding {
       target,
       query;
   final int? impact;
+  final String owner, stop;
+  final int priority;
   Finding(this.shop, this.label, Json data)
-      : id = data['id'],
-        name = data['name'],
-        status = data['status'],
-        fact = data['fact'],
-        action = data['action'],
-        checkText = data['check'],
-        basis = data['basis'],
-        evidence = data['evidence'] ?? '',
-        sample = data['sample'] ?? '',
-        target = data['target'],
-        query = data['query'] ?? '',
-        impact = data['impact'] {
-    check(shop == null ? id == 1 : (id >= 2 && id <= 17));
+    : owner = data['owner'] ?? '',
+      stop = data['stop'] ?? '',
+      priority = data['priority'] ?? 60,
+      id = data['id'],
+      name = data['name'],
+      status = data['status'],
+      fact = data['fact'],
+      action = data['action'],
+      checkText = data['check'],
+      basis = data['basis'],
+      evidence = data['evidence'] ?? '',
+      sample = data['sample'] ?? '',
+      target = data['target'],
+      query = data['query'] ?? '',
+      impact = data['impact'] {
+    check(shop == null ? id == 1 : (id >= 2 && id <= 29));
     check(const ['待核', '关注', '增长', '稳定', '样本不足'].contains(status));
   }
 }
@@ -95,24 +105,29 @@ class ShopReport {
   final String id, label, priorFirst, priorLast;
   final String? stamp;
   final List<Finding> cards;
+  final Json? book;
   final Map<String, int?> current, prior;
   static Map<String, int?> metrics(Json row) => {
-        for (final key in ['income', 'gmv', 'profit']) key: row[key] as int?,
-      };
+    for (final key in ['income', 'gmv', 'profit']) key: row[key] as int?,
+  };
   ShopReport(Json row, Scope scope)
-      : id = row['id'],
-        label = row['label'],
-        stamp = row['stamp'],
-        priorFirst = row['priorFirst'],
-        priorLast = row['priorLast'],
-        current = metrics(row['totals']['current']),
-        prior = metrics(row['totals']['prior']),
-        cards = [
-          for (final c in row['cards']) Finding(row['id'], row['label'], c)
-        ] {
-    check(scope.ids.contains(id) &&
-        row['first'] == scope.first &&
-        row['last'] == scope.last);
+    : id = row['id'],
+      label = row['label'],
+      stamp = row['stamp'],
+      priorFirst = row['priorFirst'],
+      priorLast = row['priorLast'],
+      current = metrics(row['totals']['current']),
+      prior = metrics(row['totals']['prior']),
+      book = row['book'] as Json?,
+      cards = [
+        for (final c in [...row['cards'], ...?row['insights']])
+          Finding(row['id'], row['label'], c),
+      ] {
+    check(
+      scope.ids.contains(id) &&
+          row['first'] == scope.first &&
+          row['last'] == scope.last,
+    );
     check(cards.map((c) => c.id).toSet().length == cards.length);
   }
 }
@@ -126,23 +141,27 @@ class Report {
   final Finding comparison;
   final String asOf;
   Report(this.scope, Json data)
-      : shops = [for (final s in data['shops']) ShopReport(s, scope)],
-        missing = [
-          for (final s in data['missing'])
-            (
-              id: s['id'] as String,
-              label: s['label'] as String,
-              reason: s['reason'] as String
-            )
-        ],
-        asOf = data['asOf'],
-        comparison = Finding(null, '多店对比', data['comparison']) {
+    : shops = [for (final s in data['shops']) ShopReport(s, scope)],
+      missing = [
+        for (final s in data['missing'])
+          (
+            id: s['id'] as String,
+            label: s['label'] as String,
+            reason: s['reason'] as String,
+          ),
+      ],
+      asOf = data['asOf'],
+      comparison = Finding(null, '多店对比', data['comparison']) {
     final returned = [...shops.map((s) => s.id), ...missing.map((s) => s.id)];
-    check(data['version'] == 1 &&
-        data['selected'] == scope.ids.length &&
-        data['covered'] == shops.length);
-    check(returned.length == scope.ids.length &&
-        returned.toSet().containsAll(scope.ids));
+    check(
+      data['version'] == 1 &&
+          data['selected'] == scope.ids.length &&
+          data['covered'] == shops.length,
+    );
+    check(
+      returned.length == scope.ids.length &&
+          returned.toSet().containsAll(scope.ids),
+    );
   }
 
   // Only aggregate server-provided integers for a complete cohort.
@@ -176,6 +195,7 @@ class Report {
     final indexed = all.indexed.toList();
     indexed.sort((left, right) {
       final a = left.$2, b = right.$2;
+      if (a.priority != b.priority) return a.priority.compareTo(b.priority);
       final r = rank.indexOf(a.status).compareTo(rank.indexOf(b.status));
       if (r != 0) return r;
       if (home) {
@@ -195,7 +215,8 @@ class Report {
     final seen = <Object>{};
     return _ordered(home: true)
         .where((c) {
-          if (c.status == '稳定' || c.status == '样本不足') return false;
+          if (c.status == '稳定' || c.status == '样本不足' || c.priority >= 100)
+            return false;
           if (c.status == '待核') {
             if ([4, 12, 13].contains(c.id)) return seen.add('cost');
             if ([9, 10].contains(c.id)) return seen.add('ads');
@@ -213,41 +234,49 @@ class Answer {
   final String text, provider, model, mode, reason, first, last;
   final List<Source> sources;
   Answer(Scope scope, Json data)
-      : text = data['answer'],
-        provider = data['provider'],
-        model = data['model'],
-        mode = data['mode'],
-        reason = data['reason'] ?? '',
-        first = data['first'],
-        last = data['last'],
-        sources = [
-          for (final s in data['sources'])
-            (
-              shop: s['shop'] as String?,
-              scene: s['scene'] as int,
-              title: s['title'] as String,
-              target: s['target'] as String
-            )
-        ] {
-    check(data['version'] == 1 &&
-        ['local', 'deepseek', 'openai'].contains(provider));
+    : text = data['answer'],
+      provider = data['provider'],
+      model = data['model'],
+      mode = data['mode'],
+      reason = data['reason'] ?? '',
+      first = data['first'],
+      last = data['last'],
+      sources = [
+        for (final s in data['sources'])
+          (
+            shop: s['shop'] as String?,
+            scene: (s['detailScene'] ?? s['scene']) as int,
+            title: s['title'] as String,
+            target: s['target'] as String,
+          ),
+      ] {
+    check(
+      data['version'] == 1 &&
+          ['local', 'deepseek', 'openai'].contains(provider),
+    );
     check(['standard', 'deep', 'auto'].contains(mode));
     for (final s in sources) {
-      check(s.shop == null
-          ? s.scene == 1
-          : scope.ids.contains(s.shop) && s.scene >= 2 && s.scene <= 17);
+      check(
+        s.shop == null
+            ? s.scene == 1
+            : scope.ids.contains(s.shop) && s.scene >= 2 && s.scene <= 29,
+      );
     }
-    check(iso(DateTime.parse(first)) == first &&
-        iso(DateTime.parse(last)) == last &&
-        first.compareTo(last) <= 0);
+    check(
+      iso(DateTime.parse(first)) == first &&
+          iso(DateTime.parse(last)) == last &&
+          first.compareTo(last) <= 0,
+    );
   }
   Finding? resolve(Report report, Source source) {
     if (first != report.scope.first || last != report.scope.last) return null;
     return report.all
-        .where((f) =>
-            f.id == source.scene &&
-            f.shop == source.shop &&
-            f.target == source.target)
+        .where(
+          (f) =>
+              f.id == source.scene &&
+              f.shop == source.shop &&
+              f.target == source.target,
+        )
         .firstOrNull;
   }
 }
@@ -256,7 +285,7 @@ class DecisionApi {
   final Transport send;
   final Set<String> _allowed;
   DecisionApi(this.send, Iterable<String> authorizedIds)
-      : _allowed = Set.unmodifiable(authorizedIds);
+    : _allowed = Set.unmodifiable(authorizedIds);
 
   void _authorize(Scope scope) {
     if (!_allowed.containsAll(scope.ids)) throw StateError('请重新选择有权限的店铺');
@@ -264,13 +293,33 @@ class DecisionApi {
 
   Future<Report> load(Scope scope) async {
     _authorize(scope);
-    final uri = Uri(path: '/desk/v1/decisions', queryParameters: {
-      'shop': scope.ids,
-      'from': scope.first,
-      'to': scope.last,
-    });
-    return Report(scope,
-        await send(DeskRequest(uri)).timeout(const Duration(seconds: 20)));
+    final uri = Uri(
+      path: '/desk/v1/decisions',
+      queryParameters: {
+        'shop': scope.ids,
+        'from': scope.first,
+        'to': scope.last,
+      },
+    );
+    return Report(
+      scope,
+      await send(DeskRequest(uri)).timeout(const Duration(seconds: 60)),
+    );
+  }
+
+  Future<void> record(ShopReport shop, Json fields) async {
+    if (!_allowed.contains(shop.id) || shop.book == null) {
+      throw StateError('请重新选择店铺');
+    }
+    final data = await send(
+      DeskRequest(Uri(path: '/desk/v1/action'), {
+        ...fields,
+        'shop': shop.id,
+        'revision': shop.book!['revision'],
+        'mall': shop.book!['mall'],
+      }),
+    ).timeout(const Duration(seconds: 30));
+    check(data['revision'] == shop.book!['revision'] + 1);
   }
 
   Future<({bool standard, bool deep})> capabilities() async {
@@ -280,8 +329,12 @@ class DecisionApi {
     return (standard: data['standard'] == true, deep: data['deep'] == true);
   }
 
-  Future<Answer> ask(Scope scope, String question, String mode,
-      {String? previous}) async {
+  Future<Answer> ask(
+    Scope scope,
+    String question,
+    String mode, {
+    String? previous,
+  }) async {
     _authorize(scope);
     final q = question.trim();
     if (q.isEmpty ||
@@ -299,6 +352,8 @@ class DecisionApi {
       if (previous != null) 'previous': previous,
     });
     return Answer(
-        scope, await send(request).timeout(const Duration(seconds: 90)));
+      scope,
+      await send(request).timeout(const Duration(seconds: 90)),
+    );
   }
 }

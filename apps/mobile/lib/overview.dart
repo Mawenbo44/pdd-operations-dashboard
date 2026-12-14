@@ -303,7 +303,9 @@ Future<bool?> showFinding(BuildContext context, Finding c) =>
                         ('数据依据', c.evidence),
                         ('统计口径', c.basis),
                         ('相关对象', c.query),
+                          ('执行人', c.owner),
                         ('建议动作', c.action),
+                          ('停止条件', c.stop),
                         ('复核方法', c.checkText)
                       ])
                         if (value.isNotEmpty) ...[

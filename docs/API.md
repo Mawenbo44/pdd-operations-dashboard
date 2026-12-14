@@ -130,7 +130,18 @@
 
 `mode` 支持 `auto`、`standard`、`deep`，可选 `from`、`to` 和 `previous`。问题里明确的今天、昨天、近 7 天或近 30 天可覆盖筛选日期，客户端应显示实际返回的 `first` 和 `last`。响应含 `version`、`mode`、`provider`、`model`、`answer`、`reason`、`sources`。每条来源包含 `shop`（跨店为 `null`）、`scene`、`title` 和 `target`。回复只按纯文本展示。`provider=local` 表示本地分析，不代表模型调用成功。模型不可用、限流、范围不完整或今日未结时保留本地依据，禁止自动切换到另一计费模型。
 
-[路线图](ROADMAP.md)中的认领、试验、执行和效果复核仍属后续阶段。当前接口不支持改价、投放或写入账目。
+单店扩展 `insights` 提供 18 到 28 号判断，食糖相关店铺另有 29 号。卡片增加 `priority`、`owner`、`stop`，数值小者优先，100 不进入首屏推荐。`hold` 表示暂缓增长实验。`book` 含 `mall`、`revision`、`profile`、进行中的行动、最近 12 个结束行动、最近 100 条观察记录。来源保留旧 `scene`，新端优先取 `detailScene`，可读取 `query`。支持近 N 天、上月、上周、月份、完整 ISO 日期与上轮追问。
+
+`POST /desk/v1/action` 使用同源 JSON 与 `X-Dashboard: sync`，最多 8192 字节。必填 shop、mall、revision、op。服务端校验空间、登记与店铺号，比较最新版本。成功返回新版本，失败时先刷新。
+
+| op | 角色 | 主要字段 |
+| --- | --- | --- |
+| profile | 店主 | state、goal、resume、budget、loss。后两项可为 null，单位分 |
+| observe / withdraw | 店主 | kind、source、sku、day、match、value。价格按分，百分率按基点。撤回用 id |
+| plan | 店主或运营 | scene、owner、title、metric、direction、target、stopRule。目标按分、笔或人次 |
+| review | 店主或运营 | id、status、note。可提前停止，正式复盘需完整观察期 |
+
+只读成员可查看本店记录。系统不会改价、投放或写入账目。
 
 ## 只读 API 试点
 

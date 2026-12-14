@@ -85,6 +85,9 @@ def main():
                 status='error'
             print('忙碌店铺复查',index,status,flush=True)
             if status not in ('ok','partial'):failed=True
+    if now.hour==11 and repair!='review':
+        import market_reference
+        print('公开食糖月报',market_reference.refresh(now.date()),flush=True)
     return int(failed)
 
 

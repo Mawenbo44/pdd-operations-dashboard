@@ -139,6 +139,8 @@ def build(folder,mid,label):
                     report.get('saleTotals',{}).get(row[0])) for row in daily]
     for row in days:
         row['available']=report['availability'][row['day']]
+        proof=report.get('saleTotals',{}).get(row['day'])
+        row['available']['dealEvidence']=bool(proof and proof==(row['detailOrders'],row['income']))
         if row['orderSource'] in ('交易日报','待核'):
             row['available']['orders']=False
         if row['refundPending']:
@@ -270,7 +272,7 @@ def fingerprint(folder):
     return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files))
 
 
-def fetch(folder,mid,label,section,window=None):
+def fetch(folder,mid,label,section,window=None,*,question=''):
     folder=Path(folder).resolve()
     if section=='history':
         from job_history import read
@@ -294,7 +296,9 @@ def fetch(folder,mid,label,section,window=None):
                 import decisions
                 stock=decisions.stock_table(folder,mid)
                 if section=='decisions':
+                    import operator_analysis
                     analysis=decisions.analyze(info,tables,extra['items']['rows'],stock['rows'],window)
+                    operator_analysis.extend(analysis,folder,int(mid),info,extra['items']['rows'],stock['rows'],question)
             if fingerprint(folder)!=sig:
                 if attempt<2:time.sleep(.12*(attempt+1))
                 continue

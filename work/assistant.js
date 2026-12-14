@@ -23,7 +23,7 @@
  function reset(){
   ++turn;limit=0;previous='';send.disabled=false;input.value='';
   turns.innerHTML='<div class="ask-intro"><div class="ask-star">✦</div><h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div>';
-  for(const prompt of ['昨天赚了多少钱？','近7天哪些店铺值得关注？','推广为什么有消耗却没成交？','哪些商品需要补货？','退款实际扣了多少？']){
+  for(const prompt of ['近7天最该先做什么？','上月哪个规格快速退款变化最大？','上月双件每单省3元划算吗？','近30天推广还能加预算吗？','上周的行动达标了吗？']){
    const b=document.createElement('button');b.type='button';b.className='ask-suggest';b.textContent=prompt;
    b.onclick=()=>{input.value=prompt;input.focus()};turns.append(b)
   }
@@ -71,7 +71,7 @@
     btn.onclick=()=>{
      const [page,tab]=r.target.split('.');
      if(!tabs[page]?.[tab]||r.shop&&!ids.includes(r.shop))return;
-     pane.close();go(page,tab,{ids:r.shop?[r.shop]:ids,lo:res.first,hi:res.last})
+     pane.close();go(page,tab,{ids:r.shop?[r.shop]:ids,lo:res.first,hi:res.last,view:r.query||''})
     };
     reply.querySelector('.ask-refs').append(btn)
    })

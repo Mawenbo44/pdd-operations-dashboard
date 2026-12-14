@@ -10,6 +10,27 @@ final scope =
     Scope.recent(ids.take(2).toList(), DateTime.utc(2026, 12, 12, 16));
 
 void main() {
+  test('扩展场景优先级与档案写入范围由服务端确定', () async {
+    final data = demoReport(scope);
+    final first = data['shops'][0];
+    first['book'] = {'mall': '88', 'revision': 5};
+    first['insights'] = [
+      {...first['cards'][0] as Json, 'id': 18, 'priority': 0, 'status': '关注'},
+      {...first['cards'][0] as Json, 'id': 21, 'priority': 100, 'status': '待核'}
+    ];
+    final report = Report(scope, data);
+    expect(report.priorities.first.id, 18);
+    expect(report.priorities.any((f) => f.id == 21), isFalse);
+    final api = DecisionApi((r) async {
+      expect(r.uri.path, '/desk/v1/action');
+      expect(r.body!['shop'], ids.first);
+      expect(r.body!['revision'], 5);
+      expect(r.body!['mall'], '88');
+      return {'revision': 6};
+    }, [ids.first]);
+    await api.record(report.shops.first, {'op': 'plan', 'shop': ids.last});
+    await expectLater(api.record(report.shops.last, {}), throwsStateError);
+  });
   test('北京时间跨日与分单位', () {
     expect(scope.first, '2026-12-06');
     expect(scope.last, '2026-12-12');

@@ -139,6 +139,33 @@ class Gateway(BaseHTTPRequestHandler):
             except (ValueError,KeyError):
                 return self.send_error(400)
             return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
+        if path=='/desk/v1/action':
+            if (self.command!='POST' or role=='viewer' or self.headers.get('Origin')!=ORIGIN
+                    or self.headers.get('X-Dashboard')!='sync'):
+                return self.send_error(403)
+            try:
+                import decision_book
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=8192:return self.send_error(413)
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict):return self.send_error(400)
+                key=body.get('shop')
+                if (not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key)
+                        or not accounts.belongs(key,workspace)):return self.send_error(404)
+                if role!='owner' and body.get('op') not in ('plan','review'):return self.send_error(403)
+                folder=accounts.BASE/key
+                with accounts.account_operation(folder):
+                    row=accounts.get(key)
+                    if row['workspace']!=workspace or row['status']!='ready':return self.send_error(404)
+                    mid=int(row['mall'])
+                    if str(mid)!=str(body.get('mall')):return self.send_error(409)
+                    result=decision_book.change(folder,mid,body,
+                        lambda:merchant_console.fetch(folder,mid,row['label'],'summary'),role)
+                return self.send(200,json.dumps(result),'application/json')
+            except (ValueError,TypeError,KeyError,OverflowError,RecursionError) as exc:
+                msg=str(exc) if type(exc)==ValueError and str(exc).startswith(('请','前','店铺','尚','输入','数值','当前')) else '请核对表单内容'
+                return self.send(400,json.dumps(dict(error=msg)),'application/json')
+            except (sqlite3.Error,OSError):return self.send_error(503)
         if path=='/desk/v1/assistant':
             import shop_assistant
             if self.command=='GET':

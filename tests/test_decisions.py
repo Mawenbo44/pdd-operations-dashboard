@@ -83,6 +83,21 @@ class DecisionTests(unittest.TestCase):
         day['available']['trade']=False
         self.assertIsNone(self.run_report()['totals']['current']['gmv'])
 
+    def test_split_payments_do_not_hide_verified_sales_or_unlock_profit(self):
+        day=self.data['days'][-1]
+        day.update(orders=8,reportedOrders=8,detailOrders=1,profit=None,
+                   gaps=['支付与成交分列'],orderSource='支付与成交分列')
+        day['available'].update(orders=False,dealEvidence=True)
+        report=self.run_report()
+        self.assertEqual(report['totals']['current']['orders'],14)
+        self.assertEqual(report['totals']['current']['income'],7420000)
+        self.assertIsNone(report['totals']['current']['profit'])
+        self.assertIn('毛利',self.cards()[4]['fact'])
+        self.items[-1][10]+=1
+        self.assertEqual(self.cards()[4]['status'],'待核')
+        day['available']['dealEvidence']=False
+        self.assertIsNone(self.run_report()['totals']['current']['income'])
+
     def test_cost_gap_is_local_and_waived_zero_is_not_a_gap(self):
         self.items[-1][11]=None
         self.data['days'][-1].update(profit=None,cost=None,gaps=['SKU 成本或件数待核'])

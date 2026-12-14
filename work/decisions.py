@@ -160,8 +160,13 @@ def analyze(info,tables,items,stock,window=None):
     if info.get('needsLogin'):live+='店铺授权待更新。'
     if sync.get('busy'):live+='同步中，等待更新完成。'
     if sync.get('ok') is False:live+='上次同步有未完成步骤。'
+    early=(hi==str(today-DAY) and today==dt.datetime.now(TZ).date() and dt.datetime.now(TZ).hour<3
+           and not ready([hi],'trade'))
+    if early:
+        live=f'{hi} 日报通常03:00后更新，等05:00采集再核对。'+live
     add(17,'待核' if issues else '关注' if live else '稳定',
         f'核心核验 {covered}/{n} 天，利润可计算 {profit_days}/{n} 天。'+issues,
+        '昨日尚在等待平台发布，先用更早的完整日报。' if early else
         '进入数据来源核实可用渠道，再检查执行历史。' if live and not issues else
         '当前范围完整，保留正常同步频率。' if not issues else None,
         evidence=live+' '.join(f'{d} {notes([d])}' for d in current if notes([d]))[:360],
@@ -170,12 +175,13 @@ def analyze(info,tables,items,stock,window=None):
         return ready(period,'trade') and all(
             db[d]['reportedOrders']==db[d]['orders'] and db[d]['gmv'] is not None for d in period)
     def sales_ok(period):
-        return trade_ok(period) and ready(period,'orders') and all(
-            db[d].get('detailOrders',db[d]['orders'])==db[d]['orders'] for d in period)
+        return all(ready([d],'dealEvidence') or
+                   (trade_ok([d]) and ready([d],'orders') and
+                    db[d].get('detailOrders',db[d]['orders'])==db[d]['orders']) for d in period)
     def exact(period):
         return sales_ok(period) and all(not db[d].get('incomeEstimated') for d in period)
     def profit_ok(period):
-        return exact(period) and ready(period,'ads','refunds','debits','bills') and all(
+        return exact(period) and trade_ok(period) and ready(period,'orders','ads','refunds','debits','bills') and all(
             not db[d]['gaps'] and not db[d].get('estimated') and db[d]['profit'] is not None for d in period)
     def rollup(period):
         checked=trade_ok(period)
@@ -187,11 +193,11 @@ def analyze(info,tables,items,stock,window=None):
             ('uv',ready(period,'traffic')),('buyers',checked),('spend',ready(period,'ads')),
             ('debited',funds and ready(period,'refunds','debits')))}
     stats=dict(current=rollup(current),prior=rollup(previous))
-    if complete and sales_ok(dates):
+    if complete and trade_ok(dates):
         g,g0=pair('gmv')
         q,q0=pair('orders')
-        fact=f'成交 {cash(g)}，较上期 {delta(g-g0)}。订单 {q0} → {q} 笔。'
-        detail=f'成交额 {cash(g0)} → {cash(g)}，单均金额 {cash(div(g0,q0)) if q0 else "不适用"} → {cash(div(g,q)) if q else "不适用"}。'
+        fact=f'日报支付额 {cash(g)}，较上期 {delta(g-g0)}。支付 {q0} → {q} 笔。'
+        detail=f'支付额 {cash(g0)} → {cash(g)}，单均金额 {cash(div(g0,q0)) if q0 else "不适用"} → {cash(div(g,q)) if q else "不适用"}。'
         if q0 and q:
             volume=int(div(g0*(q-q0),q0))
             price=g-g0-volume
@@ -212,7 +218,13 @@ def analyze(info,tables,items,stock,window=None):
         else:few(3,'期间未观察到状态变化。缺少完整支付事件，无法判断未成交流失。')
     def itemset(period):
         selected=[x for x in items if x[0] and period[0]<=x[0]<=period[-1]]
-        if not exact(period) or len({x[1] for x in selected})!=value('orders',period):return None
+        if not exact(period):return None
+        byday=groups(selected,lambda x:x[0])
+        for d in period:
+            lines=byday[d]
+            count=db[d].get('detailOrders',db[d]['orders'])
+            if (len(lines)!=count or len({x[1] for x in lines})!=count
+                    or total(lines,10)!=db[d]['income']):return None
         if any(x[12]=='成交估算' or not x[2] or not x[3] or not x[6] for x in selected):return None
         if total(selected,10)!=value('income',period):return None
         return selected
@@ -299,7 +311,7 @@ def analyze(info,tables,items,stock,window=None):
                 '访客和转化均下降，分别核对流量入口与商品活动。' if u<u0 and drop else
                 '优先排查在售状态和推广入口。' if u<u0 else '优先核对到手价、评价和详情页。' if drop else '保留当前方案，复核增长是否伴随推广成本上升。',
                 evidence=f'买家 {y0} → {y} 人次，本期每次访问平均浏览 {value("pv")/u:.2f} 页。',sample=f'{u} 访客人次')
-    if complete and ready(current,'orders'):
+    if complete and sales_ok(current):
         traffic=rows('traffic')
         eligible=[r for r in traffic if r[2] is not None and r[4] is not None and r[5] is not None]
         buckets=groups(eligible,lambda r:r[1])
@@ -331,7 +343,7 @@ def analyze(info,tables,items,stock,window=None):
             net=value('adNet')
             focus=''
             query=''
-            if not conflict and not un:
+            if not conflict and un==0:
                 ads=groups(rows('adproducts'),lambda r:r[1])
                 if ads:
                     g=max(ads.values(),key=lambda rs:total(rs,4))
@@ -345,7 +357,7 @@ def analyze(info,tables,items,stock,window=None):
                 if value('views',previous) and value('views') and value('clicks',previous) is not None:
                     ctr_drop=value('clicks')*value('views',previous)<value('clicks',previous)*value('views')
                     prior_text+=f'上期点击率 {rate(value("clicks",previous),value("views",previous))}。'
-            add(9,'关注' if net<=0 or net<spend or decline or ctr_drop else '稳定',
+            add(9,'待核' if conflict or un!=0 else '关注' if net<=0 or net<spend or decline or ctr_drop else '稳定',
                 f'消耗 {cash(spend)}，归因净成交 {cash(net)}，净投产 {net/spend:.2f}。',
                 '核对归因窗口与退款，优先看有消耗无净成交的计划。' if net<=0 else
                 '点击率下降，先抽查高消耗商品的展示价格与素材，单独测试一项改动。' if ctr_drop else
@@ -486,5 +498,7 @@ def dashboard(base,workspace,ids,window,fetch):
                 missing.append(dict(id=k,label=label,reason='店铺报表暂不可读，请检查同步和来源'))
         current=visible()
         if any(current.get(k)!=scope[k] for k in ids):raise LookupError('店铺已变化')
-    return dict(version=1,shops=results,missing=missing,comparison=compare(results,missing),
+    comparison=compare(results,missing)
+    comparison.update(owner='店主',stop='若店铺范围或核算口径变化，暂停排名。')
+    return dict(version=1,shops=results,missing=missing,comparison=comparison,
                 selected=len(ids),covered=len(results),asOf=dt.datetime.now(TZ).isoformat(timespec='seconds'))

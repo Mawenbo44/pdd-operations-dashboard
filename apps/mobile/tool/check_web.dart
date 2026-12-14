@@ -38,7 +38,7 @@ Future<void> compareWeb(DeskConnection site, Report report) async {
       'periods': periods,
       'cards': [
         for (final c in report.all)
-          {'id': c.id, 'shop': c.shop, 'status': c.status, 'impact': c.impact},
+          {'id': c.id, 'shop': c.shop, 'status': c.status, 'impact': c.impact, 'priority': c.priority},
       ],
     }),
   );

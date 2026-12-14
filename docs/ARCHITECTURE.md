@@ -90,6 +90,10 @@ Nginx ── 登录与成员服务 ── 成员、邀请、工作空间
 
 ## 经营分析和问答
 
+基础卡片之外，`operator_analysis.py` 分析营业状态、行动优先级和外部对照，`decision_cohorts.py` 根据规格、价格、履约和观察期筛选已核订单。`decision_book.py` 还原商家确认的状态、目标、样本与行动。读请求不建库，写入时使用店铺操作锁并校验归属和版本。
+
+助手按问题解析日期、规格、试算条件。追加查询限定为当次授权范围内的规格排名、成交波动或履约去向，每次提问最多两次同线路调用。校验证据索引和部分数字，仍需人工复核因果。经营档案只向模型提供结构化目标、状态、预算和复盘指标。员工姓名、自由文本计划、复盘备注与手工样本来源不会作为档案发送。
+
 `work/collection_report.py` 为店铺日提供各来源的核验状态。`work/merchant_console.py` 在同一数据版本上组装订单、日表与最新库存。`work/decisions.py` 生成 16 类单店判断和一条固定样本的多店对比。`work/decisions.js` 负责首页优先事项、业务页提示、筛选和下钻。分析读取已采集报表，刷新时按数据版本重算。
 
 `work/shop_assistant.py` 从当前成员可见店铺重新构建依据，不接受浏览器传入的经营结论。常规模式调用 [DeepSeek](https://api-docs.deepseek.com/) 的 `deepseek-flash`，深度模式使用 [OpenAI Responses](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 的 `gpt-6.3-astra`。自动模式按问题长度、涉及主题和分析意图分流。模型输出仅用于说明和建议，引用由服务端生成。

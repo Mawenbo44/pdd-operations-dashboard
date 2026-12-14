@@ -223,9 +223,9 @@ class _AssistantViewState extends State<AssistantView> {
               const SizedBox(height: 18),
               for (final q in [
                 '利润为什么变化？',
-                '推广消耗增加了吗？',
-                '哪些商品需要补货？',
-                '退款主要来自哪些商品？'
+                '近30天推广还能加预算吗？',
+                '上月双件每单省3元划算吗？',
+                '上月哪个规格快速退款变化最大？'
               ])
                 Padding(
                     padding: const EdgeInsets.only(bottom: 8),

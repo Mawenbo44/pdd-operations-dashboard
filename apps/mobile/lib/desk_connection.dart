@@ -173,6 +173,7 @@ class DeskConnection {
     if (![
       '/desk/v1/decisions',
       '/desk/v1/assistant',
+      '/desk/v1/action',
     ].contains(request.uri.path)) {
       throw const DeskError('不支持该操作');
     }

@@ -133,6 +133,15 @@ class Registry(unittest.TestCase):
         self.assertEqual(query('/accounts/data',self.other,'owner'),(200,b'[]'))
         report='/desk/v1/decisions?shop='+self.original
         self.assertEqual(query(report,self.other,'owner')[0],404)
+        endpoint='/desk/v1/action'
+        body=dict(shop=self.original,mall='1',op='profile',revision=0,state='计划暂停',goal='稳销量')
+        for role in ('viewer','operator'):
+            self.assertEqual(query(endpoint,'primary',role,body)[0],403)
+        self.assertEqual(query(endpoint,self.other,'owner',body)[0],404)
+        (self.base/self.original).mkdir(exist_ok=True)
+        self.assertEqual(query(endpoint,'primary','owner',dict(body,mall='7'))[0],409)
+        self.assertEqual(query(endpoint,'primary','owner',body)[0],200)
+        self.assertEqual(query(endpoint,'primary','owner',body)[0],400)
         self.assertEqual(query(report+'&from=invalid','primary','viewer')[0],400)
         self.assertEqual(query(report+'&shop='+self.original,'primary','viewer')[0],404)
         self.assertEqual(query('/shop/'+self.original+'/desk/stock',self.other,'viewer')[0],404)

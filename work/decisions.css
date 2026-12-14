@@ -1,4 +1,20 @@
 .dc-box{min-width:0;overflow-wrap:anywhere}
+.dc-brief{padding:20px 22px 8px;border-bottom:1px solid var(--line)}
+.dc-brief>h3{font-size:16px;margin:0 0 12px}
+.dc-brief .dc-pick{background:#f5f9f8;border-top:3px solid #92bdb2;font-weight:600}
+.dc-brief .dc-pick:first-child{border-top-color:#027568}
+.dc-brief .dc-next{color:#355448}
+.dc-book,.dc-entry{padding:14px 0 7px}
+.dc-entry+.dc-entry{margin-top:15px;border-top:1px solid var(--line)}
+.dc-book .dc-name small{margin-left:0;margin-right:auto}
+.dc-form{display:grid;gap:12px;margin:14px 0}
+.dc-form label{display:grid;gap:6px;color:var(--sub);font-size:14px;min-width:0}
+.dc-form input,.dc-form select{box-sizing:border-box;width:100%;min-width:0;padding:9px 10px;font-size:15px;line-height:1.5;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink)}
+.dc-form [hidden],.dc-form p:empty{display:none}
+.dc-form button{justify-self:end}
+.dc-form[data-op=withdraw] button{background:#fff3ed;color:#924022}
+.dc-entry{overflow-wrap:anywhere}
+@media(max-width:620px){.dc-brief{padding:16px}.dc-book .dc-name small{width:100%}.dc-form input,.dc-form select{font-size:16px}}
 .dc-more>summary{cursor:pointer;font-size:13px;color:var(--green);padding-top:10px}
 .dc-box small,.dc-tip,.dc-foot,.dc-next,.dc-summary,.dc-label b{color:var(--sub);font-size:13px}
 .dc-caption,.dc-name,.dc-foot,.dc-tools,.dc-intro,.dc-pick>span:first-child{display:flex;gap:10px;align-items:center;flex-wrap:wrap}

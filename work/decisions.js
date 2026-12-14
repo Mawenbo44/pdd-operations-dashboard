@@ -1,19 +1,23 @@
 'use strict';
 window.DecisionDesk=(()=>{
- const sections={compare:[1],sales:[2,3],products:[4,5,6],traffic:[7,8],ads:[9,10],returns:[11],
-  costs:[12],profit:[13,12],funds:[14,15,16],health:[17],tasks:[17]};
+ const sections={compare:[1],sales:[2,3,19],products:[4,5,6,18,21,23,25,27,28,29],traffic:[7,8,24,26],ads:[9,10,22],returns:[11,20],
+  costs:[12,25,28],profit:[13,12,21],funds:[14,15,16],health:[17,18],tasks:[17]};
  const priorities={'待核':0,'关注':1,'增长':2,'稳定':3,'样本不足':4};
  const tone={'待核':'check','关注':'warn','增长':'up','稳定':'ok','样本不足':'low'};
  const status=c=>`<span class="dc-state dc-${tone[c.status]}">${esc(c.status)}</span>`;
  const mark=c=>String(c.id).padStart(2,'0');
- const rank=(a,b)=>priorities[a.status]-priorities[b.status]||
+ const rank=(a,b)=>(a.priority??60)-(b.priority??60)||priorities[a.status]-priorities[b.status]||
   Math.abs(b.impact||0)-Math.abs(a.impact||0)||a.id-b.id;
  const header=(name,body)=>`<div class="dc-label"><b>${esc(name)}</b><span>${esc(body)}</span></div>`;
  const call=(c,i)=>`<article class="dc-fact">
     <div class="dc-name">${status(c)}<strong>${esc(c.label)}</strong><small>${esc(c.sample)}${c.stamp?' · 更新 '+esc(c.stamp.slice(5,16).replace('T',' ')):''}</small></div>
     <h3>${esc(c.fact)}</h3>
     ${c.evidence?header('依据',c.evidence):''}${header('建议',c.action)}${header('复核',c.check)}
-    <div class="dc-foot"><span>${esc(c.basis)}</span><button class="text" data-proof="${i}">查看明细${icon('right')}</button></div>
+    ${c.stop?header('边界',c.stop):''}
+    <div class="dc-foot"><span>${esc(c.basis)} ${c.url?'<a href="'+esc(c.url)+'" target="_blank" rel="noopener noreferrer">查看原文</a>':''}</span>
+    ${c.canPlan?'<button class="text" data-plan="'+i+'">加入计划</button>':''}
+    ${c.shop?'<button class="text" data-ask="'+i+'">追问助手</button>':''}
+    <button class="text" data-proof="${i}">查看明细${icon('right')}</button></div>
    </article>`;
  function groupHtml(group,all,open=false){
   const c=group[0],shops=group.length>1?'（另有 '+(group.length-1)+' 家）':'';
@@ -35,10 +39,10 @@ window.DecisionDesk=(()=>{
   const causes=[12,10,11,17,5,2,7,9];
   const sorted=cards.slice().sort((a,b)=>{
    const weight=c=>causes.includes(c.id)?causes.indexOf(c.id):causes.length;
-   return priorities[a.status]-priorities[b.status]||weight(a)-weight(b)||rank(a,b)
+   return (a.priority??60)-(b.priority??60)||priorities[a.status]-priorities[b.status]||weight(a)-weight(b)||rank(a,b)
   });
   for(const c of sorted){
-   if(c.status==='样本不足'||c.status==='稳定')continue;
+   if(c.status==='样本不足'||c.status==='稳定'||c.priority>=100)continue;
    const kind=c.status==='待核'&&[4,12,13].includes(c.id)?'cost':c.status==='待核'&&[9,10].includes(c.id)?'ads':c.id;
    if(seen.has(kind))continue;
    seen.add(kind);picks.push(c);
@@ -56,6 +60,112 @@ window.DecisionDesk=(()=>{
     <span class="dc-next">${esc(c.action)}</span></button>`).join('')}</div>`:
     '<p>本期暂无优先行动。可查看各场景的观察结果和样本情况。</p>'}`
  }
+ function brief(data,cards){
+  const quick=priority(cards);
+  return '<section class="dc-brief"><h3>先做这几件事</h3>'+
+   (quick.length?'<div class="dc-picks" style="--dc-n:'+quick.length+'">'+quick.map(c=>
+    `<button class="dc-pick" data-pick="${cards.indexOf(c)}"><span><b>${esc(c.label)}</b> · ${esc(c.owner||'运营')} · ${esc(c.name)}</span><span>${esc(c.fact)}</span><span class="dc-next">${esc(c.action)}</span></button>`).join('')+'</div>':'<p>暂无优先事项。展开下方场景查看依据。</p>')+
+   data.shops.map((s,k)=>{
+    if(!s.book)return '';
+    const p=s.book.profile,owner=state.role==='owner';
+    return `<div class="dc-book"><div class="dc-name"><strong>${esc(s.label)}</strong>
+    <small>${esc(p.state)} · ${esc(p.goal)}${p.resume?' · 恢复日 '+esc(p.resume):''} · ${esc(s.coverage)}</small>
+    ${owner?`<button class="text" data-profile="${k}">经营档案</button>`:''}
+    <button class="text" data-observe="${k}">对标记录 (${s.book.observations.length})</button>
+    <button class="text" data-review="${k}">行动复盘 (${s.book.actions.filter(t=>t.status==='进行中').length})</button></div></div>`
+   }).join('')+'</section>'
+ }
+ function record(box,data,cards){
+  const owner=state.role==='owner',write=state.role!=='viewer';
+  const select=(key,title,options,value)=>`<label>${title}<select name="${key}">${Object.entries(options).map(([k,v])=>`<option value="${esc(k)}" ${k===value?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`;
+  const field=(key,title,value='',type='text',required=true,extra='')=>`<label>${title}<input name="${key}" type="${type}" value="${esc(value)}" ${required?'required':''} ${extra}></label>`;
+  const menu=list=>Object.fromEntries(list.map(x=>[x,x]));
+  const money=(key,title,value)=>field(key,title,value==null?'':(value/100).toFixed(2),'number',false,'min="0" step="0.01"');
+  const decimal=value=>{
+   if(value===''||value==null)return null;
+   if(!/^\d+(\.\d{1,2})?$/.test(value))throw Error('请填写非负数字，最多两位小数');
+   const [a,b='']=value.split('.');
+   return Number(a)*100+Number(b.padEnd(2,'0'))
+  };
+  const form=(op,body,submit)=>`<form class="dc-form" data-op="${op}">${body}<p role="alert" class="loss"></p><button class="primary">${submit}</button></form>`;
+  function edit(s,title,html,initial={}){
+   dialog(title+' · '+s.label,html);
+   const panel=$('details');
+   for(const f of panel.querySelectorAll('form.dc-form'))f.onsubmit=async ev=>{
+    ev.preventDefault();
+    const btn=f.querySelector('button'),error=f.querySelector('[role=alert]');
+    const payload={...Object.fromEntries(new FormData(f)),...initial,shop:s.id,mall:s.book.mall,revision:s.book.revision,op:f.dataset.op};
+    btn.disabled=true;error.textContent='';
+    try{
+     for(const key of ['budget','loss','value'])if(key in payload)payload[key]=decimal(payload[key]);
+     if('target' in payload)payload.target=['orders','uv'].includes(payload.metric)?Number(payload.target):decimal(payload.target);
+     if('id' in payload)payload.id=Number(payload.id);
+     await request('/desk/v1/action',payload);
+     $('dialog').close();await load()
+    }catch(err){error.textContent=err.message;btn.disabled=false}
+   }
+  }
+  function handle(b){
+   const a=b.dataset;
+   if(a.plan!==undefined&&write){
+    const c=cards[Number(a.plan)],s=data.shops.find(x=>x.id===c.shop);
+    if(!s?.book)return;
+    const metrics={orders:'支付单数（笔）',uv:'访客（人次）',income:'成交实收（元）',spend:'推广消耗（元）',profit:'经营利润（元）',debited:'退款扣账（元）'};
+    edit(s,'加入行动计划','<p>比较今天前后各 7 个完整自然日的全店指标，不含今天。开始前需核齐前 7 天数据。只记录计划，不会改动店铺。</p>'+form('plan',
+      field('title','要验证的改变',c.action,'text',true,'maxlength="160"')+field('owner','负责人',c.owner,'text',true,'maxlength="24"')+
+      select('metric','观察指标',metrics,({9:'spend',10:'spend',22:'spend',20:'debited',11:'debited',13:'profit',7:'uv'})[c.id]||'orders')+
+      select('direction','目标方向',menu(['至少','至多']),[9,10,11,20,22].includes(c.id)?'至多':'至少')+
+      field('target','目标值（按上方单位）','','number',true,'min="0" step="0.01"')+field('stopRule','何时停止',c.stop,'text',true,'maxlength="120"'),'记录计划'),{scene:c.id});
+    return
+   }
+   if(a.ask!==undefined){
+    const c=cards[Number(a.ask)];
+    if($('dialog').open)$('dialog').close();
+    $('askOpen').click();
+    $('askQuestion').value=c.label+' '+data.shops[0].first+' 至 '+data.shops[0].last+' '+c.name+(c.query&&[20,21,23,25].includes(c.id)?' SKU:'+c.query:'')+(c.id===21?' 每笔省3元划算吗？':'。为什么，先改哪一项，怎样验证？');
+    $('askQuestion').focus();
+    return
+   }
+   if(a.profile!==undefined&&owner){
+    const s=data.shops[Number(a.profile)],p=s.book.profile;
+    edit(s,'经营档案','<p>明确记录的目标和限制将用于后续建议。留空代表尚未设定。</p>'+form('profile',
+     select('state','店主确认的状态',menu(['待确认','正常经营','计划暂停','准备复售','已确认可购买']),p.state)+
+     select('goal','优先目标',menu(['保利润','稳销量','控退款','促回款']),p.goal)+field('resume','计划恢复日（仅暂停时填写）',p.resume,'date',false)+
+     money('budget','日推广预算上限（元）',p.budget)+money('loss','可接受的周利润降幅（元）',p.loss),'保存档案'));
+    const f=$('details').querySelector('form'),resume=f.elements.resume;
+    const toggle=()=>{resume.disabled=f.elements.state.value!=='计划暂停';resume.parentNode.hidden=resume.disabled};
+    f.elements.state.onchange=toggle;toggle()
+   }
+   if(a.observe!==undefined){
+    const s=data.shops[Number(a.observe)];
+    edit(s,'对标记录','<p>记录同类目、同条件的真实样本。报价按本店一个销售规格的用量折算，转化率填百分数。相同来源、日期、类型和规格的更正会替代原记录。</p>'+
+     (owner?form('observe',select('kind','记录类型',menu(['竞品到手价','原料到仓价','同行支付转化率']))+
+      field('day','观察日',s.last,'date',true,'max="'+today()+'"')+field('source','来源或对标对象','','text',true,'maxlength="60"')+
+      field('sku','本店 SKU 编号','','text',true,'maxlength="40"')+field('match','可比条件（地区、规格、券门槛或层级）','','text',true,'maxlength="100"')+
+      field('value','单件价格（元）或转化率（%）','','number',true,'step="0.01" min="0"'),'保存样本'):'')+
+     s.book.observations.map(r=>`<article class="dc-entry"><strong>${esc(r.kind)} · ${(r.value/100).toFixed(2)}${r.kind==='同行支付转化率'?'%':' 元'}</strong>
+     <p>${esc([r.day,r.source,r.sku,r.match].filter(Boolean).join(' · '))}</p>
+     ${owner?form('withdraw','<input type="hidden" name="id" value="'+r.id+'">','撤回此样本'):''}</article>`).join(''));
+    if(owner){
+     const f=$('details').querySelector('form'),sku=f.elements.sku;
+     f.elements.kind.onchange=()=>{sku.disabled=f.elements.kind.value==='同行支付转化率';sku.parentNode.hidden=sku.disabled}
+    }
+   }
+   if(a.review!==undefined){
+    const s=data.shops[Number(a.review)];
+    edit(s,'行动复盘',s.book.actions.map(p=>`<article class="dc-entry"><strong>${esc(p.status)} · ${esc(p.title)}</strong>
+      <p>${esc(p.owner)} · ${esc(p.start)} 启动，观察至 ${esc(p.due)}</p>
+      ${header('停止',p.stopRule)}${header('对照',p.result.text)}${p.note?header('结论',p.note):''}
+      ${write&&p.status==='进行中'?form('review','<input type="hidden" name="id" value="'+p.id+'">'+select('status','结果',menu(p.result.actual==null?['已停止']:['已复盘','已停止']))+field('note','实际改动与复核结论','','text',true,'maxlength="180"'),'保存结果'):''}</article>`).join('')||'<p>还没有行动记录。展开一条建议，选择“加入计划”设置目标。</p>')
+   }
+  }
+  box.addEventListener('click',ev=>{
+   const b=ev.target.closest('button');if(!b)return;
+   if(b.hasAttribute('data-pick')){
+    for(const btn of $('details').querySelectorAll('[data-plan],[data-ask]'))btn.onclick=()=>handle(btn)
+   }else handle(b)
+  })
+ }
  function center(box,data,cards){
   const first=data.shops[0];
   const groups=byScene(cards);
@@ -66,6 +176,7 @@ window.DecisionDesk=(()=>{
     <div class="dc-kpi"><b>${data.covered} / ${data.selected}</b><span>已读取店铺</span></div>
     <div class="dc-kpi"><b>${groups.length}</b><span>分析场景</span></div>
    </div>
+   ${brief(data,cards)}
    <div class="dc-tools" role="group" aria-label="按判断筛选">
      ${['全部',...stats].map((s,i)=>`<button data-filter="${s}" aria-pressed="${!i}">${s} <b>${i?cards.filter(c=>c.status===s).length:cards.length}</b></button>`).join('')}
    </div>
@@ -122,7 +233,8 @@ window.DecisionDesk=(()=>{
    if(ticket!==seq||!el.isConnected)return;
    if(data.missing.length)cache.delete(path);
    const cards=[{...data.comparison,label:'所选店铺'},...data.shops.flatMap(s=>
-    s.cards.map(c=>({...c,shop:s.id,label:s.label,stamp:s.stamp})))].sort(rank);
+    [...s.cards,...(s.insights||[])].map(c=>({...c,shop:s.id,label:s.label,stamp:s.stamp,
+      canPlan:!!s.book&&state.role!=='viewer'&&c.status!=='样本不足'&&c.priority!==100})))].sort(rank);
    const show=main||home?cards:cards.filter(c=>sections[page].includes(c.id));
    if(main)center(el,data,show);
    else {
@@ -132,6 +244,7 @@ window.DecisionDesk=(()=>{
    if(data.missing.length)el.insertAdjacentHTML('afterbegin',`<div class="dc-warning">${esc(data.missing.map(x=>x.label).join('、'))} 未读取，以下仅展示可用店铺，未做全店合计。</div>`);
    if(main&&state.all.length>state.shops.length)el.insertAdjacentHTML('afterbegin',`<div class="dc-warning">另有 ${state.all.length-state.shops.length} 条店铺登记未就绪，不在本次分析范围内。</div>`);
    wire(el,show,lo,hi)
+   record(el,data,show)
   }catch(e){
    if(ticket!==seq)return;
    el.innerHTML='<div class="dc-warning">经营分析暂不可用，原始报表仍可单独查看。<button class="text">重试</button></div>';
