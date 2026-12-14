@@ -42,6 +42,7 @@ def run():
         ledger.mark(folder,mid,'login','error','无法连接商家后台，请检查这家店的登录状态，失效后请重新登录。')
         return 1
     failed=False
+    denied=False
     try:
         if mid!=int(actual):
             ledger.mark(folder,mid,'login','error','登录店铺与绑定信息不一致，请在店铺管理中重新登录。')
@@ -63,13 +64,14 @@ def run():
                 collect()
                 ledger.mark(folder,mid,source,'ok','')
             except ledger.CashDenied:
-                failed=True  # Preserve initial timestamp for the cooldown.
+                denied=True  # Preserve initial timestamp for the cooldown.
             except Exception:
                 failed=True
                 ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
     finally:
         cdp.close()
-    return int(failed)
+    if failed:return 1
+    return ledger.CASH_ONLY_EXIT if denied else 0
 
 
 if __name__=='__main__':

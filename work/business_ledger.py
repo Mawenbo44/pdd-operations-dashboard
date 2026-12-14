@@ -9,6 +9,8 @@ TZ = dt.timezone(dt.timedelta(hours=8))
 CASH_COOLDOWN = dt.timedelta(hours=12)
 BILL_EXPORT_INTERVAL = dt.timedelta(hours=4)
 ORDER_EXPORT_INTERVAL = dt.timedelta(minutes=6)
+CASH_ONLY_EXIT = 4
+CASH_DENIED_NOTE = '实时资金访问受限，历史账单单独核验'
 
 
 def next_request(when,interval):
@@ -97,6 +99,10 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
             left join bills b on b.mid=s.mid and b.day=s.day where s.mid=? and s.source='bills'
             and s.status='complete' and substr(s.stamp,1,10)>s.day group by s.day""",(mid,)) if n==actual}
         missing=set(dates(first,last))-(set() if force else done)
+        # The next phase covers closed days via verified official statements.
+        # Do not page through months of historical activity on the live screen.
+        if not force and len(missing)>14:
+            missing.intersection_update({str(last)})
         for start,end in windows(missing):
             detail={}
             try:

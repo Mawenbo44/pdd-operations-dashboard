@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from collect_details import CM, CDP, _mms_call, find_pdd_page, resolve_mall_id, unwrap
 from incremental_profit import TZ, day_of, read_cache, save_cache, midnight
-from business_ledger import CashDenied, cash_recovered, closed_ad_reports
+from business_ledger import CashDenied, cash_recovered, closed_ad_reports, CASH_DENIED_NOTE
 
 def require(condition, message):
     if not condition:
@@ -279,7 +279,7 @@ def collect(directory, mid, port, cache_dir=None):
                     reader(start,end)
                 except CashDenied:
                     if key!='bill_days':raise
-                    errors.append('实时资金访问受限，历史账单单独核验')
+                    errors.append(CASH_DENIED_NOTE)
                     break
                 except Exception:
                     errors.append(f'{label} {start} 至 {end} 待补采')
@@ -329,5 +329,7 @@ def run():
     from incremental_profit import write_json
     message = '，'.join(cache['errors'])
     write_json(directory/'incremental-status.json',dict(mid=mid,error=message))
+    if cache['errors']==[CASH_DENIED_NOTE]:
+        raise CashDenied(message)
     if message:
         raise ValueError(message)

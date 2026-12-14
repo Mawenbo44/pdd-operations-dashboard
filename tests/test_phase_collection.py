@@ -52,6 +52,25 @@ class EvidenceTests(unittest.TestCase):
         with self.db:self.db.execute('update source_state set stamp=?',(self.day+'T10:00:00+08:00',))
         ledger.allow_cash(self.root,1)
 
+    def test_long_backfill_is_not_paged_through_realtime_cash(self):
+        with patch('incremental_collect.read_bills',return_value={}) as read,patch('collect_details.resolve_mall_id'):
+            ledger.collect_cash(self.root,None,1,0,self.d-dt.timedelta(days=89),self.d)
+            read.assert_called_once_with(0,1,self.d,self.d,detail={})
+            self.assertEqual(set(ledger.verified_days(self.db,1,'bills')),{self.day})
+            read.reset_mock()
+            start=self.d-dt.timedelta(days=1)
+            ledger.collect_cash(self.root,None,2,0,start,self.d)
+            read.assert_called_once_with(0,2,start,self.d,detail={})
+
+    def test_only_realtime_denial_is_not_reported_as_failed_ads_or_orders(self):
+        import subprocess
+        def run(args):
+            if args[0] in ('quick-sync','phase-data'):raise subprocess.CalledProcessError(4,args)
+        with patch.object(serve_dashboard,'run_stage',run),patch.object(serve_dashboard,'persist'),patch.dict(serve_dashboard.state):
+            serve_dashboard.sync_stages(True,False)
+            self.assertEqual(serve_dashboard.state['failed'],['实时资金明细'])
+            self.assertFalse(serve_dashboard.state['ok'])
+
     def test_labels(self):
         for detail,desc,expected in [('技术服务费返还','','技术服务费返还'),('退款退优惠券','','退款退券'),
              ('','售后费用-延迟发货','平台扣款·延迟发货'),('','其他收入-申诉补回','申诉补回'),

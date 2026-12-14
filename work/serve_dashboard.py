@@ -3,6 +3,7 @@ import json
 from html import escape
 import os
 import account_manager
+from business_ledger import CASH_ONLY_EXIT
 import job_history
 import profit_store
 import today_profit
@@ -165,8 +166,14 @@ def sync_stages(full,only_today):
             failed.append(label)
         except (subprocess.SubprocessError,OSError) as exc:
             waiting=args==['review-daily'] and getattr(exc,'returncode',None)==3
-            result='待平台发布' if waiting else '未完整'
-            failed.append(label)
+            denied=(args[0] in ('phase-data','quick-sync','today-sync') and
+                    getattr(exc,'returncode',None)==CASH_ONLY_EXIT)
+            if denied:
+                result='实时资金受限'
+                if '实时资金明细' not in failed:failed.append('实时资金明细')
+            else:
+                result='待平台发布' if waiting else '未完整'
+                failed.append(label)
         if job:journal(job_history.finish,job,n,result)
     if waiting and len(failed)==1:
         if job:journal(job_history.finish,job,0,'待平台发布')
