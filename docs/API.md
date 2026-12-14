@@ -228,3 +228,7 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 ## 支付与成交核对
 
 单店经营概览的 `days[].payment` 和「支付与成交核对」表使用同店、同日的[支付凭据](PAYMENT_EVIDENCE.md)。`reportedAmount` 为交易日报支付额，`paidAmount` 为按支付日去重的订单合计，`amountDelta` 按明细减日报计算，单位均为分。对应单数为 `reportedOrders`、`paidOrders`、`orderDelta`。任意一侧缺失时相应差额为 `null`。只在 `verified` 为真时展示跨日分流，不得将摘要的支付单数作为当天成交单数。商品流量表在原列后增加订单支付件数、支付日差异和核验说明。商品未披露且无对应交易时保留空值。
+
+## 日报发布时间与同步状态
+
+北京时间 03:00 前，只有昨日日报和可能尚未结清的今日日报待发布，且商品、推广和其他采集步骤均无失败时，任务状态返回 `waiting=true`、`ok=false`、`failed=[]`。页面提示 05:00 自动采集。该状态不会授予日报完整覆盖。旧日期缺失、权限受限、采集异常或其他步骤失败必须分别保留。支付金额差异采用逐日绝对值求和，只作核查提示，不计入收支。

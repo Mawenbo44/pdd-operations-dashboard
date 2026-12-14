@@ -773,6 +773,7 @@ setInterval(checkUpdates,120000);
 $('applyUpdate').onclick=()=>load();
 function syncResult(label,v){
  if(!v || typeof v==='string')return line(label,v||'等待读取');
+ if(!v.busy&&v.waiting)return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>待平台发布</span></header><p>${esc(v.message)}</p></section>`;
  if(v.busy||!v.notices?.length)return line(label,v.message||(v.busy?'同步中':'空闲'));
  const p=v.sourceProgress;
  const sources=p?.rows?.length?`<div class="sync-through">已采天数 · 截至 ${esc(p.through)}</div>

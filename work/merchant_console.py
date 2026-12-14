@@ -296,7 +296,7 @@ def build(folder,mid,label):
     if fp.is_file():
         try:
             info=json.loads(fp.read_text(encoding='utf8'))
-            state={k:info.get(k) for k in ('busy','ok','message','finished','failed','revision')}
+            state={k:info.get(k) for k in ('busy','ok','message','finished','failed','revision','waiting')}
         except (ValueError,OSError):pass
     latest=sorted(tables['balance']['rows'],key=lambda x:(x[0],x[1]),reverse=True)
     backlog,tables['aging']=operations_status.backlog(tables['pending'],report['last'])

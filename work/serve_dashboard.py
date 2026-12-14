@@ -44,9 +44,9 @@ def persist():
         except OSError:
             print('同步状态写入失败',file=sys.stderr)
 
-def finish(ok,message,failed=()):
+def finish(ok,message,failed=(),*,waiting=False):
     with LOCK:
-        state.update(busy=False,ok=ok,message=message,failed=list(failed),revision=state['revision']+1,
+        state.update(busy=False,ok=ok,message=message,failed=list(failed),waiting=waiting,revision=state['revision']+1,
                      finished=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds'))
         persist()
 
@@ -148,7 +148,7 @@ def sync_stages(full,only_today):
         except (sqlite3.Error,OSError):
             print('任务历史暂时不可写',file=sys.stderr)
     job=journal(job_history.begin,mode)
-    waiting=False
+    waiting=None
     queue=plan(today,full,only_today)
     if full=='repair' and needs_order_refresh(folder,today):
         queue.insert(0,('官方订单报表',['profit-refresh']))
@@ -165,20 +165,27 @@ def sync_stages(full,only_today):
             result='超时'
             failed.append(label)
         except (subprocess.SubprocessError,OSError) as exc:
-            waiting=args==['review-daily'] and getattr(exc,'returncode',None)==3
+            pending=args[0] in ('review-daily','details') and getattr(exc,'returncode',None)==3
             denied=(args[0] in ('phase-data','quick-sync','today-sync') and
                     getattr(exc,'returncode',None)==CASH_ONLY_EXIT)
-            if denied:
+            if pending:
+                waiting=args[0]
+                result='待平台发布'
+            elif denied:
                 result='实时资金受限'
                 if '实时资金明细' not in failed:failed.append('实时资金明细')
             else:
-                result='待平台发布' if waiting else '未完整'
+                result='未完整'
                 failed.append(label)
         if job:journal(job_history.finish,job,n,result)
-    if waiting and len(failed)==1:
+    if waiting and not failed:
         if job:journal(job_history.finish,job,0,'待平台发布')
-        finish(False,'店铺日报已核，昨日商品流量待平台发布',failed)
+        if waiting=='details':
+            finish(False,'昨日日报待平台发布，03:00 后更新，05:00 自动采集。商品与推广步骤已完成。',waiting=True)
+        else:
+            finish(False,'店铺日报已核，昨日商品流量待平台发布',['昨日交易与流量复查'],waiting=True)
         return
+    if waiting:failed.append('昨日日报待发布' if waiting=='details' else '昨日商品流量待发布')
     if job:journal(job_history.finish,job,0,'部分完成' if failed else '完成')
     message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
     finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)
@@ -271,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if state['busy']:
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
-            state.update(busy=True,message='正在连接店铺',ok=None,failed=[])
+            state.update(busy=True,message='正在连接店铺',ok=None,failed=[],waiting=False)
             persist()
             mode={'/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
             threading.Thread(target=sync,args=(mode,self.path=='/sync/today'),daemon=True).start()

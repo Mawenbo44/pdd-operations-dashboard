@@ -25,6 +25,11 @@ def explain_sync(folder,mid,summary,sources,now):
           ('order_export' not in sources or sources['order_export']['status']!='ok')):
         notes.append('本次官方订单报表未能完整导入，请查看数据来源。')
     split=sum(r.get('orderSource')=='支付与成交分列' for r in summary['days'])
+    differences=[r['payment']['amountDelta'] for r in summary['days'] if r['day']<summary['today']
+                 and (r.get('payment') or {}).get('orderDelta')==0 and r['payment'].get('amountDelta')]
+    if differences:
+        total=sum(abs(v) for v in differences)
+        notes.append(f'{len(differences)} 天支付笔数一致、金额不同，逐日绝对差额合计 ¥{total//100}.{total%100:02d}。请查看支付与成交核对，差额未入账。')
     if split:
         notes.append(f'{split} 天支付与成交单数不同。交易日报已分列，订单实收按成交日统计，利润待核。')
     export=sources.get('order_export')

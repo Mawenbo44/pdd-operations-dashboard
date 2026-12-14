@@ -367,6 +367,21 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
     return result
 
 
+def awaiting_yesterday(result,now):
+    """Only an otherwise healthy request can be waiting for the 03:00 release."""
+    if now.hour>=3 or result.get('error') or result.get('ok'):return False
+    sections=result.get('sections',{})
+    if set(sections)!={'daily','goods','promotion'}:return False
+    if any(not sections[k].get('ok') or sections[k].get('remaining') for k in ('goods','promotion')):
+        return False
+    daily=sections['daily']
+    today=now.date()
+    yesterday=str(today-dt.timedelta(days=1))
+    pending=set(daily.get('pending',()))
+    return (not daily.get('reason') and not daily.get('remaining') and yesterday in pending
+            and pending<={yesterday,str(today)})
+
+
 def parse_order_rows(value):
     """Recognize actual order response rows without guessing currency units."""
     output={}
@@ -512,6 +527,7 @@ def main():
                     DS.record_failure(c,shop['mall_id'],'orders',str(exc),'商家后台订单查询')
         results.append(r)
         print(json.dumps(r,ensure_ascii=False),flush=True)
+    if len(results)==1 and awaiting_yesterday(results[0],dt.datetime.now(TZ)):return 3
     return 0 if all(x['ok'] for x in results) else 1
 
 
