@@ -96,6 +96,38 @@ class OfficialFiles(unittest.TestCase):
         self.assertTrue(all((b-a).days<30 for a,b in jobs))
         self.assertEqual(sorted(d for a,b in jobs for d in ledger.dates(a,b)),days[:15]+days[16:])
 
+    def test_only_a_confirmed_different_batch_can_continue(self):
+        import statement_sync
+        now=dt.datetime.now(ledger.TZ).replace(microsecond=0)
+        requested=(now-dt.timedelta(minutes=20)).isoformat()
+        d=self.date
+        with self.db:
+            self.db.execute("insert into source_state values(1,'export_request','ok',?,'')",(requested,))
+            self.db.execute("insert into verified_files values(2,'bills',?,?,'other',?,0)",(str(d),str(d),now.isoformat()))
+        def waiting(a,b):
+            return statement_sync.bill_wait(self.db,1,a,b,now)
+        later=d+dt.timedelta(days=3)
+        self.assertTrue(waiting(later,later))
+        self.assertIsNone(statement_sync.bill_wait(self.db,1,d,d,now+dt.timedelta(hours=4)))
+        save_statement(self.db,1,self.statement(),d,d)
+        self.assertIsNone(waiting(later,later))
+        self.assertTrue(waiting(d,later))
+        with self.db:
+            self.db.execute("update source_state set msg=? where mid=1",(f'{later}~{later}',))
+        self.assertTrue(waiting(d,d))
+        self.assertTrue(waiting(later+dt.timedelta(days=1),later+dt.timedelta(days=1)))
+
+    def test_successive_batches_stop_immediately_on_an_error(self):
+        import statement_sync
+        from unittest.mock import patch
+        args=(self.root,None,1,0,self.date,self.date+dt.timedelta(days=88))
+        with patch.object(statement_sync,'repair_batch',side_effect=[True,False]) as batch,patch('statement_sync.time.sleep'):
+            statement_sync.repair_closed_days(*args)
+            self.assertEqual(batch.call_count,2)
+        with patch.object(statement_sync,'repair_batch',side_effect=ValueError('pending')) as batch:
+            with self.assertRaises(ValueError):statement_sync.repair_closed_days(*args)
+            self.assertEqual(batch.call_count,1)
+
 
 class RefundLinks(unittest.TestCase):
     def run_link(self,amounts,debits,coupon=0,covered=True):

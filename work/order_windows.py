@@ -8,6 +8,7 @@ import sqlite3
 import business_ledger as ledger
 import order_evidence as evidence
 from profit_calc import count,yuan
+from profit_import import check_trade_date
 
 
 def candidate_days(rows):
@@ -17,11 +18,8 @@ def candidate_days(rows):
         sn=row['订单号'].strip()
         if not sn or sn in seen:raise ValueError('订单号重复或为空，待核对商品行')
         seen.add(sn)
-        when=row['订单成交时间'].strip()
-        if not when:
-            if row['订单状态'].strip() not in ('已取消','待付款','待成交'):
-                raise ValueError('报表缺少成交时间')
-            continue
+        when=check_trade_date(row)
+        if not when:continue
         d=str(dt.datetime.fromisoformat(when).date())
         days[d][sn]=row
     return days

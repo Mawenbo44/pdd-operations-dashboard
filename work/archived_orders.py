@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from business_ledger import connect,stamp,TZ
 from merchant_exports import provenance,require
-from profit_import import read
+from profit_import import read_order_file
 
 
 def init(db):
@@ -49,7 +49,7 @@ def select(rows,requested,before):
 
 
 def save(db,mid,file,missing,first,start,end):
-    selected=select(read(file),missing,first)
+    selected=select(read_order_file(file),missing,first)
     if not selected:return 0
     with db:
         db.execute('begin immediate')
@@ -118,7 +118,7 @@ def collect(folder,cdp,mid,port,first):
                 button,(start,end)=found
                 action=button.locator('xpath=ancestor-or-self::button[1]')
                 require(action.is_visible() and action.is_enabled(),'历史账单未就绪')
-                with download(history,action,'.csv',folder,keyboard=True) as path:
+                with download(history,action,('.csv','.zip'),folder,keyboard=True) as path:
                     resolve_mall_id(cdp,[],mid)
                     n=save(db,mid,path,missing,first,start,end)
                     print('已核实历史订单 SKU',n,flush=True)

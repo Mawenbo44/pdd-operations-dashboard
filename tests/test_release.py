@@ -51,6 +51,26 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.c.execute('select cents from p_ref').fetchone()[0],123)
         self.assertEqual(self.c.execute('select count(*) from p_sale').fetchone()[0],1)
 
+    def test_order_archive_matches_plain_csv_and_rejects_unknown_layouts(self):
+        from zipfile import ZipFile
+        from profit_import import read_order_file
+        import csv
+        plain=self.db.with_suffix('.csv')
+        with plain.open('w',encoding='gb18030',newline='') as f:
+            writer=csv.DictWriter(f,fieldnames=list(self.order))
+            writer.writeheader()
+            writer.writerow(self.order)
+        archive=plain.with_suffix('.zip')
+        with ZipFile(archive,'w') as z:z.write(plain,'订单表.csv')
+        self.assertEqual(read_order_file(plain),[self.order])
+        self.assertEqual(read_order_file(archive),[self.order])
+        for content in ([],['1.csv','2.csv'],['not.csv.exe'],['../other.csv']):
+            with ZipFile(archive,'w') as z:
+                for name in content:z.write(plain,name)
+            with self.assertRaises(ValueError):read_order_file(archive)
+        with ZipFile(archive,'w') as z:z.writestr('empty.csv',b'bad file')
+        with self.assertRaises(ValueError):read_order_file(archive)
+
     def test_no_stale_or_filtered_report(self):
         now=dt.datetime.fromisoformat('2026-12-12T15:28:00+08:00')
         text='生成报表时间：2026-12-12 15:27 拼单成功时间 2026-09-13 15:26 到 2026-12-12 15:26 订单状态 全部 售后状态 全部 商品ID 全部 订单编号 全部'

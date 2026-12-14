@@ -20,7 +20,7 @@ def download(page,button,suffix,folder,*,keyboard=False):
             else:button.click(timeout=6500)
             for _ in range(46):
                 page.wait_for_timeout(500)
-                found=list(Path(tmp).glob('*'+suffix))
+                found=[p for p in Path(tmp).iterdir() if p.name.lower().endswith(suffix)]
                 if len(found)==1 and not list(Path(tmp).glob('*.crdownload')):
                     yield found[0]
                     return
@@ -101,7 +101,38 @@ def collect_reports(folder,cdp,mid,port,first,last):
                 print('推广分天',start,end,count,flush=True)
 
 
+def bill_wait(db,mid,start,end,now):
+    """Keep the pending-request guard unless a different export was verified in full."""
+    row=db.execute("select stamp,msg from source_state where mid=? and source='export_request'",(mid,)).fetchone()
+    if not row:return None
+    until=next_request(row[0],BILL_EXPORT_INTERVAL)
+    if now>=until:return None
+    if not db.execute("select 1 from sqlite_master where name='verified_files'").fetchone():return until
+    # Older installations stored only the request time. Do not infer completion
+    # from an unrelated file, an older batch or a timestamp alone.
+    files=db.execute("""select lo,hi,n from verified_files where mid=? and kind='bills'
+       and datetime(checked)>=datetime(?) order by checked desc""",(mid,row[0])).fetchall()
+    if len(files)!=1:return until
+    lo,hi,n=files[0]
+    if row[1] and row[1]!=f'{lo}~{hi}':return until
+    if not (hi<str(start) or lo>str(end)):return until
+    verified=verified_days(db,mid,'bills')
+    days=dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi))
+    if not all(verified.get(d,'')[:10]>d for d in days):return until
+    if n!=db.execute("select count(*) from bills where mid=? and day between ? and ?",(mid,lo,hi)).fetchone()[0]:
+        return until
+    return None
+
+
 def repair_closed_days(folder,cdp,mid,port,first,last):
+    """Stop on any unconfirmed request. Continue only with a distinct missing batch."""
+    for attempt in range(3):
+        if attempt:time.sleep(8)
+        if not repair_batch(folder,cdp,mid,port,first,last):return
+    raise ValueError('还有其他区间待补')
+
+
+def repair_batch(folder,cdp,mid,port,first,last):
     """Only request a missing range from the separate merchant export service."""
     from collect_details import resolve_mall_id
     from incremental_collect import select_day
@@ -112,8 +143,7 @@ def repair_closed_days(folder,cdp,mid,port,first,last):
         if not missing:return
         start,end=next(intervals(missing,30))
         now=dt.datetime.now(TZ)
-        status=db.execute("select stamp from source_state where mid=? and source='export_request'",(mid,)).fetchone()
-        if status and now<next_request(status[0],BILL_EXPORT_INTERVAL):
+        if bill_wait(db,mid,start,end,now):
             raise ValueError('等待账单生成，稍后再查')
         host='cashier.pinduoduo.com'
         with portal(cdp,mid,port,'对账中心',host) as page:
@@ -127,7 +157,7 @@ def repair_closed_days(folder,cdp,mid,port,first,last):
             resolve_mall_id(cdp,[],mid)
             with db:
                 db.execute('insert or replace into source_state values(?,?,?,?,?)',
-                    (mid,'export_request','ok',stamp(),''))
+                    (mid,'export_request','ok',stamp(),f'{start}~{end}'))
             with page.context.expect_page(timeout=12000) as popup:
                 page.get_by_role('button',name='导出',exact=True).click(timeout=5000)
             history=popup.value
@@ -150,8 +180,7 @@ def repair_closed_days(folder,cdp,mid,port,first,last):
                                 resolve_mall_id(cdp,[],mid)
                                 new,seen=save_statement(db,mid,path,start,end)
                                 print('官方货款账单',start,end,'新增',new,'核对',seen,flush=True)
-                            if len(missing)>len(dates(start,end)):raise ValueError('还有其他区间待补')
-                            return
+                            return len(missing)>len(dates(start,end))
                     if '生成中' not in history.locator('body').inner_text() or n==2:break
                     history.wait_for_timeout(7000)
                     history.reload(wait_until='domcontentloaded')

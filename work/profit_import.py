@@ -2,6 +2,49 @@ from pathlib import Path
 from contextlib import closing
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET,csv,io,re
+
+NO_DEAL_REFUND='未成交，退款成功'
+UNDATED=('待付款','已取消','待成交',NO_DEAL_REFUND)
+
+
+def check_trade_date(row):
+    when=row['订单成交时间'].strip()
+    status=row['订单状态'].strip()
+    if not when and status not in UNDATED:
+        raise ValueError('缺少成交时间')
+    if status==NO_DEAL_REFUND and (when or any(str(row.get(k) or '').strip() for k in ('发货时间','确认收货时间'))):
+        raise ValueError('未成交退款与履约证据冲突')
+    return when
+
+
+def read_order_file(path):
+    """Read one official CSV, optionally inside a ZIP. Never unpack to disk."""
+    size_limit=128*1024*1024
+    if path.stat().st_size>size_limit:raise ValueError('订单文件过大')
+    if path.suffix.lower()=='.zip':
+        with ZipFile(path) as z:
+            files=z.infolist()
+            if len(files)!=1:raise ValueError('订单压缩包应仅含一个报表')
+            info=files[0]
+            if (info.flag_bits&1 or not 0<info.file_size<=size_limit
+                    or not re.fullmatch(r'[^/\\:]+\.csv',info.filename,re.I)):
+                raise ValueError('订单压缩包格式待核')
+            raw=z.read(info)
+    elif path.suffix.lower()=='.csv':raw=path.read_bytes()
+    else:raise ValueError('订单文件类型待核')
+    try:text=raw.decode('utf-8-sig')
+    except UnicodeError:text=raw.decode('gb18030')
+    reader=csv.DictReader(io.StringIO(text),strict=True)
+    header=reader.fieldnames or []
+    required={'订单号','订单成交时间','订单状态','样式ID','商品id','商品规格','商品','商品数量(件)','商家实收金额(元)'}
+    if not required.issubset(header) or len(set(header))!=len(header):raise ValueError('订单报表字段不符')
+    result=[]
+    for row in reader:
+        if None in row or None in row.values():raise ValueError('订单报表行不完整')
+        check_trade_date(row)
+        result.append(row)
+    return result
+
 def read(p):
  if p.suffix.lower()=='.csv':
   raw=p.read_bytes()
@@ -38,10 +81,8 @@ def save_orders(orders, lo, hi, expected_mid):
         sn = row['订单号'].strip()
         if not sn or sn in full:
             raise ValueError('订单号为空或重复，需核对多行金额分摊')
-        when = row['订单成交时间'].strip()
+        when = check_trade_date(row)
         status = row['订单状态'].strip()
-        if not when and status not in ('待付款','已取消','待成交'):
-            raise ValueError('缺少成交时间')
         day = dt.datetime.fromisoformat(when).date().isoformat() if when else None
         amount = row['商家实收金额(元)'].strip()
         qty = int(row['商品数量(件)'].strip())

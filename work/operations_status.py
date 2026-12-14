@@ -21,7 +21,8 @@ def explain_sync(folder,mid,summary,sources,now):
                        for row in summary['days'] if row['day']<summary['today'])
     if missing_orders:
         notes.append(f'{missing_orders} 天有成交但订单明细待核。成交金额和单数取自交易日报，实收、成本和利润暂不合计。')
-    elif '官方订单报表' in sync['failed']:
+    elif ('官方订单报表' in sync['failed'] and
+          ('order_export' not in sources or sources['order_export']['status']!='ok')):
         notes.append('本次官方订单报表未能完整导入，请查看数据来源。')
     export=sources.get('order_export')
     if export and export['status']=='error' and '官方订单报表' in sync['failed']:
@@ -50,8 +51,14 @@ def explain_sync(folder,mid,summary,sources,now):
         if 'export_request' in sources:
             try:
                 until=next_request(sources['export_request']['stamp'],BILL_EXPORT_INTERVAL)
-                if until>now:wait=f'，{until:%m-%d %H:%M:%S} 后可申请下一批'
-            except (KeyError,ValueError,TypeError):pass
+                if until>now and (Path(folder)/'collection.db').is_file():
+                    from statement_sync import bill_wait,intervals,verified_days
+                    with closing(connect(folder,True)) as db:
+                        seen={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
+                        missing={r['day'] for r in closed}-seen
+                        if missing:until=bill_wait(db,mid,*next(intervals(missing)),now)
+                if until and until>now:wait=f'，{until:%m-%d %H:%M:%S} 后可再次申请'
+            except (KeyError,ValueError,TypeError,sqlite3.Error):pass
         notes.append(f'历史货款还缺 {len(closed)-bills_covered} 天，每批最多 30 天{wait}。')
     if not notes:return
     if closed:

@@ -31,6 +31,10 @@ class Window(unittest.TestCase):
         row['订单状态']='已取消'
         self.assertFalse(candidate_days([row]))
         with self.assertRaises(ValueError):candidate_days([row,row])
+        row['订单状态']='未成交，退款成功'
+        self.assertFalse(candidate_days([row]))
+        with self.assertRaises(ValueError):candidate_days([dict(row,发货时间='2026-08-01 11:00:00')])
+        with self.assertRaises(ValueError):candidate_days([dict(row,订单状态='已发货，退款成功')])
 
     def test_missing_paid_order_does_not_replace_earlier_verified_day(self):
         with tempfile.TemporaryDirectory() as temp:

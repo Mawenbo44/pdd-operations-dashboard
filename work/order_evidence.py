@@ -28,14 +28,15 @@ def money(row,field):
 
 
 def parts(db,mid,rows,lo,hi):
+    from profit_import import check_trade_date
     counts=dict.fromkeys(dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)),0)
     groups=defaultdict(list)
     now=stamp()
     for row in rows:
         sn=row['订单号'].strip()
-        when=row['订单成交时间'].strip()
+        when=check_trade_date(row)
         day=dt.datetime.fromisoformat(when).date().isoformat() if when else None
-        if not sn or (not day and row['订单状态'].strip() not in ('已取消','待付款','待成交')):
+        if not sn:
             raise ValueError('订单编号或日期不完整')
         qty=int(row['商品数量(件)'])
         if qty<=0:raise ValueError('订单数量异常')

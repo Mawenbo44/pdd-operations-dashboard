@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 from profit_collect import DATA,CM,connect_shop
-from profit_import import save_orders,read
+from profit_import import save_orders,read_order_file
 from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
 from contextlib import closing
 
@@ -94,15 +94,15 @@ def _refresh(shop,step):
   def new(path):
    p=ctx.new_page();pages.append(p);p.goto('https://mms.pinduoduo.com'+path,wait_until='domcontentloaded');return p
   def click(p,text):p.get_by_text(text,exact=True).last.click(timeout=12000)
-  def download(p,locator,ext):
+  def download(p,locator):
    c=ctx.new_cdp_session(p)
    c.send('Browser.setDownloadBehavior',{'behavior':'allow','downloadPath':str(folder)})
    try:
     locator.wait_for(state='visible',timeout=12000)
     locator.evaluate('(button)=>button.click()')
     for _ in range(60):
-     results=list(folder.glob('*'+ext))
-     if len(results)==1 and not list(folder.glob('*.crdownload')):return
+     results=[f for f in folder.iterdir() if f.suffix.lower() in ('.csv','.zip')]
+     if len(results)==1 and not list(folder.glob('*.crdownload')):return results[0]
      p.wait_for_timeout(1000)
     raise ValueError('官方报表未完成下载')
    finally:
@@ -154,9 +154,9 @@ def _refresh(shop,step):
    if urlsplit(report.url).hostname!='mms.pinduoduo.com':raise ValueError('订单报表页面已跳转')
    lo,hi=report_range(card.inner_text(),dt.datetime.now(TZ),requested)
    step[0]='下载订单文件'
-   download(report,button,'.csv')
+   file=download(report,button)
    step[0]='读取订单文件'
-   orders=read(next(folder.glob('*.csv')))
+   orders=read_order_file(file)
    step[0]='复核店铺身份'
    identity()
    step[0]='核对订单总量与历史覆盖'
