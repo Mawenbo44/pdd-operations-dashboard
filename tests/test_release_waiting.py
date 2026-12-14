@@ -20,6 +20,7 @@ class PublicationTiming(unittest.TestCase):
         result=dict(ok=False,sections=parts)
         self.assertTrue(cd.awaiting_yesterday(result,now))
         self.assertFalse(cd.awaiting_yesterday(result,now+dt.timedelta(minutes=1)))
+        self.assertTrue(cd.pending_yesterday_only(result,now+dt.timedelta(minutes=1)))
         for key,value in (('goods',dict(ok=False)),('promotion',dict(ok=False)),
                           ('promotion',dict(ok=True,remaining=1)),('daily',dict(reason='permission')),
                           ('daily',dict(pending=['2026-12-13','2026-12-14']))):
@@ -44,6 +45,28 @@ class PublicationTiming(unittest.TestCase):
             sd.sync_stages(False,False)
             self.assertTrue(sd.state['ok'])
             self.assertFalse(sd.state['waiting'])
+
+    def test_final_recheck_uses_same_shop_after_import_without_hiding_other_failures(self):
+        calls=[]
+        def run(args):
+            calls.append(args[0])
+            if args[0]=='details':raise subprocess.CalledProcessError(5,args)
+            if args[0]=='quick-sync' and cash_failed:raise subprocess.CalledProcessError(4,args)
+        def needs(folder,day):
+            self.assertEqual(folder,'synthetic')
+            self.assertIn('phase-data',calls)
+            self.assertIn('profit-refresh',calls)
+            return missing
+        with patch.object(sd,'run_stage',run),patch.object(sd,'persist'),patch.dict(sd.state),\
+             patch.dict(sd.os.environ,{'PDD_ACCOUNT_DIR':'synthetic'}),\
+             patch.object(sd,'needs_trade_refresh',needs),patch.object(sd.job_history,'begin',return_value=None):
+            for missing,cash_failed,expected in [(False,False,[]),(True,False,['昨日日报待核']),
+                                                  (False,True,['实时资金明细'])]:
+                calls.clear()
+                sd.sync_stages(True,False)
+                self.assertEqual(sd.state['failed'],expected)
+                self.assertEqual(sd.state['ok'],not expected)
+                self.assertFalse(sd.state['waiting'])
 
     def test_opposing_payment_deltas_never_cancel_out(self):
         now=dt.datetime(2026,12,15,5,tzinfo=ops.TZ)

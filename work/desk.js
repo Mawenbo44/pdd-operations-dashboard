@@ -547,7 +547,10 @@ function dayBanner(a){
  const pending=slice().filter(x=>!x||x.audit!=='核心核验通过');
  const cn=new Date(Date.now()+8*3600000),minutes=cn.getUTCHours()*60+cn.getUTCMinutes();
  const hasY=between(shift(today(),-1)),early=minutes<300&&hasY;
- const adPending=hasY&&minutes<695&&list.some(s=>byShop.get(s.id)?.map.get(shift(today(),-1))?.adStatus==='分天报表，待账户复核');
+ const adPending=hasY&&minutes<695&&list.some(s=>{
+  const status=byShop.get(s.id)?.map.get(shift(today(),-1))?.adStatus;
+  return status==='分天报表，待账户复核'||status?.includes('待 11:35 复核');
+ });
  const syncing=list.filter(s=>byShop.get(s.id)?.sync?.busy).length;
  const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+' 个店铺日待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
  const reportOnly=slice().filter(d=>d?.orderSource==='交易日报').length;

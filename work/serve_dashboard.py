@@ -149,6 +149,7 @@ def sync_stages(full,only_today):
             print('任务历史暂时不可写',file=sys.stderr)
     job=journal(job_history.begin,mode)
     waiting=None
+    pending_trade=None
     queue=plan(today,full,only_today)
     if full=='repair' and needs_order_refresh(folder,today):
         queue.insert(0,('官方订单报表',['profit-refresh']))
@@ -168,7 +169,10 @@ def sync_stages(full,only_today):
             pending=args[0] in ('review-daily','details') and getattr(exc,'returncode',None)==3
             denied=(args[0] in ('phase-data','quick-sync','today-sync') and
                     getattr(exc,'returncode',None)==CASH_ONLY_EXIT)
-            if pending:
+            if args[0]=='details' and getattr(exc,'returncode',None)==5:
+                pending_trade=n
+                result='待后续凭据核对'
+            elif pending:
                 waiting=args[0]
                 result='待平台发布'
             elif denied:
@@ -178,6 +182,13 @@ def sync_stages(full,only_today):
                 result='未完整'
                 failed.append(label)
         if job:journal(job_history.finish,job,n,result)
+    if pending_trade is not None:
+        # The trade list can legitimately lack zero values. Verify it after
+        # the same shop's official order, refund, traffic and statement imports.
+        resolved=bool(folder and today==dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+                      and not needs_trade_refresh(folder,today))
+        if job:journal(job_history.finish,job,pending_trade,'明细核验通过' if resolved else '昨日日报待核')
+        if not resolved:failed.append('昨日日报待核')
     if waiting and not failed:
         if job:journal(job_history.finish,job,0,'待平台发布')
         if waiting=='details':

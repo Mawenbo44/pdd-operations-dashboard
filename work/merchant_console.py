@@ -83,6 +83,12 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
                 coupon=inc.get('receipt_coupon'),adCash=ad[2],adAccount=ad[1],adReport=ad[4],
                 adDelta=ad[5],adCredit=ad[3],audit=audit[1],billBasis=audit[10],
                 tradeBasis=audit[11],gaps=list(row.get('gaps',[])))
+    if len(ad)>6 and ad[0]==d and ad[1] is None and ad[5] is None:
+        if ad[6]==collection_report.AD_REVIEW_PENDING:
+            official=(item['spend_source']=='官方分天报表' and type(ad[4]) is int and item['spend']==ad[4])
+            item['adStatus']=('官方分天报表消耗，' if official else '')+ad[6]
+        elif ad[6] in ('账户有未分类流水','推广账户已采，分天报表待补','推广初采与分天报表金额待核'):
+            item['adStatus']=ad[6]
     # A missing cost does not turn individually verified receipts into estimates.
     # Platform success and verified expense are separate, including for a missing debit.
     item['success']=trade[5] if trade[5] is not None else trade[9]
@@ -195,7 +201,7 @@ def ad_tables(folder,mid,report,days):
                         adSettled=sales['settled'],views=sales['views'],clicks=sales['clicks'])
         if info:
             item.update(adAssigned=info['allocated'],unassigned=amount-info['allocated'])
-        if item['adAccount'] is None:item['adStatus']='分天报表，待账户复核'
+        if item['adAccount'] is None:item.setdefault('adStatus','分天报表，待账户复核')
         elif not sales:item['adStatus']='推广效果待补'
         elif not info:item['adStatus']='商品明细待补'
         elif any(totals[d][k]!=sales[k] for k in ('gmv','net','settled','orders','netorders','views','clicks')):

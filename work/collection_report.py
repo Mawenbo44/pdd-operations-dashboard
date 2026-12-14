@@ -11,6 +11,17 @@ from refund_links import reconcile as refund_links,order_vouchers
 from payment_reconciliation import matches as payment_matches,read_checked
 
 
+AD_REVIEW_PENDING='推广账户已采，待 11:35 复核'
+
+
+def awaiting_ad_review(day,stamp,now):
+    """Only describe the scheduled follow-up while a next-day snapshot is current."""
+    if day!=str(now.date()-dt.timedelta(days=1)) or now.time()>=dt.time(11,35):return False
+    captured=dt.datetime.fromisoformat(stamp)
+    return (captured.tzinfo is not None and captured<=now
+            and captured.astimezone(TZ).date()==now.date())
+
+
 def coverage(db,mid):
     return {source:verified_days(db,mid,source) for source in ('bills','orders','refunds','ad_account')}
 
@@ -473,8 +484,12 @@ def build(db,mid,label,official,choices=None,payments=None):
         listing=product_spend[d] if verified else None
         promo=reports.get(d)
         diff=debit-promo if debit is not None and promo is not None else None
-        if not final:note='账户未结或待补采'
-        elif a['unknown']:note='账户有未分类流水'
+        if a and a['unknown']:note='账户有未分类流水'
+        elif a and not final and awaiting_ad_review(d,scopes['ad_account'][d],now):
+            if promo is None:note='推广账户已采，分天报表待补'
+            elif promo!=a['spend']:note='推广初采与分天报表金额待核'
+            else:note=AD_REVIEW_PENDING
+        elif not final:note='账户未结或待补采'
         elif promo is None:note='仅账户已核验'
         elif diff:note='推广范围或金额有差异'
         else:note='金额相符'
