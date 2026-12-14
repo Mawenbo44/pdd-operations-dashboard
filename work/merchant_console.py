@@ -220,6 +220,18 @@ def order_coupons(tables):
         r[3] and ids[r[3]]==1 and type(r[2]) is int and r[2]>0 for r in v)}
 
 
+def refund_timing(item,evidence):
+    """Both completion and posting totals must tie to this shop's daily view."""
+    available=item['available']
+    if (not evidence or not all(available.get(k) for k in ('refunds','debits','bills'))
+            or available.get('unmatchedRefundPosting') or item.get('refundPending')
+            or item.get('refundUnallocated') or item.get('unallocatedCouponCases')):
+        return None
+    values=[item.get(k) for k in ('debited','refundCoupon','cashRefund','cashRefundCoupon')]
+    if any(type(v) is not int or v<0 for v in values) or evidence[0]!=values:return None
+    return evidence[1]
+
+
 def refund_views(days,tables):
     """Match by completion day. Count claims and distinct orders independently."""
     claims=defaultdict(list)
@@ -297,6 +309,9 @@ def build(folder,mid,label):
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
         if report['first']<=r[0]<=report['last']])
     tables['expenses']=expense_table(tables['cash']['rows'],days,inc)
+    # expense_table populates the two posting-date totals for this comparison.
+    for day in days:
+        day['refundTiming']=refund_timing(day,report.get('refundTiming',{}).get(day['day']))
     state={}
     fp=folder/'sync-status.json'
     if fp.is_file():

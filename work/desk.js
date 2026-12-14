@@ -233,6 +233,52 @@ function bars(list,style='money'){
  const max=Math.max(0,...list.map(r=>r[1]).filter(ok));
  return '<div class="mix">'+list.map(([label,v,more,color],i)=>`<div class="rank"><label><span>${esc(label)}</span><b>${fmt(v,style)}</b></label><div class="bar"><i style="background:${color||palettes[i%5][0]};width:${max&&ok(v)?100*Math.max(v,0)/max:0}%"></i></div>${more?'<small>'+esc(more)+'</small>':''}</div>`).join('')+'</div>'
 }
+function refundTimingPanel(a){
+ const shops=chosen(),dates=period(),title='跨期扣账核对';
+ const fields=[['principal','退款本金','debited','cashRefund'],['coupon','退券','refundCoupon','cashRefundCoupon']];
+ const emptyFlow=()=>({principal:0,coupon:0,principalCount:0,couponCount:0});
+ const before=emptyFlow(),after=emptyFlow(),issues=[];
+ const valid=n=>Number.isSafeInteger(n)&&n>=0;
+ const date=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&ok(Date.parse(d))&&shift(d,0)===d;
+ const traced=(r,d)=>r&&date(r.completed)&&date(r.posted)&&r.completed<r.posted&&
+  (r.completed===d||r.posted===d)&&fields.every(([k])=>valid(r[k])&&valid(r[k+'Count'])&&
+   (r[k]===0)===(r[k+'Count']===0));
+ const ready=(d,i)=>d?.day===dates[i]&&d.available?.bills&&d.available?.debits&&!d.available.unmatchedRefundPosting&&
+  d.refundPending===0&&d.refundUnallocated===0&&d.unallocatedCouponCases===0&&
+  fields.every(([,,base,cash])=>valid(d[base])&&valid(d[cash]))&&
+  Array.isArray(d.refundTiming)&&d.refundTiming.every(r=>traced(r,d.day));
+ const add=(to,from)=>{for(const k of Object.keys(to))to[k]+=from[k]};
+ for(const shop of shops){
+  const rows=slice([shop]),missing=rows.findIndex((d,i)=>!ready(d,i));
+  if(missing>=0){issues.push(shop.label+' · '+dates[missing]+' 的退款或扣账明细待核');continue}
+  const incoming=emptyFlow(),outgoing=emptyFlow();
+  for(const d of rows)for(const r of d.refundTiming){
+   // Both dates can carry the same posting. Count only the in-period endpoint.
+   if(r.completed<state.lo&&r.posted===d.day)add(incoming,r);
+   if(r.completed===d.day&&r.posted>state.hi)add(outgoing,r)
+  }
+  for(const [k,label,base,cash] of fields){
+   const expected=sum(rows.map(d=>d[base]))+incoming[k]-outgoing[k],actual=sum(rows.map(d=>d[cash]));
+   if(!valid(expected)||!valid(actual)||expected!==actual)
+    issues.push(shop.label+' · '+label+'按跨期推算 '+money(expected)+'，实际扣账 '+money(actual))
+  }
+  add(before,incoming);add(after,outgoing)
+ }
+ if(!shops.length||shops.length!==state.ids.length||!dates.length)issues.push('选中店铺或日期不完整');
+ if(issues.length)return panel(title,note(issues.slice(0,3).join('。')+'。'+(issues.length>3?'另有 '+(issues.length-3)+' 处待核。':'')+'请查看退款复核和售后资金流水。'),chip('待核','warn'));
+ if(fields.some(([k,,base,cash])=>!valid(a[base])||!valid(a[cash])||a[base]+before[k]-after[k]!==a[cash]))
+  return panel(title,note('退款与扣账汇总不完整，暂无法核对。'),chip('待核','warn'));
+ const status=chip(shops.length>1?shops.length+' 家店逐店已对平':'本金与退券已对平','good');
+ if(!before.principal&&!before.coupon&&!after.principal&&!after.coupon)
+  return panel(title,note('本期无跨期扣账。退款本金 '+money(a.debited)+'、退券 '+money(a.refundCoupon)+' 均与资金流水相符。'),status);
+ const entry=(x,k)=>fmt(x[k+'Count'])+' 笔 · '+money(x[k]);
+ const details=fields.map(([k,label,base,cash])=>'<div>'+
+  line(label+' · 退款完成日',money(a[base]))+
+  line('＋ 以前退款，本期扣账',entry(before,k))+
+  line('− 本期退款，以后扣账',entry(after,k))+
+  line('本期实际扣账',money(a[cash]),'total')+'</div>').join('');
+ return panel(title,'<div class="dual">'+details+'</div>'+note('笔数按资金流水统计。本期内完成且扣账的退款不重复计算。'),status)
+}
 function refundPanels(a){
  const periodText=state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi;
  const days=slice(),pending=days.filter(d=>ok(d?.refundPending)),known=sum(pending.map(d=>d.refundPending));
@@ -253,7 +299,7 @@ function refundPanels(a){
   line('申诉补回收入',money(a.cashback))+
   note('扣账可能晚于退款。两栏按不同日期归集，不能直接相减。申诉补回冲抵店铺其他扣款，未分配至具体退款。'),
   drill('看流水','returns','refundCash'));
- return '<div class="dual">'+success+cash+'</div>'
+ return '<div class="dual">'+success+cash+'</div>'+refundTimingPanel(a)
 }
 function paymentPanel(){
  const selected=slice(),covered=selected.filter(d=>d?.payment?.verified&&d.available?.paymentProof);

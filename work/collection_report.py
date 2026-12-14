@@ -269,6 +269,8 @@ def build(db,mid,label,official,choices=None,payments=None):
     cases=list(rows('cases'))
     settled={d for d in scopes['bills'] if complete('bills',d)}
     links=refund_links(cases,all_bills,settled)
+    from refund_links import posting_dates
+    result['refundTiming']=posting_dates(cases,all_bills,links,settled)
     order_only=order_vouchers(cases,all_bills,links,settled)
     refunded_sn,charged_sn,unresolved=refund_totals(cases,links,order_only)
     success_count=Counter()

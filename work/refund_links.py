@@ -73,6 +73,68 @@ def verified_order_ids(cases,bills,matched,verified):
     return result
 
 
+def posting_dates(cases,bills,matched,verified):
+    """Report daily totals and dated movements without assigning ambiguous debits.
+
+    Use every retained claim, including claims completed before the visible
+    window. No order number or payment identifier is returned to the client.
+    """
+    from business_ledger import is_shipping_compensation
+    if len({_order(r)[0] for group in (cases,bills) for r in group})>1:
+        raise ValueError('请分店核对跨期退款')
+    ledger={}
+    ambiguous=set()
+    blocked=set()
+    movements={}
+    assigned=Counter()
+    totals=defaultdict(lambda:[0,0,0,0])
+    for b in bills:
+        if is_shipping_compensation(b):continue
+        if b['kind']!='退款' and b['detail']!='退款退优惠券':continue
+        key=(_order(b)[0],str(b['bid']))
+        if key in ledger:
+            ambiguous.add(key)
+            blocked.add(ledger[key]['day'])
+            blocked.add(b['day'])
+        ledger[key]=b
+    for case in cases:
+        if case['status']!='退款成功':continue
+        day=case['day']
+        link=matched.get(case['ref'])
+        if not day or not link or not link[4] or None in link[:2]:
+            blocked.add(day)
+            continue
+        ids=[(_order(case)[0],bid) for bid in link[4].split(' / ')]
+        sums=[0,0]
+        for key in ids:
+            assigned[key]+=1
+            b=ledger.get(key)
+            if not b or key in ambiguous or _order(b)!=_order(case) or b['day'] not in verified or b['day']<day:
+                blocked.add(day)
+                if b:blocked.add(b['day'])
+                continue
+            index=0 if b['kind']=='退款' else 1
+            sums[index]-=b['amount']
+            totals[b['day']][2+index]-=b['amount']
+            if day==b['day']:continue
+            entry=movements.setdefault((day,b['day']),dict(completed=day,posted=b['day'],
+                                       principal=0,coupon=0,principalCount=0,couponCount=0))
+            field=('principal','coupon')[index]
+            entry[field]-=b['amount']
+            entry[field+'Count']+=1
+        if tuple(sums)!=link[:2]:
+            blocked.add(day)
+            blocked.update(ledger[k]['day'] for k in ids if k in ledger)
+        for i in (0,1):totals[day][i]+=sums[i]
+    for key,b in ledger.items():
+        if assigned[key]!=1:blocked.add(b['day'])
+    dated=defaultdict(list)
+    for (start,end),entry in sorted(movements.items()):
+        dated[start].append(entry)
+        dated[end].append(entry)
+    return {d:(totals[d],dated[d]) for d in set(verified)-blocked}
+
+
 def reconcile(cases,bills,verified):
     """Return {reference: (principal, coupon, explanation, posting days, bill IDs)}.
 
