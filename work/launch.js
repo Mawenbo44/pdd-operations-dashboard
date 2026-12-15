@@ -153,18 +153,22 @@ window.OpsLaunch=(()=>{
  function creative(x,d){
   const c=d.copy||{},p=selected(d)||{}, labels=list(d.variants).map(v=>v.sku);
   const draft=x.drafts?.find(item=>item.id===d.draftId);
+  const comparisons=list(d.plans).map(plan=>fold(plan.name+(plan.id===d.selected?' · 已选':'')+'  /  '+list(plan.skus).map(s=>s.sku+' '+money(s.price)).join(' · '),
+      emptyNote(plan.summary)+skuRows(plan,new Set(),true)+emptyNote(plan.stop))).join('');
   const content=`<h3>${esc(c.title||productName(d))}</h3>${bullets(c.bullets)}
    ${list(c.detail).map(t=>'<p>'+esc(t)+'</p>').join('')}
    <div class="ln-tags">${labels.map(t=>chip(t)).join('')}</div>
    <small>${esc(p.name)} · ${c.provider==='deepseek'?'DeepSeek 排版':'本地排版'}</small>
+   ${list(c.checks).some(v=>v.includes('未得到可核验'))?emptyNote('此次 AI 返回未通过核验，已采用本地排版。'):''}
    ${fold('已选方案与定价依据',emptyNote(p.name+' · 方案日预算 '+money(p.daily)+'。'+p.summary)+
       skuRows({skus:d.variants},new Set(list(d.variants).map(v=>v.units)),true)+
-      (d.variants?.some(v=>v.units===p.skus?.[0]?.units)?emptyNote(p.stop):emptyNote('原优先规格未选中，请复核推广预算和止损条件。')))}`;
+      (d.variants?.some(v=>v.units===p.skus?.[0]?.units)?emptyNote(p.stop):emptyNote('原优先规格未选中，请复核推广预算和止损条件。')),true)}
+   ${fold('回看全部经营方案',comparisons)}`;
   return card('商品图文',content,chip('方案已确认','good'))+
    '<div id="launchArt"></div>'+
    (d.draftId?card('上架与审核',`<p>${esc(draft?.product?.title||c.title)}</p>
       ${draft?draftInfo(draft):''}<p>${esc(x.publishing?.message||'正式上架前需完成平台核验。')}</p>
-      <div class="ln-line ln-last"><small>${d.demo||draft?.launchBlocks?.length?'这份草稿不具备正式发布条件。':'请在草稿页申请演练，或核验权限后申请正式上架。'}</small>${action('openDraft','查看上架草稿','primary')}</div>`,chip('草稿已创建')):
+      <div class="ln-line ln-last"><small>${d.demo||draft?.launchBlocks?.length?'这份草稿不具备正式发布条件。':'请在草稿页申请演练，或核验权限后申请正式上架。'}</small>${action('openDraft','查看上架草稿','primary')}</div>`,chip(draft?.state==='simulated'?'演练完成 · 未提交平台':'草稿已创建')):
     writable()?editor(d):'')
  }
  function stagePanel(t,history){

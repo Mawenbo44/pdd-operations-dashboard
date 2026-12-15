@@ -171,24 +171,46 @@ window.LaunchArt=(()=>{
    }
   }
   signal.addEventListener('abort',()=>{for(const i of sources)i.close?.()});
+  async function decode(item,num){
+   let file=item;
+   if(num!==undefined){
+    const r=await fetch(item.src,{signal,credentials:'same-origin'});
+    if(!r.ok)throw Error();
+    file=await r.blob()
+   }
+   if(!['image/webp','image/jpeg','image/png'].includes(file.type)||file.size>20*1024*1024)throw Error();
+   const image=await createImageBitmap(file);
+   if(signal.aborted||image.width*image.height>40000000){image.close();throw Error()}
+   sources.add(image);
+   return {label:num!==undefined?item.title:file.name,image,num}
+  }
+  function release(){
+   const used=new Set([base,...overrides.values()].filter(Boolean).map(v=>v.image));
+   for(const s of sources)if(!used.has(s)){s.close();sources.delete(s)}
+  }
+  async function arrange(){
+   const turn=++version;
+   msg('正在匹配本店商品图…');
+   const results=await Promise.allSettled(photos.slice(0,4).map(decode));
+   if(signal.aborted||turn!==version){release();return}
+   const choices=results.filter(v=>v.status==='fulfilled').map(v=>v.value);
+   if(!choices.length){msg('本店实物图暂不可用，请另选图片。');return}
+   base=choices[0];
+   for(const [i,v] of [0,1,2,1,2,0,1,2].entries())overrides.set(i,choices[v%choices.length]);
+   d.variants.forEach((item,i)=>{
+    const match=choices.find(v=>d.photoSizes?.[photos[v.num].key]===item.units);
+    if(match)overrides.set(i+8,match)
+   });
+   conf.checked=false;render();msg('已按本店素材排版，旧商品图上的文字和规格需逐张核对。')
+  }
   async function pick(item,num){
    const turn=++version,at=index;
    msg('正在读取图片…');
    try{
-    let file=item;
-    if(num!==undefined){
-     const r=await fetch(item.src,{signal,credentials:'same-origin'});
-     if(!r.ok)throw Error();
-     file=await r.blob()
-    }
-    if(!['image/webp','image/jpeg','image/png'].includes(file.type)||file.size>20*1024*1024)throw Error();
-    const image=await createImageBitmap(file);
-    if(turn!==version||signal.aborted||image.width*image.height>40000000){image.close();return}
-    sources.add(image);
-    const value={label:num!==undefined?item.title:file.name,image,num};
+    const value=await decode(item,num);
+    if(turn!==version||signal.aborted){value.image.close();return}
     if(!base)base=value;else overrides.set(at,value);
-    const used=new Set([base,...overrides.values()].map(v=>v.image));
-    for(const s of sources)if(!used.has(s)){s.close();sources.delete(s)}
+    release();
     conf.checked=false;render();msg('请检查实物图上的品牌、净重与选中规格是否相符。')
    }catch{if(!signal.aborted)msg('这张图片不可用，请选择另一张 JPG、PNG 或 WebP 实拍图。')}
   }
@@ -227,7 +249,7 @@ window.LaunchArt=(()=>{
    const action=btn.dataset.art;
    if(action.startsWith('part')){index=Number(action.slice(4));render();return}
    if(action.startsWith('theme')){theme=Number(action.slice(5));conf.checked=false;render();return}
-   if(action==='all'&&current){base=current;overrides.clear();conf.checked=false;render();return}
+   if(action==='all'&&current){base=current;overrides.clear();release();conf.checked=false;render();return}
    if(action==='local'){q('.la-file').click();return}
    if(action.startsWith('pic')){const n=Number(action.slice(3));await pick(photos[n],n);return}
    try{
@@ -245,7 +267,7 @@ window.LaunchArt=(()=>{
    parts[index].title=e.target.value;conf.checked=false;render();e.target.setSelectionRange(pos,pos)
   };
   q('.la-file').onchange=e=>{const item=e.target.files[0];e.target.value='';if(item)pick(item)};
-  render();if(photos.length)pick(photos[0],0)
+  render();if(photos.length)arrange()
  }
  return Object.freeze({mount,destroy})
 })();
