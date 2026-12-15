@@ -3,6 +3,8 @@ window.OpsDesk=(()=>{
  const endpoint='/desk/v1/operations';
  const names={pending:'待审批',approved:'已通过',draft:'待核对',simulated:'演练完成',rejected:'已驳回',blocked:'未通过检查',cancelled:'已撤销',refused:'已驳回',submitted:'已送平台',uncertain:'回执待核',editing:'待编辑',reviewing:'平台审核中',unknown:'审核待核',done:'已完成',saved:'已保存',archived:'已归档',keep:'保留',stop:'停止',adjust:'调整'};
  const labels={budget:'预算设置',scan:'生成复核任务',scheduled:'同步后复核',approve:'批准',reject:'驳回',confirm:'提交平台',check:'权限检查',review:'跟踪审核',draft:'生成草稿',offer:'保存报价',trial:'测款申请',feedback:'复盘反馈',task:'运营任务',request:'申请发布',rehearse:'申请演练',discard:'撤销',archive:'归档报价',restore:'恢复报价',finish:'记录执行'};
+ Object.assign(labels,{plan:'生成经营方案',selectPlan:'确认经营方案',launchDraft:'保存上新草稿',launchTrial:'申请新品测款'});
+ Object.assign(names,{planned:'待选方案',selected:'已确认方案',drafted:'已保存草稿'});
  const fieldNames={name:'商品名称',brand:'品牌',category:'商品类目',origin:'产地',sku:'销售规格',materials:'材质或配料',description:'已核实的商品特点',logistics:'发货与物流',units:'每单件数',cost:'单件采购成本',shipping:'运费',pack:'包装费',ad:'推广费',risk:'风险预留',feeBps:'平台费率',targetBps:'目标利润率',price:'拼团标价',promo:'商家优惠',stock:'可售件数',catId:'末级类目 ID',templateId:'运费模板 ID',specId:'规格 ID',singlePrice:'单买价',image:'官方主图地址'};
  const amounts=['cost','shipping','pack','ad','risk','feeBps','targetBps','price','promo','singlePrice'];
  const writable=()=>state.role!=='viewer', owner=()=>state.role==='owner';
@@ -56,33 +58,41 @@ window.OpsDesk=(()=>{
  function draftCard(x,d){
   const id=d.id,p=d.product,q=d.preview,report=d.reviewed?d.report:d.submission||d.report;
   const pending=d.state==='pending',live=d.mode==='live',editable=['draft','blocked','refused','simulated'].includes(d.state);
+  const maySubmit=!d.demo&&!d.launchBlocks?.length;
   const trace=d.submission?.goodsId;
+  const approved=d.state==='approved'&&live&&!d.demo&&report?.state==='approved'&&report.goodsId===trace&&
+    report.commitId===d.submission?.commitId&&/^[1-9]\d{0,19}$/.test(trace);
   const controls=[];
   if(writable()){
-   controls.push(action('copy','复制为新草稿',id));
+   if(!p.variants?.length)controls.push(action('copy','复制为新草稿',id));
    if(editable)controls.push(action('rehearse','申请上架演练',id));
-   if(owner()&&editable)controls.push(action('check','核验平台权限',id));
-   if(editable&&d.lastCheck&&d.report?.ready&&q.ready)controls.push(action('request','申请正式上架',id,'primary'));
+   if(owner()&&editable&&maySubmit)controls.push(action('check','核验平台权限',id));
+   if(editable&&maySubmit&&d.lastCheck&&d.report?.ready&&q.ready)controls.push(action('request','申请正式上架',id,'primary'));
    if(owner()&&pending){
-    controls.push(action(live?'confirm':'sim',live?'核对并正式发布':'批准演练',id,'primary'),action('denyDraft','驳回',id))
+    if(!live||maySubmit)controls.push(action(live?'confirm':'sim',live?'核对并正式发布':'批准演练',id,'primary'));
+    controls.push(action('denyDraft','驳回',id))
    }
    if(owner()&&trace&&['submitted','reviewing','editing','unknown','uncertain'].includes(d.state))controls.push(action('review','查询审核结果',id));
    if(editable||pending)controls.push(action('discard','撤销',id,'text'))
   }
-  return section(p.title,`<div class="op-line"><span>${esc(p.input.sku||'规格待补')} · 拼团 ${money(p.input.price)} · 单买 ${money(p.singlePrice)} · 库存 ${fmt(p.input.stock)} 件</span><small>${when(d.checked)}</small></div>
+  const bundle=!!p.variants?.length;
+  const heading=bundle?p.variants.length+' 个规格 · 逐项核对价格及库存':(p.input.sku||'规格待补')+' · 拼团 '+money(p.input.price)+' · 单买 '+money(p.singlePrice)+' · 库存 '+fmt(p.input.stock)+' 件';
+  return section(p.title,`<div class="op-line"><span>${esc(heading)}</span><small>${when(d.checked)}</small></div>
+    ${bundle?window.OpsLaunch.draftInfo(d):''}
     ${pending?note(live?'正式上架申请会将商品提交至拼多多审核，请逐项核实。':'本次为工作台演练，不会提交给拼多多。'):''}
-    ${d.state==='simulated'?note('演练记录已保存，未发送平台。正式发布仍须完成下列检查。'):''}
+    ${d.state==='simulated'?note(maySubmit?'演练记录已保存，未发送平台。正式发布仍须完成下列检查。':'演练记录已保存，未发送平台。此草稿无法正式发布。'):''}
     ${d.state==='uncertain'?note('提交结果不确定，请到官方后台核查。不要重复发布。'):''}
     ${d.state==='refused'?note(d.reason):''}
     ${trace?note('平台商品 '+trace+' · 提交号 '+(d.submission.commitId||'待核')):''}
+    ${approved?`<a class="btn" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://mobile.yangkeduo.com/goods.html?goods_id=${esc(trace)}">到买家页核对商品 ↗</a>`:''}
     ${report?note([report.message,report.rejectReason].filter(Boolean).join(' · ')):''}
     <details class="op-more" ${pending&&live?'open':''}><summary>商品详情与发布检查 · ${q.blockers?.length||0} 项待确认</summary>
-    ${preview(d)}<p>类目 ${esc(p.catId||'待补')} · 运费模板 ${esc(p.templateId||'待补')} · 规格 ${esc(p.specId||'待补')}</p>
+    ${bundle?'<p>'+esc(p.description)+'</p>':preview(d)}<p>类目 ${esc(p.catId||'待补')} · 运费模板 ${esc(p.templateId||'待补')}${bundle?'':' · 规格 '+esc(p.specId||'待补')}</p>
     <p>主图 ${esc(d.image||'待补')}</p>
-    ${q.summary?.detailGallery?`<p>参考价 ${money(q.summary.marketPrice)} · 可售整单 ${fmt(q.summary.quantity)} · 重量 ${fmt(q.summary.weight)} 克 · 发货承诺 ${fmt(q.summary.shipmentLimitSecond/3600)} 小时</p>
+    ${q.summary?.detailGallery?`<p>参考价 ${money(q.summary.marketPrice)}${bundle?'':' · 可售整单 '+fmt(q.summary.quantity)+' · 重量 '+fmt(q.summary.weight)+' 克'} · 发货承诺 ${fmt(q.summary.shipmentLimitSecond/3600)} 小时</p>
     <p>七天无理由退换 ${q.summary.isRefundable?'支持':'不支持'} · 假一赔十 ${q.summary.isFolt?'支持':'不支持'}</p>
-    ${warnings(q.summary.detailGallery)}<p>商品属性 ${esc(JSON.stringify(q.summary.goodsProperties))}</p>
-    <p>规格属性 ${esc(JSON.stringify(q.summary.skuProperties))}</p>`:''}
+    ${bundle?'':warnings(q.summary.detailGallery)}<p>商品属性 ${esc(JSON.stringify(q.summary.goodsProperties))}</p>
+    ${bundle?'':'<p>规格属性 '+esc(JSON.stringify(q.summary.skuProperties))+'</p>'}`:''}
     ${report?.ruleDigest?note('类目核验摘要 '+report.ruleDigest):''}
     ${warnings(q.blockers)}${warnings(report?.blockers)}</details>
     <div class="op-controls" data-draft="${id}">${controls.join('')}</div>`,tag(d.state))
@@ -91,7 +101,7 @@ window.OpsDesk=(()=>{
   return section('拼多多发布权限',`<p>${esc(x.publishing.message||'请核对平台授权。')}</p>
   <p>平台模板决定类目、素材与物流要求。演练仅在本系统流转。正式发布需要管理员在线核验并二次确认。</p>
   <div class="op-controls"><a class="btn" href="https://mms.pinduoduo.com/goods/category" target="_blank" rel="noopener noreferrer">打开官方发布页 ↗</a>
-  ${links('studio','制作商品','primary')}</div>`,tag(x.publishing.enabled?'已配置':'尚未开通'))+
+  ${links('launch','AI 智能上新','primary')}${links('studio','制作商品')}</div>`,tag(x.publishing.enabled?'已配置':'尚未开通'))+
    (x.drafts.map(d=>draftCard(x,d)).join('')||empty('暂无商品草稿','从选品页带入规格，或打开 AI 商品制作。'))
  }
  function tasks(x,all){
@@ -178,6 +188,10 @@ window.OpsDesk=(()=>{
    if(!active())return;
    toast(msg);render()
   }
+  if(state.tab==='launch'){
+   window.OpsLaunch.bind(root,x,{jump,active,cents,int,run,post:(op,body)=>post(x,op,body)});
+   return
+  }
   root.onsubmit=e=>{
    e.preventDefault();
    const form=e.target,btn=e.submitter;
@@ -263,7 +277,8 @@ window.OpsDesk=(()=>{
     }else if(op==='confirm'){
      args.fingerprint=draft.preview.fingerprint;
      const p=draft.product;
-     args.confirmation=await approval('正式提交拼多多审核',name+' · '+p.input.sku+' · 拼团 '+money(p.groupPrice)+' · 单买 '+money(p.singlePrice)+' · 整单库存 '+fmt(draft.preview.summary?.quantity)+'。可能在审核通过后上架。','正式发布','输入 确认发布'+x.mall);
+     const summary=p.variants?.length?window.OpsLaunch.orderSummary(draft):p.input.sku+' · 拼团 '+money(p.groupPrice)+' · 单买 '+money(p.singlePrice)+' · 整单库存 '+fmt(draft.preview.summary?.quantity);
+     args.confirmation=await approval('正式提交拼多多审核',name+' · '+summary+'。可能在审核通过后上架。','正式发布','输入 确认发布'+x.mall);
      if(args.confirmation!=='确认发布'+x.mall)return
     }else if(['request','approve','discard','archive'].includes(op)){
      const info=op==='approve'?name+'，占用今日预算 '+money(task.amount):op==='archive'?x.label+' · '+x.offers.find(o=>o.id===id).supplier:name;
@@ -289,7 +304,7 @@ window.OpsDesk=(()=>{
   if(!x){v.innerHTML=empty('当前店铺暂不可用','请刷新或在右上角重新选择店铺。');return}
   picked=x.shop;
   const data=(seed?.shop===picked&&seed.mall===x.mall?seed.initial:null)||{};seed=null;
-  const body={market:()=>window.OpsMarket.market(x),intel:()=>window.OpsIntel.show(x),supply:()=>window.OpsMarket.supply(x),studio:()=>studio(x,data),drafts:()=>drafts(x),tasks:()=>tasks(x,loaded),trials:()=>trials(x,data)};
+  const body={market:()=>window.OpsMarket.market(x),launch:()=>window.OpsLaunch.show(x),intel:()=>window.OpsIntel.show(x),supply:()=>window.OpsMarket.supply(x),studio:()=>studio(x,data),drafts:()=>drafts(x),tasks:()=>tasks(x,loaded),trials:()=>trials(x,data)};
   const tabsUI=Object.entries(tabs.operator).map(([k,t])=>links(k,t,tab===k?'active':'')).join('');
   try{
    v.innerHTML=`<div class="op-root">
@@ -303,7 +318,10 @@ window.OpsDesk=(()=>{
    if($('opArt'))window.OpsArt.mount($('opArt'),{title:data.name,sku:data.sku,brand:data.brand});
    window.OpsMarket.bind(x);
    if(tab==='intel')window.OpsIntel.bind(x);
-   if(tab==='market'&&location.hash==='#op-match'){
+   if(tab==='drafts'&&data.draftId){
+    const target=Array.from(root.querySelectorAll('[data-draft]')).find(el=>el.dataset.draft===data.draftId)?.closest('section');
+    if(target)requestAnimationFrame(()=>{if(target.isConnected){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'center'})}})
+   }else if(tab==='market'&&location.hash==='#op-match'){
     const match=root.querySelector('.om-page .panel:last-child');
     if(match){match.style.scrollMarginTop='88px';match.scrollIntoView({block:'start'})}
    }else root.querySelector('.tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})

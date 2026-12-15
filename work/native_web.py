@@ -126,7 +126,8 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),mime)
         if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css',
                                              '/desk/ops.js','/desk/ops.css','/desk/ops_art.js','/desk/ops_art.css',
-                                             '/desk/ops_market.js','/desk/ops_market.css','/desk/intel.js','/desk/intel.css'):
+                                             '/desk/ops_market.js','/desk/ops_market.css','/desk/intel.js','/desk/intel.css',
+                                             '/desk/launch.js','/desk/launch.css','/desk/launch_art.js','/desk/launch_art.css'):
             suffix=path.rsplit('.',1)[1]
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
@@ -141,6 +142,42 @@ class Gateway(BaseHTTPRequestHandler):
             except (ValueError,KeyError):
                 return self.send_error(400)
             return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
+        if path in ('/desk/v1/launch-photo','/desk/v1/launch-upload'):
+            import ops_center,launch_media
+            try:
+                q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                if any(len(v)!=1 for v in q.values()):raise ValueError()
+                if self.command=='GET' and path.endswith('/launch-photo'):
+                    if set(q)!={'shop','key'} or not re.fullmatch('[0-9a-f]{64}',q['key'][0]):raise ValueError()
+                    k=q['shop'][0]
+                    scope=ops_center._shop(accounts.BASE,workspace,k)
+                    payload=launch_media.library(scope[0],scope[1],q['key'][0])
+                    if not payload or scope!=ops_center._shop(accounts.BASE,workspace,k):
+                        return self.send_error(404)
+                    self.send_response(200)
+                    self.send_header('Content-Type',launch_media.kind(payload))
+                    self.send_header('Content-Length',str(len(payload)))
+                    self.send_header('Cache-Control','private,no-store')
+                    self.send_header('X-Content-Type-Options','nosniff')
+                    self.send_header('Cross-Origin-Resource-Policy','same-origin')
+                    self.end_headers()
+                    try:self.wfile.write(payload)
+                    except (BrokenPipeError,ConnectionResetError):pass
+                    return
+                if (path.endswith('/launch-upload') and self.command=='POST' and role=='owner'
+                        and self.headers.get('Origin')==ORIGIN and self.headers.get('X-Dashboard')=='sync'
+                        and self.headers.get('X-Confirm-Upload')=='yes' and self.headers.get_content_type()=='image/jpeg'
+                        and set(q)=={'shop','mall','run'}):
+                    n=int(self.headers.get('Content-Length','0'))
+                    if not 20<=n<=1048576:return self.send_error(413)
+                    payload=self.rfile.read(n)
+                    if len(payload)!=n:raise ValueError()
+                    link=launch_media.upload(accounts.BASE,workspace,q['shop'][0],q['mall'][0],q['run'][0],payload)
+                    return self.send(200,json.dumps(dict(url=link)),'application/json')
+                return self.send_error(403)
+            except (ValueError,TypeError,LookupError):
+                return self.send(400,json.dumps(dict(error='请检查素材、店铺授权与平台图片空间。未确认回执前请勿重传。')),'application/json')
+            except (sqlite3.Error,OSError):return self.send_error(503)
         if path=='/desk/v1/operations':
             import ops_center
             mime='application/json; charset=utf-8'

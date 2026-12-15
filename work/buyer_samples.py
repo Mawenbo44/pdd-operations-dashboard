@@ -50,7 +50,8 @@ def _parse(mid, record, now):
     _require(checked and checked<=now and checked[:10]>=str(dt.date.fromisoformat(now[:10])-89*DAY))
     title=_label(record.get('title'),180)
     store=_label(record.get('store'),65)
-    listed=_price(record.get('listPrice'))
+    # A direct link has no contemporaneous search-page price. Do not carry a previous quote forward.
+    listed=None if record.get('listPrice') is None else _price(record['listPrice'])
     variants=record.get('variants')
     _require(isinstance(variants,list) and 0<len(variants)<=50)
     seen=set()

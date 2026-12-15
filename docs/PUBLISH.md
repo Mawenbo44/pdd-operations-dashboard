@@ -1,6 +1,6 @@
 # 单商品发布与审核
 
-商品制作和审批演练默认只在本店工作台完成。演练不会在拼多多创建草稿。正式发布仅支持国内普通新品、单规格、非预售。店主需要先完成拼多多开放平台授权，再核实模板和本次提交内容。已有商家后台登录、采集权限、AI 密钥均不能代替发品授权。
+商品制作和审批演练默认只在本店工作台完成。演练不会在拼多多创建草稿。正式发布适配国内普通非预售新品，一个链接可包含一个或多个已核实的规格。每个 SKU 对应一个平台规格编号。店主需要先完成拼多多开放平台授权，再核实模板和本次提交内容。已有商家后台登录、采集权限、AI 密钥均不能代替发品授权。
 
 ## 逐店配置
 
@@ -17,6 +17,7 @@
   "mallId": "820100",
   "enabled": false,
   "allowSubmit": false,
+  "allowImageUpload": false,
   "clientId": "",
   "clientSecret": "",
   "accessToken": "",
@@ -59,11 +60,33 @@
 | `detailGallery` | 提前通过本店平台图片空间上传并核实的 1 至 20 张详情图。首图由该草稿独立传入，用于轮播首图及 SKU 缩略图。只接收允许的平台 HTTPS 域名且不带查询参数。系统不下载图片，权属、尺寸与内容由店主核实 |
 | `goodsProperties`、`skuProperties` | 按平台规则提供商品属性与 SKU 属性数组。仅在确实没有相应属性时传空数组。每项须有 `ref_pid` 和有效的 `vid` 或 `value`，销售属性的 `spec_id` 须与规格一致。需要特殊标品、必设多件优惠或当前模板无法解释的强制规则时请使用官方后台 |
 
+## 多规格共用一个链接
+
+每个可售 SKU 使用一份独立模板，每份复用上表字段。为属于同一个商品链接的模板增加相同的非空 `listingGroup`，例如 `cup-series`。请逐项确认各模板的 SKU 名、每单件数、重量、规格编号、规格缩略图和属性值。旧模板不加分组仍可发布单一规格。单个商品本地至多接收 50 个 SKU，实际限制以该店类目为准。
+
+| 字段 | 处理方式 |
+| --- | --- |
+| `match` | 逐项精确匹配品名、规格名和每单件数。缺失的品牌、类目、产地、材质仅由唯一且已批准的本店实物模板补全。多个候选或与商家填写内容冲突时不填 |
+| `listingGroup` | 组内共用商品名称、类目路径、品牌、产地、材质、运费模板、规则摘要、参考价、发货及售后承诺。分组不适用于不同产品拼接 |
+| `goodsProperties` | 各模板非销售属性必须一致。销售属性含本规格的 `spec_id`，对应同一销售属性维度，汇总后只提交一份商品属性数组。在线核对每个 SKU 与各自的选项 |
+| `skuProperties`、`weight` | 每个 SKU 独立使用其对应模板的规格属性和实际克重 |
+| `carouselGallery`、`detailGallery` | 草稿可选用已上传的本店图集。无草稿图集时可从已匹配的主推规格模板带入。轮播首张必须与首图相同，轮播最多 10 张，详情最多 20 张，每组内部不重复 |
+| `thumbUrl` | 每个模板可提供对应的官方规格图地址。优先使用已确认的草稿规格图，没有独立缩略图时沿用主图 |
+
+服务层 `autofill(mid, product, image)` 返回商品及主图，不联网。多规格商品的 `product.variants` 包含主推款和其余 SKU，首行与顶层主推信息保持一致。每行使用 `input`、`singlePrice`、`groupPrice`，可选 `specId`、`image`。按规格分别重算成本、库存和可售整单数。同一批原料若用于多个规格，商家需先拆分库存配额，不能让每个 SKU 都占用同一份原料。标题使用共用实物字段，详情列出所有可选规格。
+
+## 图片空间上传
+
+默认不上传。图片上传需要该店应用获得图片空间权限，且店铺配置的 `allowImageUpload` 为布尔值 `true`。该开关独立于 `allowSubmit`。关闭发品时如果也需暂停图片上传，请同时关闭这两个开关。权限状态 `uploadEnabled` 表示本地配置有效，实际授权仍需平台核实。
+
+每次店主明确确认后由服务层调用 `upload_image(mid, jpeg)`。只接受画布导出的 JPEG 字节，单张最多 1 MiB，宽 480 至 1200 像素，高不超过 1500 像素。带 EXIF 的相机原图应先通过画布导出。不接受文件路径、任意外部地址或第三方上传代理。提交前检查本次令牌的实际平台店铺号，独立调用一次图片空间接口。只有取得有效文件编号和无查询串的平台 HTTPS 地址后才返回图片地址。超时或不完整回执请先核对该店图片空间，避免重复上传。
+
 ## 预览和审核
 
 - `status` 和 `preview` 只做本地检查。未授权也能保存草稿。预览按整数分重新计算成本和单笔利润，阻断费用缺项、试算亏损、商品信息不全等情况。单买价须高于拼团价。商家优惠影响利润试算，不会自动创建活动或降低发品时的拼团标价。实际发布库存为可售件数除以每单件数后向下取整。
 - `check` 只读。它核对令牌实际所属店铺、逐级可发布类目、规则摘要、必要属性、售后政策与新商品运费模板。不可确认的规则仍须复核，不会因平台空响应而自动通过。
-- `submit` 仅供服务端在店主确认、审批仍有效且已持久记录防重标识后调用。指纹绑定店铺号和实际发品请求。正式请求会将单一 SKU 设置为可售，审核通过后可能直接上架。程序只调用一次商品新增接口，不自动重试。只有同时返回商品号和提交号才记为「已受理」。网络超时或回执缺失时保留「待核」，先在商家后台查商品和提交记录。
+- 多规格预览在 `summary.variants` 中按规格展示平台编号、价格、可售整单数、属性、图片和阻断原因。费用、价格或库存缺失时可在本店演练，不允许正式提交。任意一个 SKU 不通过时整批阻止，不单发其余规格。
+- `submit` 仅供服务端在店主确认、审批仍有效且已持久记录防重标识后调用。指纹绑定店铺号和完整发品请求，包括各 SKU 的价格、库存、图片及属性。正式请求会将所有指定 SKU 设置为可售，审核通过后可能直接上架。一个链接的全部 SKU 只调用一次商品新增接口，不自动重试。只有同时返回商品号和提交号才记为「已受理」。网络超时或回执缺失时保留「待核」，先在商家后台查商品和提交记录。
 - `review` 按本店已保存的提交号回读审核记录。编辑中、审核中、通过、驳回分别显示，驳回时显示平台说明。记录不唯一、跨店、状态未知或未能取得回执时保持待核。审核通过仍需到商品列表确认实际在售状态。
 
 ## 接口依据与验证范围
@@ -72,4 +95,6 @@
 
 [商品新增字段及回执](https://github.com/lywzx/pdd-node-sdk/blob/master/packages/pdd-origin-api/src/shangPin/PddGoodsAdd.ts)与[另一份公开请求模型](https://docs.rs/pdd/latest/src/pdd/requests/pdd_goods_add.rs.html)交叉核对。[审核状态及驳回说明](https://github.com/lywzx/pdd-node-sdk/blob/master/packages/pdd-origin-api/src/shangPin/PddGoodsCommitStatusGet.ts)与[审核状态枚举](https://github.com/lywzx/pdd-node-sdk/blob/master/packages/pdd-origin-api/src/shangPin/PddGoodsCommitListGet.ts)来自同一 SDK。以上公开模型无法证明任何特定商家已取得发品权限。
 
-离线测试运行 `python -B -X utf8 -m unittest discover -s tests -p test_ops_publish.py -v`。测试使用临时目录、合成模板和被替换的 HTTP 连接。未验证真实店铺的 API 权限、类目适配、正式发布或真实审核结果。
+图片空间上传参数及响应参考 [商品图片空间 SDK 类型](https://github.com/lywzx/pdd-node-sdk/blob/master/packages/pdd-origin-api/src/shangPin/PddGoodsFilespaceImageUpload.ts)，上传网关及签名参考 [PHP 客户端](https://github.com/justmd5/pinduoduo-sdk/blob/master/src/Api.php) 和 [图片文件签名说明](https://packagist.org/packages/pdd-sdk/pdd-sdk)。启用前请依据[该店开放平台应用文档](https://open.pinduoduo.com/application/document/api?id=pdd.goods.filespace.image.upload)核实字段与当前权限。
+
+离线测试运行 `python -B -X utf8 -m unittest discover -s tests -p test_ops_publish.py -v`。测试使用临时目录、合成模板和被替换的 HTTP 连接。未验证真实店铺的 API 权限、类目适配、图片上传、正式发布或真实审核结果。

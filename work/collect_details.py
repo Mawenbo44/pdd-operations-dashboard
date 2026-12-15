@@ -48,7 +48,7 @@ def post(cdp, shop, endpoint, body, validate):
     return unwrap(data)
 
 
-def catalog(cdp, shop, mid):
+def catalog(cdp, shop, mid, *, photos=None):
     goods = {}
     for sale in (1,0):
         total = None
@@ -85,6 +85,13 @@ def catalog(cdp, shop, mid):
             raw = g.get(field)
             return (raw[0] / 100) if isinstance(raw,list) and raw and isinstance(raw[0],(float,int)) else None
         gid = str(g['id'])
+        if photos is not None:
+            import launch_media
+            link=launch_media.photo(g)
+            if link:
+                sold=g.get('sold_quantity_for_thirty_days')
+                photos.append(dict(gid=gid,title=str(g.get('goods_name') or ''),url=link,
+                                   sold=sold if type(sold) is int else 0,active=bool(g.get('is_onsale'))))
         rows.append(dict(goods_id=gid,goods_name=g.get('goods_name'),is_onsale=int(bool(g.get('is_onsale'))),
                          quantity=g.get('quantity'),price_yuan=price('sku_price'),group_price_yuan=price('sku_group_price'),
                          sold_30d=g.get('sold_quantity_for_thirty_days')))
@@ -301,9 +308,16 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
             scope = '在售及下架商品'
             try:
                 if kind=='goods':
-                    rows,skus,complete = catalog(cdp,shop['name'],mid)
+                    photos=[]
+                    rows,skus,complete = catalog(cdp,shop['name'],mid,photos=photos)
                     resolve_mall_id(cdp,[],mid)
                     complete = DS.save_catalog(c,mid,rows,skus,complete,GOODS_PATH,scope)
+                    if photos and complete and os.getenv('PDD_ACCOUNT_DIR'):
+                        try:
+                            import launch_media
+                            launch_media.refresh(Path(os.environ['PDD_ACCOUNT_DIR']),mid,photos)
+                        except (ValueError,OSError,sqlite3.Error,TypeError):
+                            pass  # Optional photo library must not affect verified inventory.
                     result['sections'][kind] = dict(ok=complete,rows=len(rows),skus=len(skus))
                 else:
                     days = DS.pending_days(c,mid,kind,start,end,backfill_days,gaps_only=backfill)

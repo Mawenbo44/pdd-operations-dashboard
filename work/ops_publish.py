@@ -1,9 +1,10 @@
-"""One new domestic listing, one SKU, one approved shop template. See docs/PUBLISH.md.
+"""One domestic listing with one approved shop template per SKU. See docs/PUBLISH.md.
 
 status and preview are local. check and review are read-only platform calls.
 Only submit may send pdd.goods.add. The caller owns durable approval and replay
 protection, and supplies the server-resolved platform mall ID for every operation.
 """
+from copy import deepcopy
 import hashlib
 import hmac
 import http.client
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import time
 from urllib.parse import urlencode
 
@@ -22,13 +24,19 @@ _RESPONSES = {
     'pdd.goods.authorization.cats': 'goods_auth_cats_get_response',
     'pdd.goods.cat.rule.get': 'cat_rule_get_response',
     'pdd.goods.logistics.template.get': 'goods_logistics_template_get_response',
+    'pdd.goods.filespace.image.upload': 'goods_filespace_image_upload_response',
     'pdd.goods.add': 'goods_add_response',
     'pdd.goods.commit.status.get': 'goods_commit_status_get_response',
 }
 _IDENTITY = ('name', 'category', 'brand', 'origin', 'materials', 'sku', 'units')
 _TEMPLATE_KEYS = {'approved', 'categoryPath', 'templateId', 'specId', 'match', 'ruleDigest',
                   'marketPrice', 'weight', 'shipmentLimitSecond', 'isRefundable', 'isFolt',
-                  'detailGallery', 'goodsProperties', 'skuProperties'}
+                  'detailGallery', 'goodsProperties', 'skuProperties', 'listingGroup',
+                  'carouselGallery', 'thumbUrl'}
+_COMMON = ('name', 'category', 'brand', 'origin', 'materials')
+_GROUP = ('listingGroup', 'categoryPath', 'templateId', 'ruleDigest', 'marketPrice',
+          'shipmentLimitSecond', 'isRefundable', 'isFolt')
+MAX_VARIANTS = 50
 _PROPERTY_KEYS = {'ref_pid', 'vid', 'value', 'value_unit', 'template_pid', 'parent_spec_id', 'spec_id', 'group_id'}
 _SKU_KEYS = {'ref_pid', 'vid', 'value', 'punit'}
 _MALFORMED = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
@@ -99,10 +107,11 @@ def status(mid):
     if enabled:
         message = '已配置，正式发布前须在线核验' if configured else '仅可查询，请核对发布授权和模板'
     return dict(enabled=enabled, ready=False, configured=configured, message=message,
+                uploadEnabled=enabled and cfg.get('allowImageUpload') is True,
                 state='configured' if configured else 'readonly' if enabled else 'disabled')
 
 
-def _template(cfg, product, p):
+def _template(cfg, product, p, *, fill=False):
     templates = cfg.get('templates')
     if not isinstance(templates, list):
         return None
@@ -116,9 +125,14 @@ def _template(cfg, product, p):
         ids = [_id(node) for node in path]
         if not all(ids) or len(set(ids)) != len(ids):
             continue
-        if (ids[-1] == _id(product.get('catId')) and
-                all(_id(t.get(k)) == _id(product.get(k)) for k in ('templateId', 'specId')) and
-                all(k in t['match'] and t['match'][k] == p.get(k) for k in _IDENTITY)):
+        expected = dict(catId=ids[-1], templateId=_id(t.get('templateId')), specId=_id(t.get('specId')))
+        if not all(expected.values()) or not (t['match'].keys() == set(_IDENTITY)
+                and type(t['match']['units']) == int and all(isinstance(t['match'][k], str)
+                for k in _IDENTITY if k != 'units')):
+            continue
+        if (all(_id(product.get(k)) == expected[k] or fill and product.get(k) in ('', None) for k in expected)
+                and all(t['match'][k] == p.get(k) or fill and k in _COMMON[1:] and not p.get(k)
+                        for k in _IDENTITY)):
             matches.append(t)
     return matches[0] if len(matches) == 1 else None
 
@@ -142,6 +156,11 @@ def _properties(rows, allowed, spec):
     return True
 
 
+def _gallery(urls, limit):
+    return (isinstance(urls, list) and 1 <= len(urls) <= limit and all(map(_image, urls))
+            and len(set(urls)) == len(urls))
+
+
 def _payload(t, summary, product, image):
     """Keep all private costs, assumptions and unrecognized fields off the wire."""
     sku = dict(price=summary['singlePrice'], multi_price=summary['groupPrice'],
@@ -150,14 +169,13 @@ def _payload(t, summary, product, image):
                sku_properties=t['skuProperties'])
     return dict(goods_name=product['title'], goods_desc=product['description'],
                 cat_id=int(summary['catId']), cost_template_id=int(summary['templateId']),
-                carousel_gallery=[image], detail_gallery=t['detailGallery'], market_price=t['marketPrice'],
+                carousel_gallery=summary['carouselGallery'], detail_gallery=summary['detailGallery'], market_price=t['marketPrice'],
                 goods_properties=t['goodsProperties'], sku_list=[sku], goods_type=1, country_id=0,
                 shipment_limit_second=t['shipmentLimitSecond'], is_refundable=t['isRefundable'],
                 is_folt=t['isFolt'], is_pre_sale=False, second_hand=False, ignore_edit_warn=False)
 
 
-def _prepare(mid, product, image):
-    cfg, message = _read(mid)
+def _one(mid, product, image, cfg, message, *, variant=False, thumb=None):
     blockers = []
     summary = {}
     template = payload = None
@@ -175,13 +193,13 @@ def _prepare(mid, product, image):
         summary.update(ids, singlePrice=price, groupPrice=group, quantity=quantity)
         if not all(ids.values()):
             blockers.append('请补齐叶子类目、运费模板和规格编号')
-        if not _image(image):
+        if not _image(image) or thumb is not None and not _image(thumb):
             blockers.append('请确认拼多多图片空间的首图 HTTPS 地址')
         facts = ops_product._facts(p, [])
         if not all(k in facts for k in ('name', 'category', 'brand', 'sku')):
             blockers.append('请核实品名、类目、品牌和实物规格')
         title, desc = product.get('title'), product.get('description')
-        if (not isinstance(title, str) or not 1 <= len(title) <= 60 or p['name'] not in title or
+        if not variant and (not isinstance(title, str) or not 1 <= len(title) <= 60 or p['name'] not in title or
                 title not in product.get('titles', []) or not isinstance(desc, str) or
                 not 20 <= len(desc) <= 500 or desc != calculated['description']):
             blockers.append('请核对生成的标题和详情，标题上限 60 字，详情须为 20 到 500 字')
@@ -211,16 +229,20 @@ def _prepare(mid, product, image):
                     type(t.get('shipmentLimitSecond')) != int or t['shipmentLimitSecond'] not in (86400, 172800)
                     or any(type(t.get(k)) != bool for k in ('isRefundable', 'isFolt'))):
                 blockers.append('请核对模板参考价、重量、发货时效和售后承诺')
-            gallery = t.get('detailGallery')
-            if not isinstance(gallery, list) or not 1 <= len(gallery) <= 20 or not all(map(_image, gallery)):
+            gallery = product.get('detailGallery', t.get('detailGallery'))
+            if not _gallery(gallery, 20):
                 blockers.append('请核查模板中已上传的拼多多详情图')
+            carousel = product.get('carouselGallery', [image])
+            if not _gallery(carousel, 10) or carousel[0] != image:
+                blockers.append('请使用 1 至 10 张不重复的拼多多轮播图，并将首图排在第一位')
             if (not _properties(t.get('goodsProperties'), _PROPERTY_KEYS, ids['specId'])
                     or not _properties(t.get('skuProperties'), _SKU_KEYS, ids['specId'])):
                 blockers.append('请核查模板中已确认的商品属性和规格属性')
             if not blockers:
                 summary.update({key: t[key] for key in ('marketPrice', 'weight', 'shipmentLimitSecond',
-                                 'isRefundable', 'isFolt', 'detailGallery', 'goodsProperties', 'skuProperties')})
-                payload = _payload(t, summary, product, image)
+                                 'isRefundable', 'isFolt', 'goodsProperties', 'skuProperties')})
+                summary.update(detailGallery=gallery, carouselGallery=carousel)
+                payload = _payload(t, summary, product, thumb or image)
         # Bind the exact outbound listing. Internal notes, AI choice and credentials
         # must never create a new replay key for an identical platform request.
         fingerprint = _digest([_id(mid), 'pdd.goods.add', payload] if payload else
@@ -233,6 +255,205 @@ def _prepare(mid, product, image):
                   state='blocked' if blockers else 'ready', blockers=blockers,
                   fingerprint=fingerprint, summary=summary, online=False,
                   message='。'.join(blockers) if blockers else '本地预览通过，仍须在线核验并审批')
+    return result, cfg, template, payload
+
+
+def _select(cfg, product, rows):
+    """Use exact name, unit count and SKU, never a competitor or similar item."""
+    matched = []
+    for i, row in enumerate(rows):
+        ids = dict(catId=product.get('catId'), templateId=product.get('templateId'),
+                   specId=row.get('specId') or (product.get('specId') if i == 0 else ''))
+        t = _template(cfg, ids, ops_product._clean(row['input']), fill=True)
+        if not t or t.get('approved') is not True or t.keys() - _TEMPLATE_KEYS:
+            return []
+        if matched and not _same_listing(matched[0], t):
+            return []
+        matched.append(t)
+    return matched
+
+
+def _same_listing(first, other):
+    return (isinstance(first.get('listingGroup'), str) and bool(first['listingGroup'].strip())
+            and all(first.get(k) == other.get(k) for k in _GROUP)
+            and all(first['match'][k] == other['match'][k] for k in _COMMON))
+
+
+def _bundle_copy(product):
+    # The first SKU is a planning default. Do not advertise its weight as the
+    # weight of *every* pack. Display each distinct choice in the description.
+    facts = ops_product._facts(ops_product._clean(product['input']), [])
+    facts.pop('sku', None)
+    titles, bullets, description = ops_product._compose(facts, ops_product._LAYOUTS, ops_product._BULLET)
+    specs = [ops_product._facts(ops_product._clean(v['input']), []).get('sku', '') for v in product['variants']]
+    description += '\n可选规格　' + '、'.join(specs)
+    if len(specs)>1 and all(re.fullmatch(r'[1-9][0-9]{0,4}(?:斤|公斤|件)',s) for s in specs):
+        label=' / '.join(specs)
+        name=facts['name']
+        for t in (name+' '+label+' 可选',label+' 可选 '+name):
+            if len(t)<=60:titles.append(t)
+        bullets=['可选规格　'+label]+bullets[:3]
+        description+='\n选购说明　请选择对应规格。购买多份时，数量按所选规格计算。'
+    return dict(titles=titles, title=titles[0], bullets=bullets, description=description)
+
+
+def _bundle_title(product, common):
+    """An AI layout may reorder verified common facts, never add a claim or a single variant."""
+    title = product.get('title')
+    if not isinstance(title, str) or not 1 <= len(title) <= 60 or title not in product.get('titles', []):
+        return False
+    if title in _bundle_copy(product)['titles']:
+        return True
+    facts = ops_product._facts(common, [])
+    values = {facts[k] for k in ops_product._TITLE if k != 'sku' and k in facts}
+    specs=[v['input']['sku'] for v in product['variants']]
+    if all(re.fullmatch(r'[1-9][0-9]{0,4}(?:斤|公斤|件)',s) for s in specs):
+        values.add(' / '.join(specs)+' 可选')
+
+    def match(rest, available):
+        for value in available:
+            if rest == value and (value == facts['name'] or facts['name'] not in available):
+                return True
+            if rest.startswith(value + ' ') and match(rest[len(value) + 1:], available - {value}):
+                return True
+        return False
+
+    return match(title, values)
+
+
+def autofill(mid, product, image=''):
+    """Resolve approved store templates locally. Never infer stock or cost."""
+    result = deepcopy(product)
+    rows = result.get('variants', [result])
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_VARIANTS:
+        raise ValueError('请核实待发布规格数量')
+    if any(not isinstance(v, dict) or not isinstance(v.get('input'), dict) for v in rows):
+        raise ValueError('请核对待发布规格资料')
+    if ops_product._clean(result['input']) != ops_product._clean(rows[0]['input']):
+        raise ValueError('主推规格与草稿不一致，请重新核对')
+    previous = result['input']
+    cfg, _ = _read(mid)
+    matched = _select(cfg, result, rows) if cfg else []
+    if matched:
+        first = matched[0]
+        result.update(catId=_id(first['categoryPath'][-1]), templateId=_id(first['templateId']))
+        for row, t in zip(rows, matched):
+            data = dict(row['input'])
+            for k in _COMMON[1:]:
+                if not data.get(k):
+                    data[k] = t['match'][k]
+            row.update(input=ops_product._clean(data), specId=_id(t['specId']))
+            if 'variants' in result and not row.get('image') and _image(t.get('thumbUrl')):
+                row['image'] = t['thumbUrl']
+        if not result.get('carouselGallery') and _gallery(first.get('carouselGallery'), 10):
+            if not image or first['carouselGallery'][0] == image:
+                result['carouselGallery'] = first['carouselGallery']
+        if not result.get('detailGallery') and _gallery(first.get('detailGallery'), 20):
+            result['detailGallery'] = first['detailGallery']
+        result['specId'] = rows[0]['specId']
+        if previous != rows[0]['input']:
+            result.update(ops_product.build(rows[0]['input']))
+    if not image and _gallery(result.get('carouselGallery'), 10):
+        image = result['carouselGallery'][0]
+    if len(rows) > 1:
+        result.update(_bundle_copy(result))
+    return result, image
+
+
+def _joined_properties(templates):
+    """Common non-sales properties must agree. Keep each SKU's sales rows."""
+    shared, choices, sales_pids = None, [], None
+    for t in templates:
+        common, options = [], []
+        for prop in t['goodsProperties']:
+            (options if 'spec_id' in prop else common).append(prop)
+        if shared is None:
+            shared = common
+        pids = {_id(v['ref_pid']) for v in options}
+        if sales_pids is None:
+            sales_pids = pids
+        if shared != common or len(templates) > 1 and (not options or pids != sales_pids or len(pids) != len(options)):
+            raise ValueError()
+        choices.extend(options)
+    return shared + choices
+
+
+def _prepare(mid, product, image):
+    cfg, message = _read(mid)
+    if not isinstance(product, dict) or 'variants' not in product:
+        return _one(mid, product, image, cfg, message)
+    blockers, variants, templates, parts = [], [], [], []
+    summary, payload, template = dict(variants=variants), None, None
+    try:
+        rows = product['variants']
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_VARIANTS:
+            raise ValueError()
+        if not _image(image):
+            blockers.append('请确认拼多多图片空间的首图 HTTPS 地址')
+        first = ops_product.build(product['input'])
+        common = first['input']
+        if first['pricing'] != product.get('pricing'):
+            blockers.append('主推规格价格或成本已变化，请重新试算')
+        if len(rows) > 1:
+            copy = _bundle_copy(product)
+            if (not _bundle_title(product, common) or product.get('description') != copy['description']
+                    or not 20 <= len(copy['description']) <= 500):
+                blockers.append('请重新生成多规格共用标题和详情，核对所有可选规格')
+        seen_specs, seen_ids = set(), set()
+        for index, row in enumerate(rows):
+            child = ops_product.build(row['input'])
+            p = child['input']
+            if index == 0 and (p != common or any(row.get(k) != product.get(k) for k in ('singlePrice', 'groupPrice'))
+                               or _id(product.get('specId')) != _id(row.get('specId'))):
+                blockers.append('主推规格与草稿不一致，请重新核对')
+            if any(p[k] != common[k] for k in _COMMON):
+                blockers.append('请将不同品名、类目、品牌、产地或材料的商品分开发布')
+            if len(rows) == 1:
+                child.update(title=product.get('title'), titles=product.get('titles'), description=product.get('description'))
+            child.update(catId=product.get('catId'), templateId=product.get('templateId'),
+                         specId=row.get('specId'), singlePrice=row.get('singlePrice'), groupPrice=row.get('groupPrice'),
+                         carouselGallery=product.get('carouselGallery', [image]))
+            if 'detailGallery' in product:
+                child['detailGallery'] = product['detailGallery']
+            thumb = row.get('image') or image
+            info, _, t, part = _one(mid, child, image, cfg, message, variant=len(rows) > 1, thumb=thumb)
+            spec = _id(row.get('specId'))
+            issues = info['blockers']
+            if p['sku'] in seen_specs or spec and spec in seen_ids:
+                issues.append('规格名称或平台规格编号重复')
+            seen_specs.add(p['sku'])
+            seen_ids.add(spec)
+            if 'pricing' in row and row['pricing'] != child['pricing']:
+                issues.append('定价已变化，请重新试算')
+            if index and t and templates[0] and not _same_listing(templates[0], t):
+                issues.append('规格不属于同一已核实商品组，或参考价、类目和履约设置冲突')
+            if index and part and parts[0] and part['detail_gallery'] != parts[0]['detail_gallery']:
+                issues.append('各规格必须使用同一套详情图')
+            templates.append(t)
+            parts.append(part)
+            fields = ('singlePrice', 'groupPrice', 'quantity', 'specId', 'weight', 'skuProperties', 'goodsProperties')
+            variants.append(dict({k: info['summary'].get(k) for k in fields}, sku=p['sku'], image=thumb if _image(thumb) else '',
+                                 blockers=issues))
+            if index == 0:
+                summary.update(info['summary'])
+            blockers.extend(issues)
+        if all(templates):
+            template = dict(templates[0], _variants=templates)
+        if not blockers:
+            props = _joined_properties(templates)
+            summary['goodsProperties'] = props
+            payload = dict(parts[0], goods_name=product['title'], goods_desc=product['description'],
+                           goods_properties=props, sku_list=[part['sku_list'][0] for part in parts])
+        fingerprint = _digest([_id(mid), 'pdd.goods.add', payload] if payload else
+                              [_id(mid), 'local-draft', product, image])
+    except _MALFORMED:
+        blockers.append('请检查多规格资料、规格对应的销售属性和共用商品属性')
+        fingerprint = ''
+        payload = None
+    blockers = list(dict.fromkeys(blockers))
+    result = dict(mallId=_id(mid), enabled=cfg is not None, ready=not blockers and payload is not None,
+                  state='blocked' if blockers else 'ready', blockers=blockers, fingerprint=fingerprint, summary=summary,
+                  online=False, message='。'.join(blockers) if blockers else '本地预览通过，仍须在线核验并审批')
     return result, cfg, template, payload
 
 
@@ -249,7 +470,56 @@ def _require(condition, message):
         raise _Blocked(message)
 
 
-def _call(cfg, method, fields, deadline):
+def _canvas_jpeg(raw):
+    """Check the canvas export envelope. Reject metadata-bearing camera originals."""
+    if (not isinstance(raw, bytes) or not 100 <= len(raw) <= 1048576 or
+            not raw.startswith(b'\xff\xd8') or not raw.endswith(b'\xff\xd9')):
+        return False
+    at, frame, tables = 2, False, set()
+    while at + 4 < len(raw):
+        if raw[at] != 255:
+            return False
+        mark = raw[at + 1]
+        size = int.from_bytes(raw[at + 2:at + 4], 'big')
+        end = at + 2 + size
+        if size < 2 or end > len(raw) - 2:
+            return False
+        data = raw[at + 4:end]
+        if mark == 0xe0:
+            if len(data) != 14 or not data.startswith(b'JFIF\x00'):
+                return False
+        elif mark == 0xe2:
+            if not data.startswith(b'ICC_PROFILE\x00'):
+                return False
+        elif mark in (0xc0, 0xc2):
+            if frame or len(data) < 6 or data[0] != 8 or data[5] not in (1, 3) or len(data) != 6 + 3 * data[5]:
+                return False
+            h, w = int.from_bytes(data[1:3], 'big'), int.from_bytes(data[3:5], 'big')
+            if not (480 <= w <= 1200 and 0 < h <= 1500):
+                return False
+            frame = True
+        elif mark in (0xdb, 0xc4):
+            tables.add(mark)
+        elif mark == 0xda:
+            return (frame and len(tables) == 2 and len(data) >= 6 and end < len(raw) - 2 and
+                    not re.search(rb'\xff(?:[\xe0-\xef\xfe\xd8\xd9])', raw[end:-2]))
+        elif mark != 0xdd:
+            return False
+        at = end
+    return False
+
+
+def _multipart(params, jpeg):
+    # File streams go to the upload gateway. Only ordinary form fields are signed.
+    boundary = 'PDD' + secrets.token_hex(24)
+    pieces = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+              for name, value in params.items()]
+    pieces.extend([(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="image.jpg"\r\n'
+                    'Content-Type: image/jpeg\r\n\r\n').encode(), jpeg, f'\r\n--{boundary}--\r\n'.encode()])
+    return b''.join(pieces), 'multipart/form-data; boundary=' + boundary
+
+
+def _call(cfg, method, fields, deadline, *, jpeg=None):
     """No redirects, credentials in URLs, retries, or configurable host."""
     key = _RESPONSES[method]
     now = int(time.time())
@@ -258,13 +528,25 @@ def _call(cfg, method, fields, deadline):
     params = {k: v if isinstance(v, str) else _json(v) for k, v in fields.items()}
     params.update(type=method, timestamp=str(now), client_id=cfg['clientId'],
                   access_token=cfg['accessToken'], data_type='JSON')
+    upload = method == 'pdd.goods.filespace.image.upload'
+    if upload:
+        _require(cfg.get('allowImageUpload') is True and not fields and _canvas_jpeg(jpeg),
+                 '请核对图片上传权限和 JPEG 素材')
+        params.update(sign_method='md5', version='V1')
+    elif jpeg is not None:
+        raise ValueError()
     secret = cfg['clientSecret']
     plain = secret + ''.join(k + params[k] for k in sorted(params)) + secret
     params['sign'] = hashlib.md5(plain.encode(), usedforsecurity=False).hexdigest().upper()
-    conn = http.client.HTTPSConnection('gw-api.pinduoduo.com', timeout=min(8, remaining))
+    if upload:
+        host, path = 'gw-upload.pinduoduo.com', '/api/upload'
+        body, mime = _multipart(params, jpeg)
+    else:
+        host, path = 'gw-api.pinduoduo.com', '/api/router'
+        body, mime = urlencode(params).encode(), 'application/x-www-form-urlencoded;charset=utf-8'
+    conn = http.client.HTTPSConnection(host, timeout=min(8, remaining))
     try:
-        conn.request('POST', '/api/router', urlencode(params).encode(),
-                     {'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8'})
+        conn.request('POST', path, body, {'Content-Type': mime})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError()
@@ -289,6 +571,34 @@ def _call(cfg, method, fields, deadline):
 def _identity(cfg, mid, deadline):
     info = _call(cfg, 'pdd.mall.info.get', {}, deadline)
     _require(_id(info.get('mall_id')) == str(mid), '平台令牌与当前店铺不一致，请重新授权')
+
+
+def upload_image(mid, jpeg):
+    """One owner-confirmed JPEG only. Never retry an ambiguous mutation."""
+    cfg, message = _read(mid)
+    if not cfg:
+        raise ValueError(message)
+    if cfg.get('allowImageUpload') is not True:
+        raise ValueError('该店尚未启用拼多多图片空间上传')
+    if not _canvas_jpeg(jpeg):
+        raise ValueError('请用画布重新导出 JPEG，最大 1 MB，宽 480 至 1200 像素，高不超过 1500 像素')
+    deadline = time.monotonic() + 18
+    try:
+        _identity(cfg, mid, deadline)
+    except _Blocked as exc:
+        raise ValueError(str(exc)) from None
+    except _IO:
+        raise ValueError('未能确认当前店铺的授权身份，未上传图片') from None
+    try:
+        result = _call(cfg, 'pdd.goods.filespace.image.upload', {}, deadline, jpeg=jpeg)
+        url = result.get('url')
+        if not _image(url) or not _id(result.get('file_id')):
+            raise ValueError()
+        return url
+    except _Blocked as exc:
+        raise ValueError(str(exc)) from None
+    except _IO:
+        raise ValueError('上传回执待核，请先到该店图片空间核实，勿重复上传') from None
 
 
 def _category(cfg, t, deadline):
@@ -372,7 +682,15 @@ def _verify(result, cfg, t, deadline):
         _require(t.get('ruleDigest') == result['ruleDigest'], '类目规则尚未确认或已变化，请复审店铺模板')
         if not result['ready']:
             return result
-        _validate_rules(rules, t)
+        variants = t.get('_variants', [t])
+        for variant in variants:
+            _require(variant['ruleDigest'] == result['ruleDigest'], '规格模板类目规则已变化，请重新核实')
+            _validate_rules(rules, variant)
+            if len(variants) > 1:
+                sale = {_id(p['ref_pid']) for p in rules['goods_properties_rule']['properties']
+                        if p.get('is_sale') is True and p.get('is_sku') is not True}
+                _require(all(_id(p['ref_pid']) in sale for p in variant['goodsProperties'] if 'spec_id' in p),
+                         '规格对应的销售属性与平台规则不符')
         _logistics(cfg, t, deadline)
         return dict(result, online=True, message='平台店铺、类目规则和运费模板核验通过，仍须审批')
     except _Blocked as exc:

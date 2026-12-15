@@ -210,7 +210,7 @@ def _notes(tracks,validation):
     selected=[t for t in available if t['channel']=='buyer']
     tips=[]
     if selected:
-        above=[t for t in selected if t['price']>t['listPrice']]
+        above=[t for t in selected if _number(t['listPrice']) and t['price']>t['listPrice']]
         message=f'已切换核实 {len(selected)} 个规格，{len(above)} 个规格的单件拼单价高于搜索展示价。'
         if above:
             t=max(above,key=lambda x:x['price']-x['listPrice'])
@@ -246,6 +246,7 @@ def _notes(tracks,validation):
 
 
 def build(folder,mid):
+    import launch_monitor
     if type(mid)!=int or mid<=0:
         raise ValueError('店铺身份无效')
     today=dt.datetime.now(ledger.TZ).date()
@@ -259,7 +260,7 @@ def build(folder,mid):
     sources=[]
     latest={}
     for name,channel,data,desc in (
-            ('买家端选规格','buyer',buyer,'单账号逐项核验，展示观察时点的价格，未启用自动登录或定时采集。'),
+            ('买家端选规格','buyer',buyer,'单账号逐项核验，展示观察时点的价格。'+launch_monitor.status(folder,mid)['message']),
             ('机会商品','opportunity',leads,'标题与热度仅作当日选品线索，无法确认跨日商品身份。'),
             ('批发采购','wholesale',wholesale,'按商品链接与规格跟踪批发价，整款已售不拆到 SKU。'),
             ('零售参考','retail',retail,retail['message'])):
@@ -299,6 +300,6 @@ def assistant_note(folder,mid):
     buyer=buyer_samples.read(folder,mid)
     if buyer['state']=='ok':
         selected=[v for v in buyer['rows'] if v['checked'][:10]==buyer['checked'][:10]]
-        message+=f"买家端今日核验 {len(selected)} 个规格，其中 {sum(v['price']>v['listPrice'] for v in selected)} 个单件拼单价高于搜索展示价。"
+        message+=f"买家端今日核验 {len(selected)} 个规格，其中 {sum(_number(v['listPrice']) and v['price']>v['listPrice'] for v in selected)} 个单件拼单价高于搜索展示价。"
         message+='单账号优惠不可外推，规格已拼下限和统计期不明的数量不能当作日销量。'
     return message+'跟价前要核对同一规格的买家拼单价、优惠和配送条件，用本店保本标价限制降价幅度。'

@@ -1,13 +1,18 @@
 """All products, credentials, HTTP exchanges and IDs below are synthetic."""
 from copy import deepcopy
+from contextlib import closing
+from email import policy
+from email.parser import BytesParser
 import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import uuid
 from urllib.parse import parse_qsl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'work'))
@@ -38,6 +43,18 @@ def draft(**fields):
     result = ops_product.build(dict(PRODUCT, **fields))
     result.update(singlePrice=1600, groupPrice=result['input']['price'], catId='30', templateId='60', specId='101')
     return result
+
+
+def jpeg():
+    """Generate a flat 480x480 monochrome JPEG without any camera metadata."""
+    def segment(tag, data):
+        return bytes([255, tag]) + (len(data) + 2).to_bytes(2, 'big') + data
+    codes = b'\x01' + bytes(16)
+    return (b'\xff\xd8' + segment(0xe0, b'JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00')
+            + segment(0xdb, b'\x00' + b'\x01' * 64)
+            + segment(0xc0, b'\x08\x01\xe0\x01\xe0\x01\x01\x11\x00')
+            + segment(0xc4, b'\x00' + codes + b'\x10' + codes)
+            + segment(0xda, b'\x01\x01\x00\x00\x3f\x00') + bytes(900) + b'\xff\xd9')
 
 
 class Publish(unittest.TestCase):
@@ -121,6 +138,270 @@ class Publish(unittest.TestCase):
     def submit(self):
         fp = publish.preview(MALL, self.product, IMAGE)['fingerprint']
         return publish.submit(MALL, self.product, IMAGE, fp)
+
+    def test_image_permission_is_separate_checks_expiry_and_store(self):
+        self.save()
+        self.assertFalse(publish.status(MALL)['uploadEnabled'])
+        for enabled in (False, 1, 'true'):
+            self.config['allowImageUpload'] = enabled
+            self.save()
+            with self.assertRaises(ValueError):
+                publish.upload_image(MALL, jpeg())
+        self.config.update(allowImageUpload=True, expiresAt=1)
+        self.save()
+        with self.assertRaises(ValueError):
+            publish.upload_image(MALL, jpeg())
+        self.http.assert_not_called()
+        self.config.update(expiresAt=4102444800)
+        self.save()
+        self.remote = '820101'
+        with self.assertRaisesRegex(ValueError, '平台令牌'):
+            publish.upload_image(MALL, jpeg())
+        self.assertEqual(self.http.call_count, 1)
+        self.assertEqual(self.http.call_args.args[0], 'gw-api.pinduoduo.com')
+
+    def test_invalid_or_unredacted_original_stays_local(self):
+        self.config.update(allowImageUpload=True)
+        self.save()
+        raw = jpeg()
+        for invalid in (None, {}, 'filename.jpg', b'png', raw[:-2], raw[:40] + bytes(1048576) + raw[40:],
+                        raw[:2] + b'\xff\xe1\x00\x08Exif\x00\x00' + raw[2:],
+                        raw.replace(b'\x01\xe0\x01\xe0', b'\x01\xe0\x01\x00'),
+                        raw.replace(b'\x01\xe0\x01\xe0', b'\x08\x00\x01\xe0')):
+            with self.assertRaisesRegex(ValueError, 'JPEG'):
+                publish.upload_image(MALL, invalid)
+        self.http.assert_not_called()
+
+    def upload_capture(self, verb, path, body, headers):
+        if path == '/api/router':
+            return self.capture(verb, path, body, headers)
+        self.assertEqual((verb, path), ('POST', '/api/upload'))
+        mime = headers['Content-Type']
+        data = BytesParser(policy=policy.default).parsebytes(('Content-Type: ' + mime + '\r\n\r\n').encode() + body)
+        self.assertEqual(data.get_content_type(), 'multipart/form-data')
+        files = [part for part in data.iter_parts() if part.get_filename()]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].get_param('name', header='content-disposition'), 'file')
+        self.assertEqual(files[0].get_payload(decode=True), jpeg())
+        fields = {part.get_param('name', header='content-disposition'): part.get_content()
+                  for part in data.iter_parts() if not part.get_filename()}
+        sign = fields.pop('sign')
+        secret = self.config['clientSecret']
+        self.assertNotIn(secret.encode(), body)
+        joined = ''.join(k + v for k, v in sorted(fields.items()))
+        self.assertEqual(sign, hashlib.md5((secret + joined + secret).encode(),
+                                           usedforsecurity=False).hexdigest().upper())
+        self.assertEqual(fields['type'], 'pdd.goods.filespace.image.upload')
+        self.params.append(fields)
+
+    def test_picture_upload_submits_only_one_file_into_authorized_store(self):
+        self.config.update(allowImageUpload=True, allowSubmit=False)
+        self.save()
+        self.assertTrue(publish.status(MALL)['uploadEnabled'])
+        self.assertFalse(publish.status(MALL)['configured'])
+        self.http.return_value.request.side_effect = self.upload_capture
+        self.http.return_value.getresponse.return_value.read.side_effect = [
+            b'{"mall_info_get_response":{"mall_id":820100}}',
+            json.dumps(dict(goods_filespace_image_upload_response=dict(url=IMAGE, file_id='1234'))).encode()]
+        self.assertEqual(publish.upload_image(MALL, jpeg()), IMAGE)
+        self.assertEqual([call.args[0] for call in self.http.call_args_list],
+                         ['gw-api.pinduoduo.com', 'gw-upload.pinduoduo.com'])
+        self.assertFalse(self.sent())
+
+    def test_no_picture_retry_or_echo_on_ambiguous_response(self):
+        self.config.update(allowImageUpload=True)
+        self.save()
+        self.http.return_value.request.side_effect = self.upload_capture
+        for reply in (TimeoutError(), b'{}', b'bad', b'{"error_response":{"error_code":500,"error_msg":"secret"}}',
+                      json.dumps(dict(goods_filespace_image_upload_response=dict(
+                          url=IMAGE + '?secret', file_id=42))).encode()):
+            self.http.reset_mock()
+            self.http.return_value.getresponse.return_value.read.side_effect = [
+                b'{"mall_info_get_response":{"mall_id":820100}}', reply]
+            with self.assertRaises(ValueError) as caught:
+                publish.upload_image(MALL, jpeg())
+            self.assertNotIn('secret', str(caught.exception))
+            self.assertEqual(self.http.call_count, 2)
+            self.assertFalse(self.sent())
+
+    def bundle(self):
+        first = self.config['templates'][0]
+        first.update(listingGroup='cup', carouselGallery=[IMAGE, IMAGE.replace('head', 'side')])
+        self.rules['goods_properties_rule']['properties'][0]['values'].append(dict(vid=8, value='蓝', spec_id=102))
+        first['ruleDigest'] = publish._digest(self.rules)
+        second = dict(deepcopy(first), specId='102', weight=250, thumbUrl=IMAGE.replace('head', 'blue'),
+                      match=dict(first['match'], sku='蓝色单件组', units=1),
+                      goodsProperties=[dict(ref_pid=77, vid=8, value='蓝', spec_id=102)])
+        self.config['templates'].append(second)
+        self.save()
+        self.product = draft(brand='', category='', origin='', materials='')
+        for key in ('catId', 'templateId', 'specId'):
+            del self.product[key]
+        self.product['variants'] = [
+            dict(input=deepcopy(self.product['input']), singlePrice=1600, groupPrice=1300),
+            dict(input=dict(self.product['input'], sku='蓝色单件组', units=1, stock=8, price=900),
+                 singlePrice=1200, groupPrice=900)]
+        self.product, image = publish.autofill(MALL, self.product)
+        self.assertEqual(image, IMAGE)
+        return self.product['variants']
+
+    def test_bundle_one_request_separate_stock_prices_images_and_properties(self):
+        rows = self.bundle()
+        self.assertEqual(self.product['input']['brand'], PRODUCT['brand'])
+        self.assertEqual(self.product['catId'], '30')
+        self.assertIn('蓝色单件组', self.product['description'])
+        self.assertNotIn('透明两件组', self.product['title'])
+        self.assertEqual([r['specId'] for r in rows], ['101', '102'])
+        view = publish.preview(MALL, self.product, IMAGE)
+        self.assertTrue(view['ready'], view['blockers'])
+        self.assertEqual([r['quantity'] for r in view['summary']['variants']], [6, 8])
+        self.http.assert_not_called()
+        self.assertTrue(publish.check(MALL, self.product, IMAGE)['online'])
+        self.assertFalse(self.sent())
+        self.assertEqual(self.submit()['state'], 'submitted')
+        sent, = self.sent()
+        self.assertEqual(json.loads(sent['carousel_gallery']), self.product['carouselGallery'])
+        self.assertEqual(json.loads(sent['detail_gallery']), [DETAIL])
+        self.assertEqual([v['spec_id'] for v in json.loads(sent['goods_properties'])], [101, 102])
+        skus = json.loads(sent['sku_list'])
+        self.assertEqual([(r['spec_id_list'], r['price'], r['multi_price'], r['quantity'], r['weight'])
+                          for r in skus], [('[101]', 1600, 1300, 6, 500), ('[102]', 1200, 900, 8, 250)])
+        self.assertEqual(skus[1]['thumb_url'], rows[1]['image'])
+        self.assertNotIn('cost', sent['sku_list'])
+
+    def test_launch_workflow_end_to_end_honors_demo_owner_and_approval_scope(self):
+        import ops_center as center
+        self.bundle()
+        key = 'a' * 32
+        (self.root / key).mkdir()
+        with closing(sqlite3.connect(self.root / 'registry.db')) as db, db:
+            db.execute('create table accounts(id,workspace,mall,label,status)')
+            db.execute("insert into accounts values(?,'shop',?,'测试店','ready')", (key, MALL))
+
+        def call(op, role='owner', **kw):
+            return center.perform(self.root, 'shop', role,
+                                  dict(op=op, shop=key, mall=MALL, nonce=uuid.uuid4().hex, **kw))
+
+        for demo in (True, False):
+            plan = call('plan', demo=demo, input=dict(name=PRODUCT['name'],
+                        specs=[1, 2], cost=100, goal=300, unit='件', shipping=110, pack=20,
+                        feeBps=60, promo=0, risk=0))
+            choice = call('selectPlan', id=plan['id'], plan='balanced', units=[1, 2])
+            for t in self.config['templates']:
+                t['match']['sku'] = str(t['match']['units']) + '件'
+            self.save()
+            draft = call('launchDraft', id=choice['id'], verified=True,
+                         variants=[dict(units=s['units'], stock=3) for s in choice['variants']])
+            self.assertEqual([v['quantity'] for v in draft['preview']['summary']['variants']], [3, 3])
+            self.assertEqual(call('check', id=draft['id'])['report']['online'], True)
+            if demo:
+                with self.assertRaises(center.Invalid):
+                    call('request', id=draft['id'])
+                self.assertFalse(self.sent())
+                continue
+            pending = call('request', 'operator', id=draft['id'])
+            approval = dict(id=draft['id'], approval=pending['approval'], confirmation='确认发布' + MALL,
+                            fingerprint=pending['preview']['fingerprint'])
+            with self.assertRaises(PermissionError):
+                call('confirm', 'operator', **approval)
+            with self.assertRaises(center.Invalid):
+                call('confirm', **dict(approval, fingerprint='f' * 64))
+            self.assertFalse(self.sent())
+            self.assertEqual(call('confirm', **approval)['state'], 'submitted')
+            with self.assertRaises(center.Invalid):
+                call('confirm', **approval)
+            self.assertEqual(len(self.sent()), 1)
+            self.assertEqual(len(json.loads(self.sent()[0]['sku_list'])), 2)
+            self.assertEqual(call('review', id=draft['id'])['state'], 'reviewing')
+
+    def test_incomplete_bundle_can_rehearse_without_unknown_prices_or_stock_becoming_zero(self):
+        self.bundle()
+        self.file.unlink()
+        self.product['variants'][1].update(singlePrice=None, groupPrice=None)
+        self.product['variants'][1]['input'].update(price=None, stock=None, cost=None)
+        view = publish.preview(MALL, self.product, '')
+        self.assertFalse(view['ready'])
+        self.assertTrue(view['fingerprint'])
+        self.assertEqual(view['summary']['variants'][0]['quantity'], 6)
+        self.assertIsNone(view['summary']['variants'][1]['quantity'])
+        self.assertIsNone(view['summary']['variants'][1]['groupPrice'])
+        self.assertEqual(self.submit()['state'], 'blocked')
+        self.http.assert_not_called()
+
+    def test_each_variant_must_be_valid_no_partial_submission(self):
+        first, other = self.bundle()
+        for change in (dict(groupPrice=810), dict(singlePrice=870), dict(specId='101'), dict(specId=True),
+                       dict(image='https://invalid.test/unsafe.jpeg'), dict(pricing={}),
+                       *[dict(input=dict(other['input'], **v)) for v in
+                         (dict(stock=0), dict(cost=980), dict(ad=None), dict(sku='透明两件组'), dict(name='果汁'))]):
+            with patch.dict(other, change):
+                self.assertEqual(self.submit()['state'], 'blocked')
+        with patch.dict(first, singlePrice=1650):
+            self.assertEqual(self.submit()['state'], 'blocked')
+        for change in (dict(variants=[]), dict(variants=None), dict(variants=[first] * 51),
+                       dict(carouselGallery=[DETAIL]), dict(detailGallery=[IMAGE + '?token=x']),
+                       dict(description='随意文案' * 6), dict(title='不匹配的标题')):
+            with patch.dict(self.product, change):
+                self.assertEqual(self.submit()['state'], 'blocked')
+        self.http.assert_not_called()
+
+    def test_autofill_requires_unique_useable_full_set_never_overwrites_stock(self):
+        self.bundle()
+        self.config['templates'].append(deepcopy(self.config['templates'][1]))
+        self.save()
+        item = deepcopy(self.product)
+        del item['catId']
+        item['variants'][1].pop('specId')
+        result, _ = publish.autofill(MALL, item, IMAGE)
+        self.assertNotIn('catId', result)
+        self.assertEqual(self.submit()['state'], 'blocked')
+        item['variants'][0]['input']['stock'] += 1
+        with self.assertRaises(ValueError):
+            publish.autofill(MALL, item, IMAGE)
+        self.http.assert_not_called()
+
+    def test_bundle_optional_ai_title_permits_reordering_only_confirmed_fields(self):
+        self.bundle()
+        for title, ready in (('玻璃 玻璃杯 合成测试杯', True), ('玻璃 透明两件组 合成测试杯', False),
+                             ('合成样品 合成测试杯 新承诺', False), ('玻璃 玻璃杯', False),
+                             ('合成测试杯 合成测试杯', False)):
+            self.product.update(title=title, titles=[title])
+            self.assertEqual(publish.preview(MALL, self.product, IMAGE)['ready'], ready)
+        self.http.assert_not_called()
+
+    def test_bundle_mismatch_or_stale_fingerprint_blocked(self):
+        self.bundle()
+        t = self.config['templates'][1]
+        for change in (dict(listingGroup='other'), dict(isRefundable=False), dict(marketPrice=1800),
+                       dict(goodsProperties=[]), dict(approved=False), dict(templateId='61')):
+            with patch.dict(t, change):
+                self.save()
+                self.assertEqual(self.submit()['state'], 'blocked')
+        self.save()
+        fp = publish.preview(MALL, self.product, IMAGE)['fingerprint']
+        self.product['variants'][1]['input']['stock'] += 1
+        self.assertEqual(publish.submit(MALL, self.product, IMAGE, fp)['state'], 'blocked')
+        self.product['variants'][1]['input']['stock'] -= 1
+        self.product['detailGallery'] = [DETAIL, IMAGE]
+        self.assertEqual(publish.submit(MALL, self.product, IMAGE, fp)['state'], 'blocked')
+        self.http.assert_not_called()
+
+    def test_secondary_variant_online_rule_recheck_and_uncertain_batch(self):
+        self.bundle()
+        self.rules['goods_properties_rule']['properties'][0]['values'].pop()
+        for t in self.config['templates']:
+            t['ruleDigest'] = publish._digest(self.rules)
+        self.save()
+        self.assertEqual(self.submit()['state'], 'blocked')
+        self.assertFalse(self.sent())
+        self.rules['goods_properties_rule']['properties'][0]['values'].append(dict(vid=8, value='蓝', spec_id=102))
+        for t in self.config['templates']:
+            t['ruleDigest'] = publish._digest(self.rules)
+        self.save()
+        self.add = TimeoutError()
+        self.assertEqual(self.submit()['state'], 'uncertain')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(len(json.loads(self.sent()[0]['sku_list'])), 2)
 
     def test_disabled_and_other_shop_have_no_side_effects(self):
         self.assertFalse(publish.status(MALL)['enabled'])

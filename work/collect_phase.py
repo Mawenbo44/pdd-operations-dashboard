@@ -91,6 +91,11 @@ def run():
             retail_feed.collect(folder,cdp,mid,port)
         except Exception:
             ledger.mark(folder,mid,'retail_feed','error','零售线索暂不可用。')
+        try:
+            import launch_monitor
+            launch_monitor.collect(folder,mid)
+        except Exception:
+            ledger.mark(folder,mid,'buyer_monitor','error','买家端未核验成功，保留上次结果。')
     finally:
         cdp.close()
     if failed:return 1

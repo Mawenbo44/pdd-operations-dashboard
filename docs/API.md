@@ -265,3 +265,16 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 - 只返回商品规格和统计结果，不返回买家信息、订单号、评价正文或授权配置。
 
 买家端实测渠道使用 `channel=buyer` 和 `summary.buyer`。其中 `price` 是核实选中规格的一件拼单展示价，`listPrice` 为搜索页展示价，`perJin` 为可换算时的每斤价格。三项均为整数分。`conditions` 为观察时的优惠条件，`salesText` 为规格选项销量原文。S 级只表示有归属的下限，D 级买家样本没有可信销量。两者的 `delta` 均为空，`comparable` 均为假。
+
+## 智能上新
+
+沿用 `/desk/v1/operations` 的登录与授权。GET 传 `view=launch`，返回 `launch.runs` 最近 30 份方案、`catalog`、`trials` 和 `memory`。POST 仍需 `shop`、`mall`、`nonce`、`op` 以及原有同源校验。金额为分，比例为基点。
+
+| op | 额外字段 | 结果 |
+| --- | --- | --- |
+| plan | input 包含 name、cost、goal，可传 unit、goalType、shipping、pack、risk、feeBps、daily、ad、promo、specs。另可传 facts 和 demo | 三套方案、样本、缺口及老品历史回放 |
+| selectPlan | id、plan、units 数组，ai 可选 | 冻结本次规格与图文，修改需创建新方案 |
+| launchDraft | id、title、variants、carouselGallery、detailGallery、verified | 本地多规格草稿。每项 units 为每份采购单位数，stock 为可售份数。可改 price、singlePrice、specId、image |
+| launchTrial | id、goodsId、start、amount、targetBps | 仅创建待审批的测款任务，amount 为累计预算，targetBps 为目标推广费率上限 |
+
+`GET /desk/v1/launch-photo?shop=<登记编号>&key=<摘要>` 只读本店已缓存图片，不接收外部 URL。具备上传权限时，店主可确认 `POST /desk/v1/launch-upload?shop=<登记编号>&mall=<店铺号>&run=<方案编号>`。同源、`X-Dashboard: sync`、`X-Confirm-Upload: yes`、`image/jpeg`，每张不超过 1 MiB。仅允许已选定且未保存草稿的非演练方案。平台未确认时先核实图片空间，不自动重试。

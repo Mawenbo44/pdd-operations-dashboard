@@ -18,7 +18,8 @@ import ops_sourcing
 
 FILE = 'operations.db'
 OWNER = {'budget','approve','reject','confirm','check','review','scan','archive','restore'}
-WRITES = OWNER | {'draft','offer','trial','feedback','task','request','rehearse','discard','estimate','finish'}
+LAUNCH = {'plan','selectPlan','launchDraft','launchTrial'}
+WRITES = OWNER | LAUNCH | {'draft','offer','trial','feedback','task','request','rehearse','discard','estimate','finish'}
 SCHEMA = """
 create table if not exists items(
  mid integer not null, kind text not null, id text not null, data text not null,
@@ -112,7 +113,7 @@ def _quote(rows,qty):
 
 def dashboard(base,workspace,key,qty=1,view='all'):
     folder,mid,label=_shop(base,workspace,key)
-    require(view in ('all','market','intel','supply','studio','drafts','tasks','trials'))
+    require(view in ('all','market','intel','supply','studio','drafts','tasks','trials','launch'))
     if view=='intel':
         import sku_intelligence
         report=sku_intelligence.build(folder,mid)
@@ -120,17 +121,23 @@ def dashboard(base,workspace,key,qty=1,view='all'):
             raise LookupError()
         return dict(version=1,shop=key,label=label,mall=str(mid),asOf=report['asOf'],intelligence=report)
     _integer(qty,1000000,1)
-    data,history=_items(None,mid),[]
+    data,history,runs=_items(None,mid),[],[]
     if (folder/FILE).is_file():
         with closing(sqlite3.connect((folder/FILE).resolve().as_uri()+'?mode=ro',uri=True)) as db:
             db.row_factory=sqlite3.Row
             db.execute('begin')
             data=_items(db,mid)
+            if view=='launch':
+                import launch_ops
+                runs=launch_ops.load(db,mid)
             history=[dict(r) for r in db.execute("""select checked,role,op,ref,state from journal
                 where mid=? order by rowid desc limit 40""",(mid,))]
     supply=ops_sourcing.read(folder,mid) if view in ('all','market','supply') else {}
-    analysis=(_analysis(folder,mid,data,supply.get('rows')) if view in ('all','market','trials')
+    analysis=(_analysis(folder,mid,data,supply.get('rows')) if view in ('all','market','trials','launch')
               else dict(asOf=stamp()[:10]))
+    if view=='launch':
+        import launch_ops
+        analysis['launch']=launch_ops.page(folder,mid,data,analysis,runs,key)
     if _shop(base,workspace,key)!=(folder,mid,label):
         raise LookupError()
     return dict(analysis,shop=key,label=label,mall=str(mid),supply=supply,
@@ -261,6 +268,8 @@ def _listing(db,mid,data,op,body,now,ref):
         d=dict(_compose(body,mid,ai),id=ref,checked=now,state='draft')
         return _put(db,mid,'draft',d)
     d=_find(data,'draft',body['id'])
+    if d.get('launchId') and op in ('request','confirm'):
+        require(not d.get('launchBlocks'), '。'.join(d.get('launchBlocks') or []))
     product,image=d['product'],d['image']
     state=d['state']
     if op=='review':
@@ -329,7 +338,10 @@ def _perform(folder,mid,role,op,body):
         ref=uuid.uuid4().hex
         db.execute('insert into journal values(?,?,?,?,?,?,?,?)',(mid,nonce,signature,now,role,op,ref,'pending'))
         data=_items(db,mid)
-        if op in ('draft','check','request','rehearse','discard','confirm','review') or (
+        if op in LAUNCH:
+            import launch_ops
+            result=launch_ops.perform(db,mid,data,folder,op,body,now,ref)
+        elif op in ('draft','check','request','rehearse','discard','confirm','review') or (
                 op in ('approve','reject') and body.get('kind')=='draft'):
             result=_listing(db,mid,data,op,body,now,ref)
         else:
