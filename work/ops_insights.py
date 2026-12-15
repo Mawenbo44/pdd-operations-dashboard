@@ -147,6 +147,15 @@ class _Facts:
                                             len(r) > 19 and type(r[19]) is int for r in rs) else None)
                                    for gid, rs in grouped.items()}
             ads = campaigns[day]
+            # Managed campaigns show a dash per product. A verified zero across
+            # all nonnegative spend totals bounds every individual line at zero.
+            # Never extend that inference to a positive or unreconciled day.
+            if (av.get('ads') and d.get('adStatus')=='金额相符' and
+                    all(_number(d.get(k)) and d[k]==0
+                        for k in ('unassigned','adAssigned','spend','adAccount','adReport')) and
+                    all(r[1] and ((_number(r[4]) and r[4]==0) or (r[3]=='全店托管' and r[4] is None)) for r in ads)):
+                self.spend[day]=Counter()
+                continue
             if (av.get('ads') and d.get('adStatus') == '金额相符' and d.get('unassigned') == 0
                     and all(r[1] and _number(r[4]) for r in ads)
                     and sum(r[4] for r in ads) == d.get('adAssigned') == d.get('spend')

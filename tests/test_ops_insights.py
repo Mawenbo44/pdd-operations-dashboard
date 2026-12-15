@@ -44,6 +44,26 @@ class OperatorTests(unittest.TestCase):
         self.assertNotIn('private-',json.dumps(result,allow_nan=False))
         return result
 
+    def test_managed_dashes_only_bound_by_fully_reconciled_zero(self):
+        day=self.days[0]
+        day.update(adAssigned=0,spend=0,adAccount=0,adReport=0)
+        a,b=self.tables['adproducts']['rows'][:2]
+        a[3:]=['全店托管',None]
+        b[4]=0
+        def first():
+            return self.result()['trials'][0]['stages'][0]['spend']
+        self.assertEqual(first(),0)
+        for field,value in [('adAccount',None),('adReport',1),('adAssigned',1),('unassigned',1),
+                            ('adStatus','部分费用未分商品'),('spend',False)]:
+            with patch.dict(day,{field:value}):
+                self.assertIsNone(first())
+        with patch.dict(day,dict(adAssigned=50,spend=50,adAccount=50,adReport=50)):
+            b[4]=50
+            self.assertIsNone(first())
+        b[4]=0
+        a[3]='未说明'
+        self.assertIsNone(first())
+
     def test_closed_day_milestones_and_budget_while_between_checkpoints(self):
         trial=self.result()['trials'][0]
         self.assertEqual([s['day'] for s in trial['stages']],[1,3,7,14,30])

@@ -59,9 +59,30 @@ def _attach(folder,mid,runs,key):
 
 def page(folder,mid,data,analysis,runs,key):
     _attach(folder,mid,runs,key)
+    # Preserve inputs and historical identities. Show improved coverage after
+    # late reconciliations without silently shifting the 30-day observation window.
+    refresh_replays(folder,mid,runs)
     return dict(runs=runs,memory=_memory(data,analysis),catalog=[
         dict(goodsId=r['goodsId'],title=r['title'],sku=r['spec'],price=r['price'],state=r['state'])
         for r in analysis['opportunities']],trials=analysis['trials'])
+
+
+def refresh_replays(folder,mid,runs):
+    if not any(r.get('replay') for r in runs):return
+    stock,info,tables,_=insight._read(folder,mid)
+    today=dt.date.fromisoformat(stamp()[:10])
+    facts=insight._Facts(info,tables,today)
+    known={item['goodsId'] for item in facts.catalog(stock)}
+    for r in runs:
+        old=r.get('replay')
+        if not old or old['goodsId'] not in known:continue
+        start=dt.date.fromisoformat(old['start'])
+        if not 30<=(today-start).days<=89:continue
+        if not all(str(start+i*DAY) in facts.sales for i in range(30)):continue
+        t=insight._trial(facts,old,known)
+        t['basis']=old['basis']+' 原窗口按现有报表复核。'
+        r['replay']=t
+        r['lessons']=[t['evidence']+' '+t['action'] if old['evidence'] in s else s for s in r.get('lessons',[])]
 
 
 def _replay(folder,mid,r):
