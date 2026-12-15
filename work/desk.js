@@ -734,7 +734,7 @@ function reconciliationDetail(item){
  const [shop,day,category,status,evidence,amount,action]=item.cells;
  const links=new Map([
   ['支付',[['sales','payments']]],['成交',[['sales','items'],['sales','payments']]],
-  ['退款',[['returns','exceptions'],['returns','refundCash']]],['退券',[['returns','ordercoupons'],['returns','refundCash']]],
+  ['退款',[['returns','exceptions'],['returns','refundCash']]],['退券',[['returns','returns'],['returns','ordercoupons'],['returns','refundCash']]],
   ['跨日扣款',[['returns','refundCash'],['funds','cash']]],['账单',[['funds','cash']]],
   ['回款',[['funds','pending'],['funds','receipts']]],['推广',[['ads','ads'],['ads','adproducts']]],
   ['费用',[['funds','charges']]],['成本',[['profit','costGaps'],['profit','orderMargin']]],

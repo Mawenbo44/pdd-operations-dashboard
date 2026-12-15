@@ -124,6 +124,15 @@ def details(days,tables,today,products):
         if not a.get('bills'):
             add(d,'账单','缺资料','资金流水尚未完整核验。','待核','补采当日资金，等待整日账单核齐。')
         group=claims[d]
+        # Only show included vouchers for the exact cases linked by refund_views.
+        # The same-day aggregate can contain both inclusive and exclusive amounts.
+        included=[r for r in group if r[16]==d and r[20] and r[-1]=='售后金额含退券'
+                  and all(type(r[i]) is int for i in (5,6,7)) and r[7]>0 and r[5]==r[6]+r[7]]
+        if included:
+            total,principal,coupon=(sum(r[i] for r in included) for i in (5,6,7))
+            add(d,'退券','已解释',f'{len(included)} 笔售后原值 {money(total)} 已包含退券。'
+                f'其中资金退款本金 {money(principal)}，退券 {money(coupon)}。',
+                '原值含券 '+money(coupon),'只对这几笔拆分，退款按本金核算，退券在资金日单列一次。')
         if not a.get('debits') or not a.get('refunds') or a.get('unmatchedRefundPosting'):
             missing=[r for r in group if r[6] is None]
             no_receipt=sum(r[2] in pending and r[2] not in cash_orders and pending[r[2]][3] is None for r in missing)

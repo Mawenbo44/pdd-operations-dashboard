@@ -55,6 +55,23 @@ class DailyReconciliation(unittest.TestCase):
         self.assertIn('原单实收',next_row[4])
         self.assertEqual('待核',next_row[2])
 
+    def test_included_coupon_is_only_explained_for_its_verified_case(self):
+        record=[None]*25
+        record[5:8]=[205,200,5]
+        record[10]='退款成功'
+        record[16]=self.d
+        record[20]='PRIVATE'
+        record[-1]='售后金额含退券'
+        separate=list(record)
+        separate[5]=200
+        separate[-1]='本金一致，另扣退券'
+        self.tables['returns']=dict(rows=[record,separate])
+        explained,=self.rows()
+        self.assertEqual(['退券','已解释'],explained[1:3])
+        self.assertEqual('原值含券 ¥0.05',explained[4])
+        record[20]=None
+        self.assertNotIn('已解释',[r[2] for r in self.rows()])
+
     def test_received_or_long_overdue_are_not_ordinary_unposted(self):
         entry=[self.d,'PRIVATE',800,None,None,'待发货',None,None,None,None,None,'截至昨日未见入账']
         self.tables['pending']=dict(rows=[entry])
