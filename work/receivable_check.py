@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import closing
 import datetime as dt
+from itertools import groupby
 import time
 
 from business_ledger import connect,stamp,TZ,verified_days
@@ -32,12 +33,47 @@ def refund_totals(cases,links,order_only):
     return successful,charged,unresolved
 
 
-def review_due(status,received,paid,successful,charged):
+UNVERIFIED='回款凭据待核'
+
+
+def receipt_evidence(order,entries,settled):
+    """Compare observed gross cash and its two components, independently of refunds."""
+    if not entries:return None,''
+    if any(type(x[2]) is not int for x in entries):
+        return None,UNVERIFIED+'，入账金额缺失'
+    total=sum(x[2] for x in entries)
+    if any(x[0] not in settled for x in entries):
+        return total,UNVERIFIED+'，入账日账单未结或不完整'
+    if not order or not order['day']:
+        return total,UNVERIFIED+'，未关联唯一成交订单'
+    if any(x[0]<order['day'] for x in entries):
+        return total,UNVERIFIED+'，入账早于成交'
+    received,buyer,promo=order['received'],order['paid'],order['platform']
+    if received is None:return total,UNVERIFIED+'，实收金额缺失'
+    if total>received:return total,'超额回款待核'
+    if total==received:
+        if None in (buyer,promo):return total,UNVERIFIED+'，订单分项缺失'
+        if buyer+promo!=received:return total,'订单构成差异待核'
+        if sum(x[2] for x in entries if x[1]=='订单回款')!=buyer:
+            return total,'回款分项差异待核'
+    return total,''
+
+
+def missing_success(status,successful):
+    return successful is None and any(s in (status or '') for s in ('退款成功','部分退款'))
+
+
+def review_due(status,received,paid,successful,charged,issue=''):
     """Share the same decision between the report and automated order rechecks."""
-    if type(received) is not int or received<=0 or (paid is not None and paid>=received):
+    if type(received) is not int or received<0:
         return False,None
+    if issue or (paid is not None and paid>received) or missing_success(status,successful):
+        return True,None
+    if received==0 or paid==received:return False,None
     if successful is None:
-        return '退款' not in (status or ''),None
+        # A failed, pending or even claimed successful refund in an order's
+        # status cannot replace a confirmed after-sale and its debit.
+        return True,None
     if charged is not None:
         net=received-charged
         return (True,net) if net>0 else (False,None)
@@ -49,25 +85,42 @@ def review_due(status,received,paid,successful,charged):
 def candidates(db,mid,first):
     from refund_links import reconcile,order_vouchers
     last=str(dt.datetime.now(TZ).date())
-    parts=list(db.execute("""select * from (select p.sn,p.day,p.status,p.received,
-            (select sum(amount) from bills b where b.mid=p.mid and b.sn=p.sn
-             and b.day between ? and ? and (kind='交易收入' or (kind='优惠券结算' and detail='优惠券补贴'))) as seen
-        from parts p where p.mid=? and p.day between ? and ? and p.received>0 and p.sn<>''
-        and (select count(*) from parts x where x.mid=p.mid and x.sn=p.sn)=1)
-        where coalesce(seen,0)<received""",(str(first),last,mid,str(first),last)))
+    settled={d for d,t in verified_days(db,mid,'bills').items() if t and t[:10]>d}
+    # The date range selects sales. Look up receipts by the indexed shop/order
+    # key, including any earlier posting that needs a date check.
+    rows=db.execute("""select p.sn,p.day,p.status,p.received,p.paid,p.platform,
+            b.day as posted,b.amount,b.kind,b.bid from parts p
+        left join bills b on b.mid=p.mid and b.sn=p.sn and b.day<=?
+            and (b.kind='交易收入' or (b.kind='优惠券结算' and b.detail='优惠券补贴'))
+        where p.mid=? and p.day between ? and ? and p.received>=0 and p.sn<>''
+        and (select count(*) from parts x where x.mid=p.mid and x.sn=p.sn)=1
+        order by p.sn""",(last,mid,str(first),last))
+    parts={}
+    for sn,group in groupby(rows,lambda r:r['sn']):
+        lines=list(group)
+        r=lines[0]
+        entries=[(x['posted'],'订单回款' if x['kind']=='交易收入' else '优惠券补贴',x['amount'],x['bid'])
+                 for x in lines if x['posted']]
+        paid,issue=receipt_evidence(r,entries,settled)
+        # The status endpoint only returns the gross amount. Legacy rows with
+        # no component fields need a new export, not another gross recheck.
+        if paid==r['received'] and None in (r['paid'],r['platform']):continue
+        if review_due(r['status'],r['received'],paid,None,None,issue)[0]:
+            parts[sn]=(r,paid,issue)
     if not parts:return {}
-    pending={r[0] for r in parts}
-    cases=[r for r in db.execute("select * from cases where mid=? and status='退款成功' and day is not null",
-                                 (mid,)) if r['sn'] in pending]
+    def related(keys,sql):
+        keys=list(keys)
+        for i in range(0,len(keys),400):
+            batch=keys[i:i+400]
+            yield from db.execute(sql+' and sn in ('+','.join('?'*len(batch))+')',(mid,*batch))
+    cases=list(related(parts,"select * from cases where mid=? and status='退款成功' and day is not null"))
     refunded,charged={},{}
     if cases:
-        bills=[b for b in db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",
-                                     (mid,)) if b['sn'] in pending]
-        settled={d for d,t in verified_days(db,mid,'bills').items() if t and t[:10]>d}
+        bills=list(related({r['sn'] for r in cases},"select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')"))
         links=reconcile(cases,bills,settled)
         refunded,charged,_=refund_totals(cases,links,order_vouchers(cases,bills,links,settled))
-    return {sn:day for sn,day,status,received,paid in parts
-            if review_due(status,received,paid,refunded.get(sn),charged.get(sn))[0]}
+    return {sn:r['day'] for sn,(r,paid,issue) in parts.items()
+            if review_due(r['status'],r['received'],paid,refunded.get(sn),charged.get(sn),issue)[0]}
 
 
 def verify_record(order,day,*,sn=None,mid=None):

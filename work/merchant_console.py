@@ -13,6 +13,7 @@ import collection_report
 import aftercare
 import operations_status
 import payment_reconciliation
+import reconciliation_review
 import profit_store
 from profit_calc import yuan
 
@@ -102,13 +103,18 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     # case. Do not publish profit until that posting is accounted for.
     if unmatched_posting is None:  # Older audit snapshots do not carry a structured flag.
         unmatched_posting='退款扣账待核' in (audit[1] or '').split('；')
-    if unmatched_posting:item['debited']=None
+    if unmatched_posting or inc.get('refundGap') or (item['debited']==0 and
+            (trade[5:7]!=[0,0] or trade[9:11]!=[0,0])):
+        item['debited']=None
     unresolved=(trade[12] or inc.get('refundGap') or conflict or unmatched_posting or
                 (any((trade[5],trade[6],trade[9],trade[10])) and item['debited'] is None) or
                 (item['debited'] is not None and any(v is not None and v!=item['debited']
                                                      for v in (trade[5],item['refund']))))
     if unresolved:
         item['refund']=None
+        for gap in inc.get('gaps',()):
+            if ('退款' in gap or '售后' in gap) and gap not in item['gaps']:
+                item['gaps'].append(gap)
         if not any('退款' in g or '售后' in g for g in item['gaps']):
             item['gaps'].append('退款金额或扣账待核')
     item['incomeEstimated']=bool(row.get('estimated') and not (inc.get('exact')==item.get('orders') and
@@ -359,6 +365,7 @@ def build(folder,mid,label):
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
     tables['sources']=operations_status.source_health(folder,mid,summary)
     summary['signals']=operations_status.signals(summary,tables)
+    summary['reconciliation']=reconciliation_review.review(folder,mid,days,tables,report['last'])
     return summary,tables,data
 
 

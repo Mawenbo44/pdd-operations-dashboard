@@ -9,6 +9,16 @@ import merchant_archive as exporter
 
 
 class MerchantArchive(unittest.TestCase):
+    def test_review_scoped_to_export_period(self):
+        day='2026-11-01'
+        review=dict(fields=['日期','类型'],rows=[[day,'退款'],['2025-01-01','窗口外']])
+        report=dict(first=day,today=day,label='示例',days=[],reconciliation=review)
+        tables={key:dict(fields=['日期'],rows=[]) for key,_ in exporter.SHEETS}
+        with zipfile.ZipFile(io.BytesIO(exporter.package(report,tables))) as z:
+            text=z.read('差异明细.csv').decode('utf-8-sig')
+            self.assertIn('退款',text)
+            self.assertNotIn('窗口外',text)
+
     def test_precision_and_text(self):
         self.assertEqual(exporter.cell('金额¥',-5),'-0.05')
         self.assertEqual(exporter.cell('金额¥',0),'0.00')

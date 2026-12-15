@@ -41,7 +41,7 @@ const tabs={
  returns:{refundTrend:'退款日报',exceptions:'退款复核',returns:'售后明细',refundCash:'售后资金流水',ordercoupons:'整单退券',care:'售后核算',impact:'售后影响',skuReturns:'退款排行',causes:'售后原因'},
  funds:{receipts:'分笔回款',subsidies:'优惠对账',pending:'待核回款',aging:'回款账龄',cash:'资金流水',expenses:'费用日报',charges:'费用明细',moves:'提现划转',balance:'余额快照',limits:'资金限制',fundchanges:'限制变化',deposits:'保证金'},
  profit:{profits:'利润明细',orderMargin:'订单核算',costGaps:'待核成本'},
- health:{daily:'逐日核验',sources:'数据来源',evidence:'日报补核',exceptions:'退款复核',ads:'推广核验',changes:'订单变化'},
+ health:{daily:'逐日核验',reconciliation:'差异明细',sources:'数据来源',evidence:'日报补核',exceptions:'退款复核',ads:'推广核验',changes:'订单变化'},
  tasks:{tasks:'同步状态',history:'执行历史'}
 };
 const fmt=(v,type='n')=>!Number.isFinite(v)?'—':type==='money'?(v<0?'−':'')+'¥'+(Math.abs(v)/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}):type==='percent'?(v*100).toFixed(2)+'%':type==='roi'?v.toFixed(2):v.toLocaleString('zh-CN');
@@ -91,7 +91,11 @@ function detail(shop,name){
 }
 function params(){
  const q=new URLSearchParams(location.search),d=shift(today(),-1);
+ const review=q.get('page')==='health'&&q.get('tab')==='reconciliation';
  let lo=q.get('from')||(q.get('page')==='decisions'?shift(d,-6):d),hi=q.get('to')||d;
+ if(review&&!q.has('from')&&!q.has('to')){lo=shift(today(),-89);hi=today()}
+ state.category=review?q.get('category')||'':'';
+ state.status=review?q.get('status')||'':'';
  const valid=x=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&shift(x,0)===x;
  if(!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today()){lo=d;hi=d}
  const page=Object.hasOwn(pages,q.get('page'))?q.get('page'):'home',tab=q.get('tab');
@@ -103,6 +107,10 @@ function href(page,tab='',patch={}){
  if(page==='decisions'&&state.page!=='decisions'&&!patch.lo&&state.lo===state.hi&&state.hi===shift(today(),-1))patch={...patch,lo:shift(state.hi,-6)};
  const v={...state,page,tab,view:'',...patch},q=new URLSearchParams({page:v.page,from:v.lo,to:v.hi});
  if(v.tab)q.set('tab',v.tab);if(v.view)q.set('q',v.view);
+ if(v.page==='health'&&v.tab==='reconciliation'){
+  if(v.category)q.set('category',v.category);
+  if(v.status)q.set('status',v.status)
+ }
  if(v.ids.length<state.shops.length||v.ids.length===1)for(const k of v.ids)q.append('shop',k);
  return '/desk?'+q
 }
@@ -123,7 +131,7 @@ function hideMenus(){
 }
 function dateSpans(){
  const t=today(),y=shift(t,-1),m=t.slice(0,8)+'01',last=shift(m,-1);
- return {'今天':[t,t],'昨天':[y,y],'近7天':[shift(y,-6),y],'近30天':[shift(y,-29),y],'本月':[m,t],'上月':[last.slice(0,8)+'01',last],'近89天':[shift(y,-88),y]}
+ return {'今天':[t,t],'昨天':[y,y],'近7天':[shift(y,-6),y],'近30天':[shift(y,-29),y],'本月':[m,t],'上月':[last.slice(0,8)+'01',last],'近89天':[shift(y,-88),y],'近90天（含今天）':[shift(t,-89),t]}
 }
 function navigation(){
  $('nav').innerHTML=menu.map(([group,items])=>`<div class="group">${group}</div>`+items.map(([key,label,ic])=>`<a class="navlink ${state.page===key?'current':''}" ${state.page===key?'aria-current="page"':''} href="${esc(href(key))}" data-go="${key}">${icon(ic)}${label}</a>`).join('')).join('');
@@ -350,7 +358,7 @@ const display=(v,k)=>v==null||v===''?'—':typeof v==='number'&&k!=='text'?fmt(v
 function shopRows(){
  return chosen().map(s=>{const v=summary([s]);return {shop:s.id,cells:[s.label,v.gmv,v.income,v.orders,v.detailOrders,v.spend,v.success,v.profit,v.incomplete?'待核算':v.estimated?'预估':'已核算']}})
 }
-const tableUI=(title,search=true)=>panel(title,`<div class="grid"><table><thead id="heads"></thead><tbody id="body"></tbody></table></div><div class="pager" id="pager"></div>`,`<div class="tools">${search?'<input type="search" id="query" placeholder="搜索当前明细" aria-label="搜索当前明细">':''}<button id="download">${icon('export')} 导出</button></div>`);
+const tableUI=(title,search=true,filters='')=>panel(title,`${filters}<div class="grid"><table><thead id="heads"></thead><tbody id="body"></tbody></table></div><div class="pager" id="pager"></div>`,`<div class="tools">${search?'<input type="search" id="query" placeholder="搜索当前明细" aria-label="搜索当前明细">':''}<button id="download">${icon('export')} 导出</button></div>`);
 function purposeForm(item){
  const info=item.service;
  if(!info)return;
@@ -421,7 +429,7 @@ function renderTable(fields,list,onrow,initial=''){
   const offset=t.page*size;
   $('body').innerHTML=t.rows.slice(offset,offset+size).map(({cells},i)=>`<tr data-row="${i+offset}" tabindex="0">`+fields.map(({kind,t:name},j)=>{
    const v=cells[j],title=display(v,kind),special=/状态|核验结果|核算进度/.test(name)&&title.length<14;
-   return `<td class="${kind==='text'?'left ':''}${v==null?'faint':typeof v==='number'&&v<0?'loss':''}" title="${esc(title)}">${special?chip(title,/待|差|未|失败/.test(title)?'warn':/已核|通过|一致|正常|成功/.test(title)?'good':''):esc(title)}</td>`
+   return `<td class="${kind==='text'?'left ':''}${v==null?'faint':typeof v==='number'&&v<0?'loss':''}" title="${esc(title)}">${special?chip(title,/待|差|未|失败|缺资料/.test(title)?'warn':/已核|通过|一致|正常|成功|已解释/.test(title)?'good':''):esc(title)}</td>`
   }).join('')+'</tr>').join('')||`<tr><td colspan="${fields.length}">${empty(q?'没有匹配项':'所选范围暂无记录',q?'试试其他关键词':'可以切换日期或查看数据健康')}</td></tr>`;
   $('pager').innerHTML=`<span>共 ${t.rows.length.toLocaleString('zh-CN')} 条</span><span class="spacer"></span><button id="prev" ${t.page===0?'disabled':''}>上一页</button>${t.page+1} / ${max}<button id="next" ${t.page+1>=max?'disabled':''}>下一页</button>`;
   $('prev').onclick=()=>{t.page--;paint()};$('next').onclick=()=>{t.page++;paint()};$('body').closest('.grid').scrollTop=0;$('download').disabled=!t.rows.length
@@ -698,13 +706,82 @@ function recentFunds(){
  const total=k=>sum(list.map(a=>a?.unposted[k]));
  const available=sum(list.map(a=>a?.balance?.[3]));
  const moneyline=(title,v)=>line(title,ok(v)?money(v):'待核');
- return panel('近 90 天待核回款',line('未全额回款订单',fmt(total('orders'))+' 单')+
+ return panel('近 90 天待核回款',line('待核回款订单',fmt(total('orders'))+' 单')+
   moneyline('报表待核差额',total('income'))+line('其中满 15 天',fmt(total('older'))+' 单')+
   line('另有部分退款待核',fmt(total('partial'))+' 单')+
   line('部分退款中满 15 天',fmt(total('partialOlder'))+' 单')+
   line('部分退款中扣账待核',fmt(total('partialUnverified'))+' 单')+moneyline('最近可用余额',available)+
   note('普通订单差额按报表实收减去已见回款计算。部分退款单另列，退款后参考额不能代替平台待结算金额。')+
   drill('核对退款与售后补偿','returns','refundTrend'),drill('查账龄','funds','aging'))
+}
+const reconciliationFields=['日期','类别','状态','核对依据','金额/笔数','处理建议'];
+function reconciliationRows(shops,reports,lo,hi){
+ const rows=[],missing=[];
+ for(const shop of shops){
+  const report=reports.get(shop.id)?.reconciliation;
+  if(!Array.isArray(report?.fields)||report.fields.length!==reconciliationFields.length||
+     !reconciliationFields.every((f,i)=>report.fields[i]===f)||!Array.isArray(report.rows)||
+     !report.rows.every(r=>Array.isArray(r)&&r.length===reconciliationFields.length&&r.every(v=>typeof v==='string')&&
+      /^\d{4}-\d{2}-\d{2}$/.test(r[0])&&Number.isFinite(Date.parse(r[0]))&&shift(r[0],0)===r[0]&&r[1]&&r[2])){
+   missing.push(shop.label);continue
+  }
+  for(const row of report.rows)if(between(row[0],lo,hi))rows.push({shop:shop.id,cells:[shop.label,...row]})
+ }
+ rows.sort((a,b)=>b.cells[1].localeCompare(a.cells[1]));
+ return {rows,missing}
+}
+function reconciliationDetail(item){
+ const [shop,day,category,status,evidence,amount,action]=item.cells;
+ const links=new Map([
+  ['支付',[['sales','payments']]],['成交',[['sales','items'],['sales','payments']]],
+  ['退款',[['returns','exceptions'],['returns','refundCash']]],['退券',[['returns','ordercoupons'],['returns','refundCash']]],
+  ['跨日扣款',[['returns','refundCash'],['funds','cash']]],['账单',[['funds','cash']]],
+  ['回款',[['funds','pending'],['funds','receipts']]],['推广',[['ads','ads'],['ads','adproducts']]],
+  ['费用',[['funds','charges']]],['成本',[['profit','costGaps'],['profit','orderMargin']]],
+  ['售后成本',[['returns','care'],['returns','impact']]]
+ ]);
+ const targets=[...(links.get(category)||[]),['health','daily']];
+ dialog('差异明细',line('店铺',shop)+line('日期',day)+line('类别',category)+line('状态',status)+
+  line('金额/笔数',amount||'—')+`<div class="rc-evidence"><h3>核对依据</h3><p>${esc(evidence||'暂无可核依据')}</p>
+  <h3>处理建议</h3><p>${esc(action||'请先检查逐日核验结果')}</p></div><div class="rc-links">`+
+  targets.map(([p,k],i)=>`<button type="button" id="rc-open-${i}">${esc(tabs[p][k])}${icon('right')}</button>`).join('')+
+  '</div>'+note('仅查看本店当日记录。跨日到账或扣款请按各自业务日期另查。'));
+ targets.forEach(([p,k],i)=>$('rc-open-'+i).onclick=()=>go(p,k,{ids:[item.shop],lo:day,hi:day}))
+}
+function showReconciliation(){
+ const shops=chosen(),{rows,missing}=reconciliationRows(shops,byShop,state.lo,state.hi);
+ const box=$('results'),seen=shops.length-missing.length;
+ box.className='rc-table';
+ const warning=missing.length?`<div class="banner">${icon('alert')}<span>已读取 ${seen}/${shops.length} 家店铺。${esc(missing.join('、'))} 的差异清单暂不可用，请刷新或查看逐日核验。仅列可读取的记录。</span>${drill('逐日核验','health','daily')}</div>`:'';
+ if(!seen){box.innerHTML=warning;return}
+ const categories=[...new Set(rows.map(r=>r.cells[2]))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+ if(state.category&&!categories.includes(state.category))categories.push(state.category);
+ const statuses=[...new Set(['','待核','缺资料','待结算','已解释',...rows.map(r=>r.cells[3]),state.status])];
+ const filters=`<div class="rc-filters">
+  <label>类别 <select id="rc-category"><option value="">全部类别</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></label>
+  <div role="group" aria-label="核对状态">${statuses.map((s,i)=>`<button type="button" id="rc-status-${i}">${esc(s||'全部')} <b></b></button>`).join('')}</div>
+  <button type="button" class="text" data-span="近90天（含今天）">近 90 天（含今天）</button></div>
+  <p class="small">状态计数按当前类别、搜索前的记录统计。差额仅供核对，不计入利润。点击行查看依据与建议。</p>`;
+ box.innerHTML=warning+tableUI('差异明细',true,filters);
+ const fields=['店铺',...reconciliationFields].map(k=>col(k,'text'));
+ function apply(query){
+  const group=rows.filter(r=>!state.category||r.cells[2]===state.category);
+  statuses.forEach((s,i)=>{
+   const button=$('rc-status-'+i);
+   button.setAttribute('aria-pressed',String(state.status===s));
+   button.querySelector('b').textContent=fmt(s?group.filter(r=>r.cells[3]===s).length:group.length);
+   button.onclick=()=>{state.status=s;refresh()}
+  });
+  renderTable(fields,group.filter(r=>!state.status||r.cells[3]===state.status),reconciliationDetail,query)
+ }
+ function refresh(){
+  history.replaceState({},'',href('health','reconciliation',{view:state.view})+location.hash);
+  apply($('query').value)
+ }
+ const select=$('rc-category');
+ select.value=state.category;
+ select.onchange=()=>{state.category=select.value;refresh()};
+ apply(state.view)
 }
 function focusTab(v){
  const active=v.querySelector('.tabs .active');
@@ -713,7 +790,7 @@ function focusTab(v){
 async function render(){
  const ticket=seq+1;
  await renderPage();
- if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator')return;
+ if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator'||state.tab==='reconciliation')return;
  if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
 }
 async function renderPage(){
@@ -749,7 +826,12 @@ async function renderPage(){
  if(page==='home')return home(a,prev);
  if(page==='compare')return comparison(a,prev);
  const keys={sales:['gmv','income','orders','detailOrders','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','debited','refund'],profit:['income','beforeCost','cost','profit']}[page];
- const opts=tabs[page],links=`<div class="tabs" aria-label="明细类别">${Object.entries(opts).map(([k,v])=>`<button class="${k===tab?'active':''}" data-go="${page}" data-tab="${k}">${v}</button>`).join('')}</div>`;
+ const reviewLink=['funds','returns','profit'].includes(page)?'<button data-go="health" data-tab="reconciliation">差异明细</button>':'';
+ const opts=tabs[page],links=`<div class="tabs" aria-label="明细类别">${reviewLink}${Object.entries(opts).map(([k,v])=>`<button class="${k===tab?'active':''}" data-go="${page}" data-tab="${k}">${v}</button>`).join('')}</div>`;
+ if(tab==='reconciliation'){
+  v.innerHTML=links+'<div id="results"></div>';
+  focusTab(v);showReconciliation();return
+ }
  const heading=(keys?metrics(keys,a,prev):'')+(state.role==='owner'&&page==='profit'?'<div class="cost-link"><span>按店铺维护 SKU 价格和订单成本</span>'+drill('去成本管理','costs',tab==='costGaps'?'missing':'catalog')+'</div>':'');
  const snapshot=tab==='traffic'?chosen().map(s=>{
   const report=byShop.get(s.id)?.productTraffic;

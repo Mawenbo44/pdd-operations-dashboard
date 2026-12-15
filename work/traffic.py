@@ -6,6 +6,7 @@ import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
 import peer_daily
+import product_payment_check
 
 MALL = '/sydney/api/mallFlow/queryMallFlowOverViewList'
 GOODS = '/sydney/api/goodsDataShow/queryGoodsStat'
@@ -17,6 +18,7 @@ def init(db):
         stamp text,primary key(mid,day,gid));
       create table if not exists product_checks(mid integer,gid text,checked text,status text,primary key(mid,gid));
     """)
+    product_payment_check.init(db)
 
 
 def number(v):
@@ -25,6 +27,7 @@ def number(v):
 
 def save(db,mid,gid,items,first,last):
     scope=set(dates(first,last))
+    if gid:items=list(items)
     rows={}
     for r in items:
         day=dt.date.fromisoformat(r['statDate']).isoformat()
@@ -47,6 +50,7 @@ def save(db,mid,gid,items,first,last):
           rows.values())
         complete={day:1 for day,r in rows.items() if None not in (r[3:6] if gid else r[3:5])}
         if gid:
+            product_payment_check.save(db,mid,gid,items,first,last)
             # Inactive goods often have 29 blank historical rows. Make retries
             # depend on the requested last day, independently of older gaps.
             status='complete' if len(complete)==len(scope) else 'latest' if str(last) in complete else 'partial'
@@ -157,6 +161,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
         checks={r['gid']:r['checked'] for r in db.execute("""select * from product_checks
             where mid=? and status in ('complete','latest')""",(mid,))}
         pending=0
+        first,last=today-dt.timedelta(days=30),today-dt.timedelta(days=1)
         for gid in sorted(ids,key=lambda k:checks.get(k,'')):
             if checks.get(gid,'')[:10]==str(today):continue
             try:
@@ -165,15 +170,17 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                 resolve_mall_id(cdp,[],mid)
                 if data.get('goodsId') and str(data['goodsId'])!=gid:raise ValueError('商品不符')
                 items=data['dayGoodsDetailList']
-                if not matches_latest(items,today-dt.timedelta(days=1)):
+                if not matches_latest(items,last):
+                    with db:product_payment_check.mark_stale(db,mid,gid,first,last)
                     mark(directory,mid,'product_traffic','waiting','商品流量尚未更新至昨日，保留上次结果，待补采。')
                     return
-                save(db,mid,gid,items,today-dt.timedelta(days=30),today-dt.timedelta(days=1))
+                save(db,mid,gid,items,first,last)
                 if db.execute('select status from product_checks where mid=? and gid=?',(mid,gid)).fetchone()[0]=='partial':
                     pending+=1
                 time.sleep(.65)
             except Exception:
                 with db:
+                    product_payment_check.mark_stale(db,mid,gid,first,last)
                     db.execute('insert or replace into product_checks values(?,?,?,?)',(mid,gid,stamp(),'failed'))
                 mark(directory,mid,'product_traffic','error','商品流量未采全，已保留原始数据。')
                 raise

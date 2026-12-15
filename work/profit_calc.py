@@ -62,6 +62,14 @@ def report(trade):
     return raw if isinstance(raw, dict) else {}
 
 
+def refund_detail(refunds, coupon=0):
+    """Compare the whole successful-claim ledger, never a subtotal of matched debits."""
+    if any(r['status']!='退款成功' or not r['sn'] or r.get('conflict') for r in refunds):
+        return None
+    gross=known_sum(cents(r['cents']) for r in refunds)
+    return gross-coupon if gross is not None and cents(coupon) is not None and coupon<=gross else None
+
+
 def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=False):
     raw = report(trade)
     gaps = []
@@ -78,7 +86,8 @@ def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=F
     elif refund is not None and reported != refund:
         gaps.append(f'退款日报与明细相差 ¥{abs(reported - refund)/100:.2f}')
     # Multiple after-sales references may belong to the same order.
-    if raw.get('sucRfOrdrCnt1d') is not None and count(raw['sucRfOrdrCnt1d']) != refund_orders:
+    if (refund_orders is not None and raw.get('sucRfOrdrCnt1d') is not None
+            and count(raw['sucRfOrdrCnt1d']) != refund_orders):
         gaps.append('退款单数与日报不符')
     return gaps
 
@@ -139,10 +148,9 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
 
     if not imported('refunds'):
         gaps.append('缺售后报表')
-    refund = known_sum(cents(row['cents']) for row in refunds)
-    if refund is None or any(row['status'] != '退款成功' or not row['sn'] or row.get('conflict') for row in refunds):
+    refund = refund_detail(refunds)
+    if refund is None:
         gaps.append('退款记录待核')
-        refund = None
     reported = yuan(raw.get('sucRfOrdrAmt1d'))
     coupon = inc.get('refund_coupon', 0) if inc else 0
     if coupon:
@@ -152,7 +160,19 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
             refund -= coupon
         else:
             gaps.append('退款与退券金额待核')
-    gaps.extend(report_gaps(trade, day, len(orders), refund, len({r['sn'] for r in refunds}),
+            refund = None
+    refund_orders=len({r['sn'] for r in refunds})
+    if inc and inc['refundGap']:
+        # Incremental and full calculations share the same claims. Carry its
+        # comparison and the specific evidence gaps, never its debit subtotal.
+        gaps.extend(g for g in inc.get('gaps',()) if '退款' in g or '售后' in g)
+        refund = refund_orders = None
+    if not imported('refunds'):
+        refund = refund_orders = None
+    if not refunds and (reported or count(raw.get('sucRfOrdrCnt1d'))):
+        gaps.append('日报有退款，未见对应成功售后')
+        refund = None
+    gaps.extend(report_gaps(trade, day, len(orders), refund, refund_orders,
                             payment_verified=explained))
     if not refunds and (not imported('refunds') or reported != 0):
         refund = None

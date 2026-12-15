@@ -117,7 +117,7 @@ def report(folder,mid,label):
 def build(db,mid,label,official,choices=None,payments=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
-    from receivable_check import refund_totals,review_due
+    from receivable_check import refund_totals,review_due,receipt_evidence,missing_success,UNVERIFIED
     choices=choices or {}
     service_reviews={}
     now=dt.datetime.now(TZ)
@@ -145,7 +145,7 @@ def build(db,mid,label,official,choices=None,payments=None):
     ordercoupons=table('ordercoupons','按订单核实的退券','退券入账日 订单号 退券扣账¥ 扣账编号 核验')
     evidence=table('evidence','日报补核','日期 明细核验 成交额¥ 成交单数 成交买家数 转化率 成功退款¥ 退款单数 访客数 原始成交额¥ 原始成交单数 原始买家数 原始转化率 原始退款额¥ 原始退款单数')
     orders=table('orders','订单与结算','成交日 订单号 商品ID SKU 件数 商品总价¥ 用户实付¥ 平台优惠¥ 商家实收¥ 订单状态 结算核对')
-    receipts=table('receipts','分笔回款','入账日 订单号 成交日 项目 金额¥ 对账编号 本单累计回款¥ 官方实收¥ 差额¥')
+    receipts=table('receipts','分笔回款','入账日 订单号 成交日 项目 金额¥ 对账编号 本单累计回款¥ 官方实收¥ 差额¥ 核验')
     returns=table('returns','退款与售后','归档日 售后编号 订单号 SKU 商品件数 售后金额¥ 商家退款扣账¥ 退券扣账¥ 平台承担¥ 类型 状态 售后原因 同单售后数 部分退款 核验 申请日 完成日 售后退券原值¥ SKU依据 实际扣账日 扣账对账编号 候选SKU 候选依据')
     ads=table('ads','推广核验','日期 账户总消耗¥ 现金实际消耗¥ 返款退款及冲正净额¥ 分天报表¥ 账户减报表¥ 核验 商品列表汇总¥ 账户减列表¥')
     adjustments=table('adjustments','推广返款','日期 时间 类别 资金类型 金额¥ 摘要')
@@ -210,12 +210,18 @@ def build(db,mid,label,official,choices=None,payments=None):
     by_sn=defaultdict(list)
     bill_count=Counter()
     all_bills=list(rows('bills'))
+    # Reuse the shop's ledger already needed for cross-day refund matching.
+    # Only retain older receipts for orders relevant to the visible window.
+    visible={b['sn'] for b in all_bills if lo<=b['day']<=hi and b['sn']
+             and b['kind'] in ('交易收入','优惠券结算')}
     for r in all_bills:
         d,sn=r['day'],r['sn']
-        if not lo<=d<=hi:continue
-        bill_count[d]+=1
+        if d>hi:continue
+        if d<lo and sn not in visible and not (parts.get(sn) and (parts[sn][0]['day'] or '')>=lo):continue
         cat=category(r['kind'],r['detail'],r['description'] or '')
         if sn and cat in ('订单回款','优惠券补贴'):by_sn[sn].append((d,cat,r['amount'],r['bid']))
+        if d<lo:continue
+        bill_count[d]+=1
         if cat=='未分类' and r['kind']=='服务消费':
             values=[r[k] for k in ('day','sn','amount','kind','detail','description')]
             if services.eligible(values):
@@ -259,6 +265,7 @@ def build(db,mid,label,official,choices=None,payments=None):
     order_only=order_vouchers(cases,all_bills,links,settled)
     refunded_sn,charged_sn,unresolved=refund_totals(cases,links,order_only)
     success_count=Counter()
+    unverified_openings=set()
     assigned={}
     order_bids=set()
     for sn,vouchers in order_only.items():
@@ -270,6 +277,9 @@ def build(db,mid,label,official,choices=None,payments=None):
         if item['day'] and item['status']=='退款成功':
             sn=item['sn']
             success_count[sn]+=1
+            if (not item['opened'] or item['opened']>item['day'] or
+                    (lo<=item['opened']<hi and not complete('refunds',item['opened']))):
+                unverified_openings.add(item['day'])
             bill_ids=links[item['ref']][4]
             if bill_ids:
                 for bid in bill_ids.split(' / '):assigned[bid]=item['ref']
@@ -298,20 +308,39 @@ def build(db,mid,label,official,choices=None,payments=None):
     conflicts={}
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)},
                                      conflicts=conflicts)
+    history_start=start
+    while str(history_start-dt.timedelta(days=1)) in settled:history_start-=dt.timedelta(days=1)
+    last_gap=max((d for d in span if d<hi and d not in settled),default='')
+    receipt_checks={}
+    for sn,entries in by_sn.items():
+        lines=parts.get(sn,())
+        r=lines[0] if len(lines)==1 else None
+        total,issue=receipt_evidence(r,entries,settled)
+        sale=r['day'] if r else None
+        received=r['received'] if r else None
+        if sale and sale<str(history_start):issue=UNVERIFIED+'，窗口前账单覆盖不足'
+        receipt_checks[sn]=(total,issue)
+        verified=not issue.startswith(UNVERIFIED)
+        delta=total-received if verified and received is not None else None
+        note=issue or ('一致' if delta==0 else '入账差异')
+        if any(x[0]<lo for x in entries):note+='，含窗口前回款'
+        for d,cat,amount,bid in entries:
+            if d>=lo:
+                receipts.append([d,sn,sale,cat,amount,bid,total if verified else None,received,delta,note])
     for sn,lines in parts.items():
         r=lines[0];d=r['day']
         if d and lo<=d<=hi:
             order_count[d]+=1
             if len(lines)>1:missing[d].append('多行金额待核')
-        paid=sum(x[2] for x in by_sn[sn]) if by_sn[sn] else None
-        note='待回款核对' if paid is None else '一致' if paid==r['received'] else '入账差异'
-        if len(lines)>1:note='多行原值，勿重复汇总'
+        paid,issue=receipt_checks.get(sn,(None,''))
         successful=refunded_sn.get(sn)
-        due,net=review_due(r['status'],r['received'],paid,successful,charged_sn.get(sn))
+        if missing_success(r['status'],successful):
+            issue=UNVERIFIED+'，订单显示退款，未见对应成功售后'+('，'+issue if issue else '')
+        note=issue or ('待回款核对' if paid is None else '一致' if paid==r['received'] else '入账差异')
+        if len(lines)>1:note='多行原值，勿重复汇总'
+        due,net=review_due(r['status'],r['received'],paid,successful,charged_sn.get(sn),issue)
         partial_refund=due and successful is not None
-        if '退款成功' in r['status'] and not success_count[sn]:
-            note+='，订单显示退款成功，未见对应成功售后'
-        elif sn in unresolved or sn in unknown_orders:
+        if sn in unresolved or sn in unknown_orders:
             note+='，退款扣账待核'
         if sn in conflicts.get(d,()):note+='，'+SALE_CONFLICT
         if d and lo<=d<=hi and sn and len(lines)==1 and due:
@@ -321,21 +350,23 @@ def build(db,mid,label,official,choices=None,payments=None):
             verification='金额待核' if not fresh or fresh['received'] is None else '一致' if fresh['received']==r['received'] else '金额有变化'
             reason='成交当日未结' if d==hi else '截至昨日未见入账' if paid is None else '部分回款待核'
             if partial_refund:reason='部分退款，回款及扣账均待核' if net is None else '部分退款，回款待核'
+            if not issue and d<=last_gap:
+                issue=UNVERIFIED+'，成交后有账单缺失'
+            if issue:reason=issue
             if state and state!=r['status']:reason+='，订单状态变化'
-            pending.append([d,sn,r['received'],paid,r['received']-paid if paid is not None else None,r['status'],
+            delta=r['received']-paid if paid is not None and not issue.startswith(UNVERIFIED) else None
+            pending.append([d,sn,r['received'],paid,delta,r['status'],
                             state,stamp,verification,successful,net if partial_refund else None,reason])
         for x in lines:
             if (d and d<lo) or (not d and x['checked'][:10]<lo):continue
             orders.append([d,sn,x['gid'],x['sku'],x['qty'],x['total'],x['paid'],x['platform'],x['received'],x['status'],note])
-    for sn,entries in by_sn.items():
-        if not entries:continue
-        lines=parts.get(sn,())
-        r=lines[0] if len(lines)==1 else None
-        received=r['received'] if r else None
-        total=sum(x[2] for x in entries)
-        for d,cat,amount,bid in entries:
-            receipts.append([d,sn,r['day'] if r else None,cat,amount,bid,total,received,total-received if received is not None else None])
-    result['tables']['subsidies']=dict(title='优惠对账',**subsidies(orders,receipts))
+    subsidy_table=subsidies(orders,receipts)
+    for row in subsidy_table['rows']:
+        issue=receipt_checks.get(row[1],(None,''))[1]
+        if issue.startswith(UNVERIFIED) and row[-1]!='多行待核':
+            row[5:9]=[None]*4
+            row[-1]=issue
+    result['tables']['subsidies']=dict(title='优惠对账',**subsidy_table)
     for r in rows('changes'):
         if r['checked'][:10]>=lo:changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
     history=defaultdict(list)
@@ -396,7 +427,7 @@ def build(db,mid,label,official,choices=None,payments=None):
         if line and len(parts.get(sn,()))==1 and line['paid'] and r['amount'] is not None and d:
             partial='低于实付，待核' if r['amount']<line['paid'] else '与实付相同' if r['amount']==line['paid'] else '高于实付，待核'
         if d:
-            refunds[d].append((sn,r['amount'],debit))
+            refunds[d].append((sn,r['amount'],debit,r['coupon']))
             if not line:
                 missing[d].append('退款 SKU 待核')
                 uncertain.add(d)
@@ -540,7 +571,16 @@ def build(db,mid,label,official,choices=None,payments=None):
         if rc is None and complete('refunds',d):detail.append(f'已采到 {seen} 单成功退款')
         # A subtotal from the linked claims cannot represent the entire day.
         # A verified zero needs both sources and an independently verified report.
-        debit_ok=(complete('refunds',d) and complete('bills',d) and d in day_ok
+        if d in unverified_openings:
+            detail.append('售后申请日未核，退款明细待核')
+            missing[d].append('售后申请日未核，退款明细待核')
+        # When the case includes a returned coupon, the raw case amount may
+        # include the coupon or exclude it. Only a linked principal resolves it.
+        coupon_pending=any(debit is None and coupon for _,_,debit,coupon in refunds[d])
+        if coupon_pending:
+            detail.append('售后退款本金与退券拆分待核')
+            missing[d].append('售后退款本金与退券拆分待核')
+        debit_ok=(d not in unverified_openings and complete('refunds',d) and complete('bills',d) and d in day_ok
                   and not unlinked and d not in unknown_postings and rc==seen and rf==sum(known_debits))
         trade.append([d,*values,*flow,amount,seen if amount is not None else None,
                       sum(known_debits) if debit_ok else None,unlinked if seen or debit_ok else None,'；'.join(detail) or None])
@@ -559,8 +599,10 @@ def build(db,mid,label,official,choices=None,payments=None):
             missing[d].append(f'支付 {paid} 单，成交 {order_count[d]} 单，差异待核')
         refcount=len({x[0] for x in refunds[d]})
         if complete('refunds',d) and rc is not None and rc!=refcount:missing[d].append(f'退款差 {refcount-rc:+d} 单')
-        known=sum(x[2] if x[2] is not None else x[1] for x in refunds[d])
-        if complete('refunds',d) and rf is not None and known!=rf:missing[d].append('退款差 %+.2f 元'%((known-rf)/100))
+        comparable=(d not in unverified_openings and not coupon_pending and complete('refunds',d)
+                    and rc==refcount and rf is not None)
+        known=sum(x[2] if x[2] is not None else x[1] for x in refunds[d]) if comparable else None
+        if comparable and known!=rf:missing[d].append('退款差 %+.2f 元'%((known-rf)/100))
         if unlinked or d in unknown_postings:missing[d].append('退款扣账待核')
         issues=list(dict.fromkeys(missing[d]))
         # Coverage belongs to a source and a business date, never the whole run.
@@ -569,7 +611,7 @@ def build(db,mid,label,official,choices=None,payments=None):
             dealConflict=d in conflicts,
             orders=d not in conflicts and complete('orders',d) and (explained or (not payment and paid==order_count[d])),
             paymentProof=explained,
-            refunds=complete('refunds',d) and rc==refcount and rf==known,
+            refunds=comparable and rf==known,
             bills=complete('bills',d), traffic=d in good_traffic and None not in flow,
             ads=diff==0, debits=debit_ok, unmatchedRefundPosting=d in unknown_postings)
         daily.append([d,'；'.join(issues) if issues else '核心核验通过',

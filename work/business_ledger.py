@@ -65,28 +65,110 @@ def failure(db,mid,source,start,end):
             [(mid,source,day,now) for day in dates(start,end)])
 
 
+def _bill_signature(mid,values,meta):
+    """The statement has a Beijing booking time to seconds, but no platform ID."""
+    if not isinstance(meta,dict) or str(meta.get('mallId',mid))!=str(mid):
+        raise ValueError('账单店铺或元数据无效')
+    if not meta:  # Legacy direct-ID rows only. Never used to match exports.
+        return (*values,None)
+    at=meta.get('createdAt')
+    if type(at) is not int or at<=0:
+        raise ValueError('账单入账时间缺失')
+    second=at//1000 if at>10**12 else at
+    try:
+        day=dt.datetime.fromtimestamp(second,TZ).date().isoformat()
+    except (ValueError,OverflowError,OSError) as exc:
+        raise ValueError('账单入账时间无效') from exc
+    if day!=values[0]:
+        raise ValueError('账单入账日期不符')
+    return (*values,second)
+
+
+def _verify_bill_ids(db,mid,start,end,incoming):
+    """Reserve real IDs first, then match the rest of each exported day one to one."""
+    used=set()
+    exported=set()
+    unknown=set()
+    pending={}
+    for row in db.execute("""select bid,day,sn,amount,kind,detail,description,meta from bills
+                            where mid=? and day between ? and ?""",(mid,str(start),str(end))):
+        bid,day=row[:2]
+        meta=json.loads(row[-1])
+        signature=_bill_signature(mid,row[1:7],meta)
+        if signature[-1] is None:
+            unknown.add(day)
+        key=bid
+        if bid.startswith('导出-'):
+            if meta.get('source','export')!='export':
+                raise ValueError('账单来源不符')
+            exported.add(day)
+            if 'platformBillId' not in meta:
+                if signature in pending:
+                    raise ValueError('导出流水重复，无法唯一对应平台编号')
+                pending[signature]=(bid,meta)
+                continue
+            key=meta['platformBillId']
+        if not isinstance(key,str) or key in used or incoming.get(key)!=signature:
+            raise ValueError('资金流水缺失或发生变化')
+        used.add(key)
+    if exported & unknown:
+        raise ValueError('导出账单核验缺少入账时间')
+
+    # The primary key protects direct IDs only. Also protect platform IDs attached
+    # to export rows, even when the previously verified date is outside this pull.
+    if incoming:
+        for (raw,) in db.execute("""select meta from bills where mid=? and bid glob '导出-*'
+                and day not between ? and ? and instr(meta,'"platformBillId"')>0""",(mid,str(start),str(end))):
+            if json.loads(raw)['platformBillId'] in incoming:
+                raise ValueError('平台流水编号跨日期冲突')
+    links=[]
+    for key,signature in incoming.items():
+        if key in used or signature[0] not in exported:
+            continue
+        if signature not in pending:
+            raise ValueError('导出与实时账单整日流水不一致')
+        if db.execute('select 1 from bills where mid=? and bid=?',(mid,key)).fetchone():
+            raise ValueError('平台流水编号跨日期冲突')
+        bid,meta=pending.pop(signature)
+        meta['platformBillId']=key
+        links.append((json.dumps(meta,ensure_ascii=False),mid,bid))
+        used.add(key)
+    if pending:
+        raise ValueError('实时账单缺少导出流水')
+    # Keep the local key and all six signed fields: manual reviews refer to them.
+    db.executemany('update bills set meta=? where mid=? and bid=?',links)
+    return used
+
+
 def save_bills(db,mid,start,end,bills,detail):
     counts=dict.fromkeys(dates(start,end),0)
-    if not mid or set(detail)!=set(bills):
+    if type(mid) is not int or mid<=0 or set(detail)!=set(bills):
         raise ValueError('资金字段不完整')
-    data=[]
-    for key,(day,sn,amount,kind,category,desc) in bills.items():
-        if not key or day not in counts or type(amount) is not int or not kind:
+    incoming={}
+    for key,values in bills.items():
+        day,sn,amount,kind,category,desc=values
+        if (not isinstance(key,str) or not key or key.strip()!=key or key.startswith('导出-')
+                or day not in counts or type(amount) is not int or not kind
+                or not all(isinstance(v,str) for v in (sn,kind,category,desc))):
             raise ValueError('资金范围或字段无效')
+        meta=detail[key]
+        incoming[key]=_bill_signature(mid,values,meta)
+        if str(meta.get('billId',key))!=key or 'platformBillId' in meta or meta.get('source')=='export':
+            raise ValueError('平台流水编号无效')
         counts[day]+=1
-        data.append((mid,key,day,sn,amount,kind,category,desc,json.dumps(detail[key],ensure_ascii=False)))
     with db:
         db.execute('begin immediate')
-        for key,day,sn,amount in db.execute('select bid,day,sn,amount from bills where mid=? and day between ? and ?',
-                                            (mid,str(start),str(end))):
-            if key not in bills or tuple(bills[key][:3])!=(day,sn,amount):
-                raise ValueError('资金流水缺失或发生变化')
-        db.executemany("""insert into bills values(?,?,?,?,?,?,?,?,?) on conflict(mid,bid) do update set
-            kind=excluded.kind,detail=excluded.detail,description=excluded.description,meta=excluded.meta
-            where bills.day=excluded.day and bills.sn=excluded.sn and bills.amount=excluded.amount""",data)
-        if data and db.execute('select count(*) from bills where mid=? and day between ? and ?',
-                               (mid,str(start),str(end))).fetchone()[0]!=len(data):
-            raise ValueError('账单跨日期冲突')
+        for day,n in db.execute("""select day,n from source_days where mid=? and source='bills'
+                                    and day between ? and ? and n>0""",(mid,str(start),str(end))):
+            if counts[day]<n:
+                raise ValueError('实时账单少于历史核验笔数')
+        used=_verify_bill_ids(db,mid,start,end,incoming)
+        data=((mid,key,*values,json.dumps(detail[key],ensure_ascii=False))
+              for key,values in bills.items() if key not in used)
+        try:
+            db.executemany('insert into bills values(?,?,?,?,?,?,?,?,?)',data)
+        except sqlite3.IntegrityError as exc:
+            raise ValueError('账单跨日期冲突') from exc
         record(db,mid,'bills',counts)
 
 
@@ -340,11 +422,15 @@ def enrich(cache,folder,mid,*,sales_db=None):
         grouped=defaultdict(list)
         official=defaultdict(Counter)
         cached=defaultdict(Counter)
+        receipts=set()
         for row in cases:grouped[row['sn']].append(row)
         def index(rows,target):
             for d,sn,v,k,t,desc in rows:
                 if (k=='退款' or t=='退款退优惠券') and category(k,t,desc)!='售后补偿':
                     target[sn][d,v,k,t]+=1
+                elif sn in grouped and type(v) is int and v>0 and (k=='交易收入'
+                        or (k,t)==('优惠券结算','优惠券补贴')):
+                    receipts.add(sn)
         index((r[1:] for r in evidence),official)
         index(out['bills'].values(),cached)
         out['principal_orders']={}
@@ -373,13 +459,28 @@ def enrich(cache,folder,mid,*,sales_db=None):
         def closed(source):
             return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d}
         closed_orders=closed('orders')
+        closed_applications=closed('refunds')
+        # Daily refund coverage is indexed by application date. A later
+        # completion and a matched debit cannot repair a failed application
+        # export. Older, individually rechecked claims can predate the window.
+        incomplete=[r for r in cases if start<=r['day']<str(today) and
+                    (not r['opened'] or r['opened']>r['day'] or
+                     (r['opened']>=start and r['opened'] not in closed_applications))]
+        out['refund_application_gaps']={r['day'] for r in incomplete}
+        out['pending_refund_orders'].update(r['sn'] for r in incomplete if r['sn'])
+        # Inspect retained postings even outside the live profit window. An
+        # absent charge is not proof of how much the platform or shop bore.
+        out['refund_without_receipt']={r['day'] for r in cases if r['sn'] and r['day'] in complete
+                and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}
+        out['uncertain_refund_coupons']={r['day'] for r in cases if r['coupon']
+                and r['sn'] not in out['principal_orders']}
         if sales_db is not None:
             _,out['sale_conflicts']=reconcile_sales(sales_db,mid,db.execute(
                 'select sn,day,received from parts where mid=? and day between ? and ?',(mid,start,str(today))),
                 closed_orders & window)
         care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
                     db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
-                    complete,closed_orders,closed('refunds'))
+                    complete,closed_orders,closed_applications)
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}

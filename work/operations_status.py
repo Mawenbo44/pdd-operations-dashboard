@@ -104,7 +104,8 @@ def backlog(table,today):
         if age<0:continue
         group='15 天及以上' if age>=15 else '8 至 14 天' if age>=8 else '4 至 7 天' if age>=4 else '0 至 3 天'
         refund=r[9] is not None
-        outstanding=None if refund or type(r[2]) is not int else max(0,r[2]-(r[3] or 0))
+        incomplete=(r[11] or '').startswith('回款凭据待核')
+        outstanding=None if refund or incomplete or type(r[2]) is not int else max(0,r[2]-(r[3] or 0))
         note=r[11]+'，部分退款满 15 天' if refund and age>=15 else r[11]
         rows.append([r[0],r[1],age,'单列退款' if refund else group,r[6] or r[5],r[2],r[3],outstanding,r[9],r[10],r[7],r[8],note])
     rows.sort(key=lambda r:(-r[2],r[1]))

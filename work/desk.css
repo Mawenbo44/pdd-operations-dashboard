@@ -120,3 +120,29 @@ dialog::backdrop,#shade{background:#14263b52}
 .tabs{position:relative;scroll-padding-inline:12px}.tabs button{padding-inline:10px}.tabs button:focus-visible{outline-offset:-2px}
 .legend.shops span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tip{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 #fresh{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--greenlight);color:var(--green);border-radius:9px;margin-bottom:14px;padding:8px 14px;font-size:13px}.tabs{scroll-margin-top:76px}
+.rc-table .banner span,.rc-evidence{overflow-wrap:anywhere}
+.rc-filters,.rc-filters [role=group],.rc-links,.rc-filters label{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.rc-filters{gap:12px;font-size:13px}.rc-filters select{max-width:190px}
+.rc-filters button{font-size:13px;min-height:32px;padding:5px 10px}
+.rc-filters [aria-pressed]{border-color:transparent;color:var(--sub);background:var(--light)}
+.rc-filters [aria-pressed=true]{color:var(--green);background:var(--greenlight);border-color:#a9d6c9}
+.rc-filters .text{margin-left:auto}.rc-table p.small{margin:9px 0 16px}
+.rc-table tr[data-row] td:is(:nth-child(5),:nth-child(7)){min-width:175px;white-space:normal;overflow-wrap:anywhere}
+.rc-table tr[data-row] td:nth-child(6){white-space:normal;min-width:104px;overflow-wrap:anywhere}
+.rc-evidence{margin:16px 0;line-height:1.7}.rc-evidence h3{font-size:14px;margin:12px 0 3px}
+.rc-links{margin:12px 0}.rc-links button{font-size:13px;color:var(--green)}
+@media(max-width:650px){
+ .rc-table .paneltop{align-items:flex-start;flex-direction:column}.rc-table .paneltop .tools{width:100%}
+ .rc-filters,.rc-filters [role=group]{gap:5px}.rc-filters [role=group]{order:3;width:100%}
+ .rc-filters button{padding:4px 7px;font-size:12px}.rc-filters select{max-width:110px}
+ .rc-table table,.rc-table tbody{display:block}.rc-table thead{display:none}
+ .rc-table tr[data-row]{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding:13px 3px;border-top:1px solid var(--line)}
+ .rc-table tr[data-row] td{border:0;padding:0;max-width:none;min-width:0!important;text-align:left}
+ .rc-table tr[data-row] td:nth-child(2){color:var(--sub);font-size:12px}
+ .rc-table tr[data-row] td:nth-child(3){font-weight:600}
+ .rc-table tr[data-row] td:nth-child(4){justify-self:end}
+ .rc-table tr[data-row] td:nth-child(n+5){grid-column:1/-1}
+ .rc-table tr[data-row] td:nth-child(6){font-weight:600}
+ .rc-table tr[data-row] td:nth-child(7){color:var(--sub)}
+ .rc-table tr[data-row] td:nth-child(7)::before{content:"建议　";color:var(--green)}
+}

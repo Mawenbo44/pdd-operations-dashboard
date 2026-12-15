@@ -81,4 +81,7 @@ def package(summary,tables):
                 reviews=report.get('serviceReviews',{})
                 rows=[[*r,reviews.get(r[8],{}).get('memo')] for r in rows]
             write_csv(archive,f'{i:02} '+label,fields,rows)
+        if summary.get('reconciliation'):
+            review=summary['reconciliation']
+            write_csv(archive,'差异明细',review['fields'],[r for r in review['rows'] if start<=r[0]<=end])
     return output.getvalue()

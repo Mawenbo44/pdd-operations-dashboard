@@ -1,0 +1,179 @@
+"""One shop, one source snapshot. Explanations never create balancing entries."""
+from collections import Counter, defaultdict
+from contextlib import closing
+import datetime as dt
+from pathlib import Path
+
+from business_ledger import connect
+from profit_import import NO_DEAL_REFUND
+
+FIELDS='日期 类别 状态 核对依据 金额/笔数 处理建议'.split()
+
+
+def money(v):
+    if type(v) is not int:return '待核'
+    return ('−' if v<0 else '')+f'¥{abs(v)//100}.{abs(v)%100:02d}'
+
+
+def review(folder,mid,days,tables,today):
+    from product_payment_check import explain
+    notes=explain(folder,mid,days)
+    targets={r['day']:r['payment'] for r in days if r['day']<today
+             and r.get('payment',{}).get('orderDelta')==0 and r['payment'].get('amountDelta')}
+    if targets and (Path(folder)/'collection.db').is_file():
+        with closing(connect(folder,True)) as db:
+            db.execute('begin')
+            if db.execute("select 1 from sqlite_master where type='table' and name='payment_orders'").fetchone():
+                paid=db.execute("""select sn,substr(paid_at,1,10),substr(deal_at,1,10),status,buyer,platform,income
+                         from payment_orders where mid=? and substr(paid_at,1,10) between ? and ?""",
+                                (mid,min(targets),max(targets)))
+                for d,msg in payments_to_cash(targets,paid,tables['receipts']['rows']).items():
+                    notes[d]=notes.get(d,'')+msg
+    return details(days,tables,today,notes)
+
+
+def payments_to_cash(targets,orders,receipts):
+    """Independently explain a pay-day population, without netting different orders."""
+    cash=defaultdict(Counter)
+    invalid=set()
+    for r in receipts:
+        if len(r)<10 or not r[9].startswith('一致') or r[8]!=0 or type(r[4]) is not int:
+            invalid.add(r[1])
+        else:
+            cash[r[1],r[2]][r[3]]+=r[4]
+    groups=defaultdict(Counter)
+    skipped=set()
+    for sn,d,deal,status,buyer,platform,income in orders:
+        if d not in targets:continue
+        if any(type(v) is not int or v<0 for v in (buyer,platform,income)) or income!=buyer+platform:
+            skipped.add(d)
+            continue
+        g=groups[d]
+        g['amount']+=income
+        g['n']+=1
+        if not deal and status==NO_DEAL_REFUND:
+            g['cancelled']+=1
+            g['discount']+=platform
+        elif deal and sn not in invalid and (sn,deal) in cash:
+            lines=cash[sn,deal]
+            if lines['订单回款']==buyer and lines['优惠券补贴']==platform:g['verified']+=1
+    notes={}
+    for d,g in groups.items():
+        p=targets[d]
+        if d in skipped or (g['n'],g['amount'])!=(p['paidOrders'],p['paidAmount']):continue
+        unresolved=g['n']-g['verified']-g['cancelled']
+        msg=f"其中 {g['verified']} 笔成交的实付和补贴分别与回款相符。"
+        if g['cancelled']:
+            msg+=f"{g['cancelled']} 笔未成交退款，涉及平台优惠 {money(g['discount'])}。"
+            if g['discount'] and g['discount']==p['amountDelta']:
+                msg+='优惠合计与差额同额，尚无逐笔日报依据。'
+        if unresolved:msg+=f'另有 {unresolved} 笔回款或状态待核。'
+        notes[d]=msg
+    return notes
+
+
+def details(days,tables,today,products):
+    rows=[]
+    def lines(k):return tables.get(k,{}).get('rows',[])
+    def add(d,category,status,proof,value,next_step):
+        rows.append([d,category,status,proof,value,next_step])
+
+    claims=defaultdict(list)
+    for r in lines('returns'):
+        if r[10]=='退款成功':claims[r[16] or r[0]].append(r)
+    cash_orders={r[2] for r in lines('cash') if r[3] in ('订单回款','优惠券补贴')}
+    vouchers=defaultdict(list)
+    for r in lines('ordercoupons'):vouchers[r[0]].append(r)
+    delays=defaultdict(list)
+    for r in lines('pending'):
+        if r[0]:delays[r[0],r[11],r[6] or r[5] or '状态待核'].append(r)
+    pending={r[1]:r for r in lines('pending')}
+    managed={r[0] for r in lines('adproducts') if r[3]=='全店托管' and r[4] is None}
+    costs=Counter(r[0] for r in lines('care') if '待核' in r[9] or '重新核对' in r[9])
+    unknown=defaultdict(list)
+    for r in lines('cash'):
+        if r[3].startswith(('未分类','服务消费')):unknown[r[0]].append(r)
+
+    for day in days:
+        d=day['day']
+        if d>=today:continue
+        a=day['available']
+        p=day.get('payment') or {}
+        if not p.get('verified'):
+            if p.get('amountDelta') is not None and p.get('orderDelta') is not None:
+                msg=(f"支付日订单 {p['paidOrders']} 笔，实付加平台优惠 {money(p['paidAmount'])}。"
+                     f"日报 {p['reportedOrders']} 笔，{money(p['reportedAmount'])}。")
+                if p.get('orderDelta')==0 and p.get('amountDelta'):
+                    msg+=products.get(d,'笔数相同，金额统计范围仍需平台确认。')
+                elif not p['orderDelta'] and not p['amountDelta']:
+                    msg+=p.get('reason','')
+                add(d,'支付','待核',msg,f"明细减日报 {money(p['amountDelta'])}，{p['orderDelta']:+d} 笔",
+                    '核实支付时间、平台优惠和成交状态。差额不作收入或损失。')
+            else:
+                add(d,'支付','缺资料',p.get('reason') or '日报或支付订单未齐。','待核',
+                    '等待日报更新并补采含支付时间的订单报表。')
+        elif any(p.get(k) for k in ('priorPaid','laterDeals','noDealRefunds')):
+            add(d,'支付','已解释',f"当日支付后续成团 {p['laterDeals']} 笔，未成交退款 {p['noDealRefunds']} 笔，"
+                f"此前支付当日成团 {p['priorPaid']} 笔。",f"支付 {p['paidOrders']} 笔，成交 {day['detailOrders']} 笔",
+                '支付日看转化，成交日核收入。未成交退款不重复扣减。')
+        if a.get('dealConflict') or not a.get('dealEvidence'):
+            conflict=a.get('dealConflict')
+            add(d,'成交','待核' if conflict else '缺资料',
+                '成交订单集合或逐单实收冲突。' if conflict else '缺少已核成交明细。','实收待核',
+                '重取成交报表，按订单号核实。不要用回款日替代成交日。')
+        if not a.get('bills'):
+            add(d,'账单','缺资料','资金流水尚未完整核验。','待核','补采当日资金，等待整日账单核齐。')
+        group=claims[d]
+        if not a.get('debits') or not a.get('refunds') or a.get('unmatchedRefundPosting'):
+            missing=[r for r in group if r[6] is None]
+            no_receipt=sum(r[2] in pending and r[2] not in cash_orders and pending[r[2]][3] is None for r in missing)
+            msg=f"日报退款 {money(day.get('reportedRefund'))}，成功售后原值 {money(day.get('detailRefund'))}。"
+            if missing:msg+=f'{len(missing)} 笔退款未核实本金。'
+            if no_receipt:msg+=f'{no_receipt} 笔原单也未见回款。'
+            if a.get('unmatchedRefundPosting'):msg+='有扣账未能关联唯一售后。'
+            if not missing and not a.get('unmatchedRefundPosting'):
+                msg+=next((t for t in day.get('audit','').split('；') if '退款' in t or '售后' in t),'核对申请日、成功日及资金覆盖。')
+            add(d,'退款','待核' if group or a.get('unmatchedRefundPosting') else '缺资料',msg,'实际承担待核',
+                '按原订单查成功售后、回款、退款和退券。未核部分不当零，也不按成功金额推定扣款。')
+        ambiguous=sum(r[6] is not None and not r[20] for r in group)
+        if ambiguous:
+            add(d,'退款','待核','同单退款总额可核，扣款编号无法唯一分配到每笔售后。',f'{ambiguous} 笔',
+                '按订单核对总额，保留逐笔待分配状态。')
+        if vouchers[d]:
+            add(d,'退券','待核','同一订单存在多笔退款，退券只能核准到原单。',
+                f"按单已核 {money(sum(r[2] for r in vouchers[d]))}",'保留订单级退券，避免逐笔重复扣减。')
+        for t in day.get('refundTiming') or []:
+            # A movement is present on both dates. List it once, on its cash date.
+            if t['posted']!=d:continue
+            add(d,'跨日扣款','已解释',f"{t['completed']} 售后成功，{d} 资金扣回。",
+                f"本金 {money(t['principal'])}，退券 {money(t['coupon'])}",'核算按各自业务日归属，无需补扣。')
+        if unknown[d]:
+            kind='服务消费' if all(r[5]=='服务消费' for r in unknown[d]) else '未分类流水'
+            add(d,'费用','待核',f'账单有 {len(unknown[d])} 笔{kind}，缺少用途依据。',
+                money(sum(r[4] for r in unknown[d])),'对照平台服务订单或发票确认用途后归类。')
+        if not a.get('ads') or day.get('adDelta') not in (None,0):
+            add(d,'推广','待核','推广账户与分天报表未核平。',money(day.get('adDelta')),'补采账户流水和分天报表。')
+        elif day.get('unassigned'):
+            add(d,'推广','已解释' if d in managed and day.get('adStatus')=='部分费用未分商品' else '待核',
+                '店铺总额已核。全店托管未披露单品花费。' if d in managed else '店铺总额已核，商品花费合计有差异。',
+                '未分商品 '+money(day['unassigned']),'店铺只扣一次。不要按销量摊到单品。')
+        elif day.get('adStatus') in ('商品汇总有差异','商品明细待补','推广效果待补'):
+            add(d,'推广','缺资料',day['adStatus'],'总额已核','补充分商品推广报表再看归因。')
+        gaps=[g for g in day.get('gaps',[]) if '件缺成本' in g or 'SKU 成本' in g]
+        if gaps:add(d,'成本','缺资料','、'.join(gaps),'利润待核','按成交日补充有效的 SKU 成本。')
+        if costs[d]:
+            add(d,'售后成本','缺资料','退货回收价值或售后额外成本未核实。',f'{costs[d]} 笔',
+                '核对退货入库、补寄及运费，避免重复扣款。')
+    for (d,reason,state),group in sorted(delays.items()):
+        if d>=today:continue
+        age=(dt.date.fromisoformat(today)-dt.date.fromisoformat(d)).days
+        reviewed=(age>=15 or '已收货' in state or '确认收货' in state or
+                  any(k in reason for k in ('待核','变化','差异','退款')) or
+                  any(r[8]=='金额有变化' for r in group))
+        value='金额待核'
+        if not reason.startswith('回款凭据待核') and all(type(r[2]) is int for r in group):
+            value='原单实收 '+money(sum(r[2] for r in group))
+        add(d,'回款','待核' if reviewed else '待结算',f'{state}。{reason}。距成交 {age} 天。',f'{len(group)} 笔，{value}',
+            '核对确认收货和资金入账，原单金额不能当作平台待结算余额。')
+    rows.sort(key=lambda r:r[0],reverse=True)
+    return dict(fields=FIELDS,rows=rows)

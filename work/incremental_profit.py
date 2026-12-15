@@ -6,7 +6,7 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from profit_calc import TZ, cents, count, known_sum, report, report_gaps, yuan
+from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
 from profit_store import has_table
 from payment_reconciliation import matches as payment_matches
 
@@ -231,7 +231,8 @@ def summarize(cache, db):
     received = Counter()
     live_cases,live_debits=defaultdict(list),defaultdict(list)
     booked, vouchers = defaultdict(Counter), Counter()
-    refund_orders = defaultdict(set)
+    refund_claims = defaultdict(list)
+    conflicting_claims = set()
     pending = 0
     records = refund_records(cache, db)
     confirmed=confirmed_principal(cache,records)
@@ -247,6 +248,7 @@ def summarize(cache, db):
             date=facts[1]
             if date in days and date in closed_days and successful.get(ref)!=facts:
                 days[date]['refundGap']=True
+                conflicting_claims.add(date)
     offsets, rejected = _coupon_matches(cache, db, records)
     # Allocate a verified day/order total once, even with several cases.
     applied=defaultdict(Counter)
@@ -279,13 +281,17 @@ def summarize(cache, db):
             live_cases[sn,amount].append(closed)
         if closed in days:
             d = days[closed]
+            # A missing debit must not remove a valid claim from the daily
+            # comparison. The debit amount remains unknown until fully linked.
+            refund_claims[closed].append(r)
+            if (closed in closed_days and official.get(str(r['ref']))!=(sn,closed,r['cents'])):
+                conflicting_claims.add(closed)
             if missing or amount is None or not sn or r.get('conflict'):
                 d['refundGap'] = True
             else:
                 d['refund'] += amount
                 d['refund_coupon'] += coupon
             d['refunds'] += 1
-            refund_orders[closed].add(sn)
 
     from business_ledger import SALE_CONFLICT,category,is_shipping_compensation
     for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
@@ -417,7 +423,6 @@ def summarize(cache, db):
     snapshot_day=dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ).date().isoformat()
     for date, d in days.items():
         gaps = d['gaps']
-        recorded_refund = d['refund']
         if date not in scopes['order_days']:
             gaps.append('订单尚未采全')
             d['unknown'] = True
@@ -435,6 +440,17 @@ def summarize(cache, db):
         if date not in scopes['refund_days']:
             d['refundGap'] = True
             gaps.append('售后尚未采全')
+        if date in cache.get('refund_application_gaps',()):
+            d['refundGap']=True
+            gaps.append('售后申请日未核，退款明细待核')
+        if date in conflicting_claims:
+            gaps.append('成功售后与退款记录不一致')
+        if date in cache.get('refund_without_receipt',()):
+            d['refundGap']=True
+            gaps.append('退款成功，已采流水未见原单回款和退款本金扣账，实际承担待核')
+        if date in cache.get('uncertain_refund_coupons',()) and date not in rejected:
+            d['refundGap']=True
+            gaps.append('退款与退券金额待核')
         if pending and date == today:
             d['refundGap'] = True
             gaps.append(f'{pending} 笔成功退款待确认完成日')
@@ -480,16 +496,28 @@ def summarize(cache, db):
                 gaps.append('平台净费用待核')
         d['paymentVerified']=False
         if date < today:
+            raw=report(daily.get(date))
             payment=cache.get('payment_proof',{}).get(date)
             if payment:
-                raw=report(daily.get(date))
                 d['paymentProof']=payment
                 d['paymentVerified']=(date not in partial and raw.get('stateDate',date)==date
                                       and d['exact']==d['orders']
                                       and payment_matches(payment,count(raw.get('payOrdrCnt')),yuan(raw.get('payOrdrAmt')),
                                                           d['orders'],d['income']))
                 if not d['paymentVerified']:gaps.append('支付与成交凭据待核')
-            gaps.extend(report_gaps(daily.get(date), date, d['orders'], recorded_refund, len(refund_orders[date]),
+            claims=refund_claims[date]
+            missing_claims=not claims and (yuan(raw.get('sucRfOrdrAmt1d')) or count(raw.get('sucRfOrdrCnt1d')))
+            if missing_claims:
+                d['refundGap']=True
+                d['refund']=None
+                gaps.append('日报有退款，未见对应成功售后')
+            detail=order_count=None
+            if (date in scopes['refund_days'] and date not in conflicting_claims
+                    and date not in cache.get('refund_application_gaps',())):
+                order_count=len({r['sn'] for r in claims})
+                if not missing_claims and date not in rejected and date not in cache.get('uncertain_refund_coupons',()):
+                    detail=refund_detail(claims,sum(offsets.get(date,{}).values()))
+            gaps.extend(report_gaps(daily.get(date), date, d['orders'], detail, order_count,
                                     payment_verified=d['paymentVerified']))
             if date in partial and '交易日报待补采' not in gaps:
                 gaps.append('交易日报待补采')
