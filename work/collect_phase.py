@@ -18,6 +18,8 @@ import trade_display
 import receivable_check
 import competition
 import ops_sourcing
+import ops_reviews
+import retail_feed
 import refund_backfill
 
 
@@ -81,6 +83,14 @@ def run():
             ops_sourcing.collect(folder,cdp,mid,port)
         except Exception:
             ledger.mark(folder,mid,'wholesale','error','批发采购暂不可用，保留上次有效快照。')
+        try:
+            ops_reviews.collect(folder,cdp,mid,port)
+        except Exception:
+            ledger.mark(folder,mid,'review_mix','error','本次评价样本未能核验，保留上次结果。')
+        try:
+            retail_feed.collect(folder,cdp,mid,port)
+        except Exception:
+            ledger.mark(folder,mid,'retail_feed','error','零售线索暂不可用。')
     finally:
         cdp.close()
     if failed:return 1

@@ -254,3 +254,12 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 | confirm / review | 真实提交必须有 id、approval、fingerprint 和含店铺号的 confirmation。review 按 id 读取已保存的回执 |
 
 viewer 只读。operator 可试算、制作、提交报价和申请、登记执行与反馈。预算、归档与恢复、复核扫描、审批、正式发布和平台查询限 owner。内部 `POST /shop/<登记编号>/operations/review` 只接受本机调度，外部网关不可调用。
+
+## 单店竞品情报
+
+`GET /desk/v1/operations?shop=<登记ID>&view=intel` 按成员工作空间解析单店，允许只读角色。响应沿用 `version=1`、`shop`、`mall`、`label`、`asOf`，新增 `intelligence`。其他视图不附带此报告。请求不联网采集、不写库。
+
+- `summary` 汇总当前返回的追踪对象数、报价数、可比条数和提醒数。按渠道区分对象，不能当作跨店去重商品数。`sources` 含各来源状态和采集时点。
+- `tracks` 最多 240 个对象，优先展示当日有效样本。`points` 按北京时间排列。价格和变化量为整数分。未知量为 `null`，销量须同时解释 `grade`、`period`、`salesUnit` 和 `salesLower`。`alerts`、`advice`、`gaps` 分列价格提醒、复核建议和缺口。
+- `validation.coverage` 是本店已核成交覆盖。`history` 为历史份额验证，`reviews` 为事后评价构成对照。各自提供 `windows`、`groups`、`rows` 和均分基线。明细仅列绝对误差最大的 100 个规格与窗口组合，指标使用全样本。`headToHead` 限定两种方法共同覆盖的同款同周。WAPE 为比值，MAE 为件数。无有效分母时相应比值为 `null`。
+- 只返回商品规格和统计结果，不返回买家信息、订单号、评价正文或授权配置。

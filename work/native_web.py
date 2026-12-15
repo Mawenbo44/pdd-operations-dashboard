@@ -126,7 +126,7 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),mime)
         if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css',
                                              '/desk/ops.js','/desk/ops.css','/desk/ops_art.js','/desk/ops_art.css',
-                                             '/desk/ops_market.js','/desk/ops_market.css'):
+                                             '/desk/ops_market.js','/desk/ops_market.css','/desk/intel.js','/desk/intel.css'):
             suffix=path.rsplit('.',1)[1]
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')

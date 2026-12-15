@@ -35,7 +35,7 @@ TOPICS={
     16:'余额|限制|保证金|冻结|可用资金',
     17:'数据缺|待核|缺失|补采|采集|同步|对账|缺口|不准',
     26:'同行|同层|行业转化|行业均值|优秀值|对标',
-    27:'竞品|竞争对手|对手|跟价|比价|机会商品|展示价|同款价格',
+    27:'竞品|竞争对手|对手|跟价|比价|机会商品|展示价|同款价格|批发价|规格销量|销量估算',
 }
 METRICS={1:['profit','income','gmv'],2:['gmv','orders','detailOrders','income'],3:['detailOrders'],4:['detailOrders','income','cost'],
          19:['orders','detailOrders'],
@@ -400,7 +400,11 @@ def respond(base,workspace,body,fetch):
             past=re.sub(r'[\d.两十]+(?:公斤|斤)|(?:sku|规格号|商品id)[：:#]?[a-z0-9_-]+','',past,flags=re.I)
         research=past+'。'+q
     def query(folder,mid,label,section,window):
-        return fetch(folder,mid,label,section,window=window,question=research)
+        result=fetch(folder,mid,label,section,window=window,question=research)
+        if re.search('竞品|对手|跟价|比价|批发价|规格销量|销量估算',research):
+            import sku_intelligence
+            result=dict(result,pricingGuard=sku_intelligence.assistant_note(folder,mid))
+        return result
     report=decisions.dashboard(base,workspace,ids,span,query)
     all_shops=report['shops']
     named=[s for s in all_shops if s['label'] and s['label'] in q]
@@ -471,6 +475,9 @@ def respond(base,workspace,body,fetch):
             if platform:
                 fact['checked']=platform.get('checked')
                 if shop.get('focus'):fact['scope']='全店或品类数据，不能推断指定规格。'
+            if num==27 and shop.get('pricingGuard'):
+                fact['evidence']=fact.get('evidence','')+' '+shop['pricingGuard']
+                summary.append(f'[{i}] '+shop['pricingGuard'])
             if num==19:fact['scope']='仅按全店已核实日统计。未成交退款不计入售后扣账或损失。'
             facts.append(fact)
             if num==2 and '成交' not in q and card['status']=='稳定' and len(topics)>1:continue

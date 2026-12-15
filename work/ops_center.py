@@ -112,7 +112,13 @@ def _quote(rows,qty):
 
 def dashboard(base,workspace,key,qty=1,view='all'):
     folder,mid,label=_shop(base,workspace,key)
-    require(view in ('all','market','supply','studio','drafts','tasks','trials'))
+    require(view in ('all','market','intel','supply','studio','drafts','tasks','trials'))
+    if view=='intel':
+        import sku_intelligence
+        report=sku_intelligence.build(folder,mid)
+        if _shop(base,workspace,key)!=(folder,mid,label):
+            raise LookupError()
+        return dict(version=1,shop=key,label=label,mall=str(mid),asOf=report['asOf'],intelligence=report)
     _integer(qty,1000000,1)
     data,history=_items(None,mid),[]
     if (folder/FILE).is_file():

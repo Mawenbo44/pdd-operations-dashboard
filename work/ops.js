@@ -289,7 +289,7 @@ window.OpsDesk=(()=>{
   if(!x){v.innerHTML=empty('当前店铺暂不可用','请刷新或在右上角重新选择店铺。');return}
   picked=x.shop;
   const data=(seed?.shop===picked&&seed.mall===x.mall?seed.initial:null)||{};seed=null;
-  const body={market:()=>window.OpsMarket.market(x),supply:()=>window.OpsMarket.supply(x),studio:()=>studio(x,data),drafts:()=>drafts(x),tasks:()=>tasks(x,loaded),trials:()=>trials(x,data)};
+  const body={market:()=>window.OpsMarket.market(x),intel:()=>window.OpsIntel.show(x),supply:()=>window.OpsMarket.supply(x),studio:()=>studio(x,data),drafts:()=>drafts(x),tasks:()=>tasks(x,loaded),trials:()=>trials(x,data)};
   const tabsUI=Object.entries(tabs.operator).map(([k,t])=>links(k,t,tab===k?'active':'')).join('');
   try{
    v.innerHTML=`<div class="op-root">
@@ -302,6 +302,7 @@ window.OpsDesk=(()=>{
    events(root,x,ticket,loaded);
    if($('opArt'))window.OpsArt.mount($('opArt'),{title:data.name,sku:data.sku,brand:data.brand});
    window.OpsMarket.bind(x);
+   if(tab==='intel')window.OpsIntel.bind(x);
    if(tab==='market'&&location.hash==='#op-match'){
     const match=root.querySelector('.om-page .panel:last-child');
     if(match){match.style.scrollMarginTop='88px';match.scrollIntoView({block:'start'})}

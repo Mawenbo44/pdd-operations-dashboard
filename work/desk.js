@@ -31,7 +31,7 @@ const menu=[
 ];
 const pages=Object.fromEntries(menu.flatMap(([_,links])=>links.map(([id,name])=>[id,name])));
 const tabs={
- operator:{market:'选品与同行',supply:'货源比价',studio:'AI 商品制作',drafts:'上架与审核',tasks:'多店任务',trials:'测款与复盘'},
+ operator:{market:'选品与同行',intel:'竞品情报',supply:'货源比价',studio:'AI 商品制作',drafts:'上架与审核',tasks:'多店任务',trials:'测款与复盘'},
  costs:{catalog:'商品成本',missing:'待录入成本',orders:'订单成本',history:'变更记录',upload:'批量导入'},
  compare:{comparison:'店铺对比',vsPrior:'环比变化',quietAds:'有消耗无净成交',negative:'负余额日'},
  sales:{dailySales:'交易日报',payments:'支付与成团核对',items:'订单明细',changes:'订单状态变化'},
