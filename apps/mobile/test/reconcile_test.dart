@@ -33,6 +33,7 @@ void main() {
       ],
     };
     final r = await reconcile(report, (_) async => web);
+    expect(names['gmv'], '支付金额');
     expect([r.equal, r.unknown, r.different, r.changing], [4, 1, 1, 0]);
     for (final sync in [
       {'busy': true, 'finished': shop['stamp']},

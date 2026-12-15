@@ -287,8 +287,9 @@ def summarize(cache, db):
             d['refunds'] += 1
             refund_orders[closed].add(sn)
 
-    from business_ledger import is_shipping_compensation
+    from business_ledger import SALE_CONFLICT,category,is_shipping_compensation
     for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
+        if date not in days:continue  # Older postings still participate in refund matching above.
         d = days[date]
         if cents(amount, signed=True) is None:
             d['unclassified'] = True
@@ -299,6 +300,8 @@ def summarize(cache, db):
         elif is_shipping_compensation(dict(kind=kind,detail=detail,description=desc)):
             if amount<0:d['other']-=amount
             else:d['unclassified']=True
+        elif kind=='优惠券结算' and category(kind,detail,desc)!='优惠券补贴':
+            d['unclassified']=True
         elif kind in ('交易收入', '优惠券结算'):
             received[sn] += amount
             booked[date][sn] += amount
@@ -409,12 +412,20 @@ def summarize(cache, db):
     # Legacy v1 files published all three sources together. Once any day list
     # exists, the absence of an explicit day is a gap, even for a zero-row day.
     scopes = {key:set(cache.get(key, days)) for key in ('order_days', 'refund_days', 'bill_days')}
+    # With a collection ledger, only closed statements can cover past days.
+    # On older installations the live cache must at least postdate that day.
+    snapshot_day=dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ).date().isoformat()
     for date, d in days.items():
         gaps = d['gaps']
         recorded_refund = d['refund']
         if date not in scopes['order_days']:
             gaps.append('订单尚未采全')
             d['unknown'] = True
+        if date in cache.get('sale_conflicts',{}):
+            gaps.append(SALE_CONFLICT)
+            d['saleConflict']=True
+            d['unknown']=True
+            d['cost']=None
         if d['unknown']:
             d['income'] = None
             gaps.append('商家实收待核')
@@ -452,7 +463,9 @@ def summarize(cache, db):
                 gaps.append('账户与推广报表相差 ¥%.2f'%(abs(account['spend']-d['spend'])/100))
         if d['spend'] is None:
             gaps.append('推广消耗待补采')
-        d['bill_ready'] = date in scopes['bill_days'] and not d['unclassified']
+        closed=(date in closed_days if 'closed_bill_days' in cache else date<snapshot_day)
+        d['bill_ready'] = (date in scopes['bill_days'] and not d['unclassified']
+                           and (closed or date==today==snapshot_day))
         d['receipt_coupon'] = vouchers[date] if d['bill_ready'] else None
         if not d['bill_ready']:
             d['receipt_origins'] = []
@@ -506,7 +519,9 @@ def financials(db,mid,directory,cache=None,proof=None):
     if cache is not None and cache['mid'] != mid:
         raise ValueError('店铺缓存身份不符')
     from business_ledger import enrich
-    augmented=enrich(cache,directory,mid)
+    augmented=enrich(cache,directory,mid,sales_db=db)
     if augmented and proof:augmented=dict(augmented,trade_proof=proof)
     return dict(days=summarize(augmented,db) if augmented else {},care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
+                saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in (augmented or {}).get('sale_conflicts',{}).items()},
+                pendingRefundOrders=sorted((augmented or {}).get('pending_refund_orders',())),
                 error=status.get('error','') if status.get('mid')==mid else '')

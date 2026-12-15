@@ -183,7 +183,7 @@ def _suggest(db,mid,data,folder,now):
         if any(t['id']==token for t in data['task']):
             continue
         _put(db,mid,'task',dict(id=token,kind='review',state='pending',title=trial['title'],
-             amount=0,experimentId=ref,checked=now,detail=f"第 {trial['stage']} 天 · {trial['status']}。"
+             amount=0,experimentId=ref,checked=now,detail=f"第 {trial.get('elapsed',trial['stage'])} 天 · {trial['status']}。"
              +trial['evidence']+' '+trial['action']))
         made+=1
     return made

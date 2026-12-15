@@ -212,7 +212,7 @@ class _Summary extends StatelessWidget {
                     Row(children: [
                       metric('订单实收', 'income'),
                       const SizedBox(width: 12),
-                      metric('成交金额', 'gmv')
+                      metric('支付金额', 'gmv')
                     ]),
                   ])),
         ]));

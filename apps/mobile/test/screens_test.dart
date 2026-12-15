@@ -115,6 +115,9 @@ void main() {
 
       await tap(find.text('体验演示数据'));
       expect(find.text('¥8,426.50'), findsOneWidget);
+      expect(find.text('订单实收'), findsOneWidget);
+      expect(find.text('支付金额'), findsOneWidget);
+      expect(find.text('成交金额'), findsNothing);
       await tap(find.text('全部 17 项'));
       await t.enterText(find.byType(TextField), '库存');
       await t.pumpAndSettle();

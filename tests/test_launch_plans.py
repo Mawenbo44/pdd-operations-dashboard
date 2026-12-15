@@ -125,7 +125,43 @@ class LaunchPlans(unittest.TestCase):
         self.assertIsNone(self.balanced(report)['reference'])
         self.assertFalse(report['market']['samples'][0]['current'])
 
+    def _verified_campaign(self):
+        day=self.info['days'][0]
+        day.update(adStatus='金额相符',adReport=100,adAccount=100,adAssigned=100,spend=100,unassigned=0)
+        day['available'].update(ads=True,refunds=True,bills=True,debits=True)
+        self.data['items']['rows'][0][11]=2200
+        self.data['items']['rows'][0].extend([None,0,0,0,'已核',0,1800])
+        self.data['adproducts']=dict(rows=[[self.prev,'1','白砂糖','计划',100,2000,1500]])
+
+    def test_budget_needs_verified_sku_costs_sales_and_product_ad_attribution(self):
+        self.stock[0][8]=2400
+        def check_blocked():
+            r=self.fixture(dict(self.full,specs=[4],daily=820))
+            self.assertIn('暂缓投放',r['decision'])
+            for plan in r['plans']:
+                self.assertEqual(plan['daily'],0)
+                self.assertFalse(plan['skus'][0]['adEvidence'])
+        check_blocked()
+        with patch.object(self,'info',{'days':[]}),patch.object(self,'data',{}):
+            check_blocked()
+            explicit=self.fixture(dict(self.full,ad=120,specs=[4],daily=820))
+            self.assertEqual(self.balanced(explicit)['ad'],120)
+            self.assertEqual(explicit['plans'][1]['daily'],0)
+        self._verified_campaign()
+        with patch.dict(self.info['days'][0],adAccount=None):
+            check_blocked()
+        row=self.data['adproducts']['rows'][0]
+        for k,v in [(1,'2'),(6,0),(6,None)]:
+            old=row[k]
+            row[k]=v
+            check_blocked()
+            row[k]=old
+        for gross in [None,100,99]:
+            self.data['items']['rows'][0][19]=gross
+            check_blocked()
+
     def test_distinct_budget_caps_and_promotion_guard(self):
+        self._verified_campaign()
         self.stock[0][8]=2400
         plans=self.fixture(dict(self.full,daily=820))['plans']
         self.assertEqual([p['skus'][0]['ad'] for p in plans],[215,430,602])

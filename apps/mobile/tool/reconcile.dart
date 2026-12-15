@@ -2,7 +2,7 @@ import 'package:dianzhang_mobile/decision_api.dart';
 import 'package:dianzhang_mobile/desk_connection.dart';
 
 const fields = ['profit', 'income', 'gmv'];
-const names = {'profit': '经营利润', 'income': '订单实收', 'gmv': '成交金额'};
+const names = {'profit': '经营利润', 'income': '订单实收', 'gmv': '支付金额'};
 
 /// A sample contains no shop names, IDs, account names or monetary amounts.
 class Result {

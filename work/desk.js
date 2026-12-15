@@ -485,12 +485,12 @@ function fullRows(d,k,daily){
  if(k==='economics'){
   const marketed=group(d.adproducts.rows.filter(r=>between(r[0])),r=>r[1]);
   const items=group(active,r=>r[2]),rows=[];
-  const covered=period().length===daily.length&&daily.every(r=>ok(r.adAssigned));
-  const ordersReady=daily.every(r=>ok(r.income)&&ok(r.orders))&&daily.length===period().length;
+  const covered=period().length===daily.length&&daily.every(r=>r.adByProduct!=null);
+  const ordersReady=daily.every(r=>ok(r.income)&&ok(r.orders)&&!r.available?.dealConflict)&&daily.length===period().length;
   for(const gid of new Set([...items.keys(),...marketed.keys()])){
    const ads=marketed.get(gid)||[],sales=items.get(gid)||[];
    if(!sales.length&&!ads.some(x=>x[4]>0||x[5]>0||x[9]>0))continue;
-   const spend=!covered?null:ads.length?add(ads,4):0;
+   const spend=covered?sum(daily.map(r=>Object.hasOwn(r.adByProduct,gid)?r.adByProduct[gid]:0)):null;
    const amount=!covered?null:ads.length?add(ads,6):0;
    const income=!ordersReady?null:sales.length?add(sales,10):0;
    const charged=sales.length?sum(sales.map(x=>sum([x[14],x[15],x[16]]))):0;
@@ -498,7 +498,7 @@ function fullRows(d,k,daily){
    const loss=[income,charged,cost].every(ok)?income-charged-cost:null;
    const maxSpend=ok(loss)?Math.max(0,loss):null;
    const margin=ok(loss)&&ok(spend)?loss-spend:null;
-   const status=!covered?'推广日报未齐':!ok(spend)?'托管未分商品':!ok(income)?'订单待核':!ok(charged)?'售后待核':!ok(cost)?'缺商品成本':margin<0?'推广后毛利为负':'可核对';
+   const status=!covered||!ok(spend)?'推广消耗或归属待核':!ok(income)?'订单待核':!ok(charged)?'售后待核':!ok(cost)?'缺商品成本':margin<0?'推广后毛利为负':'可核对';
    rows.push([sales[0]?.[4]||ads[0]?.[2]||gid,gid,income,spend,amount,ratio(amount,spend),charged,cost,maxSpend,ratio(income,maxSpend),margin,status])
   }
   rows.sort((a,b)=>(b[3]??-1)-(a[3]??-1));
@@ -754,7 +754,7 @@ async function renderPage(){
  const snapshot=tab==='traffic'?chosen().map(s=>{
   const report=byShop.get(s.id)?.productTraffic;
   if(!report?.through)return s.label+' 暂无快照';
-  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 件商品，'+report.published+' 条记录披露访客和浏览量'+(report.waiting?'，昨日数据待发布':'')
+  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 件商品，'+report.published+' 条记录披露访客和浏览量'+(report.waiting?'，昨日部分商品数据待补':'')
  }).join('。'):'';
  const panels=['refundTrend','exceptions','refundCash','ordercoupons'].includes(tab)?refundPanels(a):page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;
  v.innerHTML=heading+panels+links+(messages[tab]?note(messages[tab]+snapshot):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';

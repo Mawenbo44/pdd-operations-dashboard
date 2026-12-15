@@ -185,9 +185,9 @@ def analyze(info,tables,items,stock,window=None):
         return ready(period,'trade') and all(
             db[d]['reportedOrders']==db[d]['orders'] and db[d]['gmv'] is not None for d in period)
     def sales_ok(period):
-        return all(ready([d],'dealEvidence') or
-                   (trade_ok([d]) and ready([d],'orders') and
-                    db[d].get('detailOrders',db[d]['orders'])==db[d]['orders']) for d in period)
+        return all(not db.get(d,{}).get('available',{}).get('dealConflict') and
+                   (ready([d],'dealEvidence') or (trade_ok([d]) and ready([d],'orders') and
+                    db[d].get('detailOrders',db[d]['orders'])==db[d]['orders'])) for d in period)
     def exact(period):
         return sales_ok(period) and all(not db[d].get('incomeEstimated') for d in period)
     def profit_ok(period):

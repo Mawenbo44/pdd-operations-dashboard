@@ -145,6 +145,7 @@ class Upload(unittest.TestCase):
                 db.execute("insert into accounts values(?,?,?,'同名店','ready')", (k, ws, mall))
                 (self.base / k).mkdir()
                 self.prepare(k, int(mall))
+        self.original_upload = publish.upload_image
         for key, value in [('status', dict(uploadEnabled=True)), ('upload_image', URL)]:
             call = patch.object(publish, key, return_value=value)
             setattr(self, key, call.start())
@@ -218,6 +219,30 @@ class Upload(unittest.TestCase):
         self.upload_image.assert_called_once_with(11, jpeg())
         with closing(sqlite3.connect(self.base / self.shop / center.FILE)) as db:
             self.assertEqual(db.execute('select mid,ref,url from launch_upload').fetchall(), [(11, self.run_id, '')])
+
+    def test_identity_failure_releases_only_the_not_sent_image(self):
+        self.upload_image.side_effect = self.original_upload
+        with patch.object(publish, '_read', return_value=({'allowImageUpload': True}, '')), \
+                patch.object(publish, '_identity', side_effect=TimeoutError()) as identity, \
+                patch.object(publish, '_call', return_value={'file_id': 1, 'url': URL}) as upload:
+            with self.assertRaisesRegex(publish.ImageNotSent, '未上传图片'):
+                self.send()
+            upload.assert_not_called()
+            identity.side_effect = None
+            self.assertEqual(self.send(), URL)
+            self.assertEqual(self.send(), URL)
+            self.assertEqual(identity.call_count, 2)
+            self.assertEqual(upload.call_count, 1)
+
+    def test_actual_upload_timeout_never_releases_slot(self):
+        self.upload_image.side_effect = self.original_upload
+        with patch.object(publish, '_read', return_value=({'allowImageUpload': True}, '')), \
+                patch.object(publish, '_identity'),patch.object(publish, '_call', side_effect=TimeoutError()) as upload:
+            with self.assertRaisesRegex(ValueError,'上传回执待核'):
+                self.send()
+            with self.assertRaises(ValueError):
+                self.send()
+            self.assertEqual(upload.call_count,1)
 
     def test_untrusted_upload_url_cannot_be_returned_or_retried(self):
         self.upload_image.return_value = URL + '?token=fake'

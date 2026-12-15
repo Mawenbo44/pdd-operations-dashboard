@@ -139,7 +139,8 @@ def bundles(rows,source,saving=None):
         entries=[(v,k,t) for day,v,k,t in source['bills'].get(r[1],[]) if d<=day<d+45*DAY]
         if (not sale or sale[0].date()!=d or sale[1:]!=(r[3],r[6],r[10],r[12]) or not entries
                 or any(type(e[0]) is not int for e in entries)
-                or sum(v for v,k,t in entries if k=='交易收入' or t=='优惠券补贴')!=r[10]):
+                or any(k=='优惠券结算' and t not in ('优惠券补贴','退款退优惠券') for _,k,t in entries)
+                or sum(v for v,k,t in entries if k=='交易收入' or (k=='优惠券结算' and t=='优惠券补贴'))!=r[10]):
             excluded[key]+=1
             continue
         buckets[key][d][r[6]].append(sum(v for v,_,_ in entries))

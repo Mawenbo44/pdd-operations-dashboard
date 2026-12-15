@@ -233,6 +233,8 @@ class OperatingTests(unittest.TestCase):
         self.assertIn('未完整覆盖',cohorts.rapid(rows,source,more,verified)['evidence'])
         self.assertEqual(cohorts.bundles(rows,source,300)['thresholds'],[300,300])
         self.assertIsNone(cohorts.bundles(rows,dict(source,billDays=days-{self.today+20*dec.DAY})))
+        other={sn:[*bills,(bills[0][0],200,'优惠券结算','未知子类')] for sn,bills in source['bills'].items()}
+        self.assertIsNone(cohorts.bundles(rows,dict(source,bills=other)))
         self.assertIsNone(cohorts.rapid(rows,dict(source,requests={})))
         self.assertFalse(op.locate(rows,'1斤')[0])
         self.assertEqual(len(op.locate(rows,'十斤')[0]),560)

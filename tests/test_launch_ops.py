@@ -84,6 +84,32 @@ class TestLaunch(unittest.TestCase):
         with self.assertRaises(ops.Invalid):
             self.call('request',id=d['id'])
 
+    def test_weight_is_fixed_and_fractional_units_keep_whole_pack_stock(self):
+        for name,cost,quantity,purchase in [
+                ('白砂糖5斤',200,2.5,500), ('白砂糖250克',201,0.25,51),
+                ('白砂糖250g×2袋',201,0.5,101), ('白砂糖2公斤（4斤）',201,2,402)]:
+            with self.subTest(name=name):
+                raw=dict(self.raw,name=name,unit='公斤',cost=cost,specs=[])
+                run=self.call('plan',input=raw,demo=True)
+                for plan in run['plans']:
+                    self.assertEqual([(s['units'],s['purchase']) for s in plan['skus']],[(quantity,purchase)])
+                with self.assertRaises(ops.Invalid):
+                    self.call('selectPlan',id=run['id'],plan='balanced',units=[1])
+                chosen=self.call('selectPlan',id=run['id'],plan='balanced',units=[quantity])
+                self.assertNotIn(' 1公斤',chosen['copy']['title'])
+                d=self.call('launchDraft',id=run['id'],variants=[dict(units=quantity,stock=7)])
+                self.assertEqual(d['preview']['summary']['variants'][0]['quantity'],7)
+                self.assertEqual(d['product']['pricing']['net'],raw['goal'])
+                p=d['product']['input']
+                self.assertEqual(p['cost']*p['units'],purchase)
+
+    def test_reject_ambiguous_or_inconsistent_weight(self):
+        for name,unit,specs in [('白砂糖5斤','公斤',[1]),('白砂糖500克','件',[]),
+                                ('白砂糖500克+500克','公斤',[]),('白砂糖1斤或3斤','斤',[]),
+                                ('白砂糖20.5克','斤',[]),('白砂糖五斤','公斤',[])]:
+            with self.subTest(name=name),self.assertRaises(ops.Invalid):
+                self.call('plan',input=dict(self.raw,name=name,unit=unit,specs=specs),demo=True)
+
     def test_dry_run_never_writes_to_marketplace(self):
         r=self.choose(self.plan())
         with self.assertRaisesRegex(ops.Invalid,'演练方案'):

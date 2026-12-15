@@ -130,5 +130,23 @@ Future<void> checkAnswers(DeskConnection site) async {
       require(answer.resolve(report, source) != null, '依据跳转');
     }
   }
+  // A named shop can fail while the remaining reports are available.
+  // The dashboard must never substitute one of those stores in this reply.
+  final unavailable = await api.ask(scope, '遇到缺报演练，fixture-a的利润是多少？', 'auto');
+  require(
+    unavailable.provider == 'local' &&
+        unavailable.sources.isEmpty &&
+        unavailable.text.contains('fixture-a') &&
+        !unavailable.text.contains('fixture-b') &&
+        !unavailable.text.contains('fixture-c') &&
+        !unavailable.text.contains('¥'),
+    '点名店铺缺报时不得展示其他店铺的经营数据',
+  );
+  final singleAnswer = await api.ask(scope, 'fixture-b的利润是多少？', 'standard');
+  require(
+    singleAnswer.sources.isNotEmpty &&
+        singleAnswer.sources.every((s) => s.shop == ids[1]),
+    '只引用指定店铺',
+  );
   print('Viewer, shop scope, 49/17 findings, totals and local answers passed.');
 }

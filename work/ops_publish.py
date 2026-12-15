@@ -400,6 +400,10 @@ def _prepare(mid, product, image):
                     or not 20 <= len(copy['description']) <= 500):
                 blockers.append('请重新生成多规格共用标题和详情，核对所有可选规格')
         seen_specs, seen_ids = set(), set()
+        # Recheck existing bundle drafts too. A legacy draft may have silently
+        # fallen back to one procurement unit for a non-integral fixed weight.
+        import ops_insights as evidence
+        fixed, _, _, unclear = evidence._size(evidence._text(common['name']))
         for index, row in enumerate(rows):
             child = ops_product.build(row['input'])
             p = child['input']
@@ -419,6 +423,10 @@ def _prepare(mid, product, image):
             info, _, t, part = _one(mid, child, image, cfg, message, variant=len(rows) > 1, thumb=thumb)
             spec = _id(row.get('specId'))
             issues = info['blockers']
+            if fixed or (unclear and evidence.WEIGHT.search(evidence._text(common['name']))):
+                grams, _, _, unknown = evidence._size(evidence._text(p['sku']))
+                if unclear or unknown or grams!=fixed:
+                    issues.append('商品名称与规格净重不一致或无法核对，请重新生成方案')
             if p['sku'] in seen_specs or spec and spec in seen_ids:
                 issues.append('规格名称或平台规格编号重复')
             seen_specs.add(p['sku'])
@@ -573,22 +581,26 @@ def _identity(cfg, mid, deadline):
     _require(_id(info.get('mall_id')) == str(mid), '平台令牌与当前店铺不一致，请重新授权')
 
 
+class ImageNotSent(ValueError):
+    """Only validation failures before the upload call qualify for a manual retry."""
+
+
 def upload_image(mid, jpeg):
     """One owner-confirmed JPEG only. Never retry an ambiguous mutation."""
     cfg, message = _read(mid)
     if not cfg:
-        raise ValueError(message)
+        raise ImageNotSent(message)
     if cfg.get('allowImageUpload') is not True:
-        raise ValueError('该店尚未启用拼多多图片空间上传')
+        raise ImageNotSent('该店尚未启用拼多多图片空间上传')
     if not _canvas_jpeg(jpeg):
-        raise ValueError('请用画布重新导出 JPEG，最大 1 MB，宽 480 至 1200 像素，高不超过 1500 像素')
+        raise ImageNotSent('请用画布重新导出 JPEG，最大 1 MB，宽 480 至 1200 像素，高不超过 1500 像素')
     deadline = time.monotonic() + 18
     try:
         _identity(cfg, mid, deadline)
     except _Blocked as exc:
-        raise ValueError(str(exc)) from None
+        raise ImageNotSent(str(exc)) from None
     except _IO:
-        raise ValueError('未能确认当前店铺的授权身份，未上传图片') from None
+        raise ImageNotSent('未能确认当前店铺的授权身份，未上传图片') from None
     try:
         result = _call(cfg, 'pdd.goods.filespace.image.upload', {}, deadline, jpeg=jpeg)
         url = result.get('url')

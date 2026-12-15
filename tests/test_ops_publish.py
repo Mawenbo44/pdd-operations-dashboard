@@ -245,6 +245,17 @@ class Publish(unittest.TestCase):
         self.assertEqual(image, IMAGE)
         return self.product['variants']
 
+    def test_legacy_bundle_fixed_weight_conflict_blocks_publication(self):
+        rows=self.bundle()
+        self.product['input']['name']='白砂糖5斤'
+        for r in rows:
+            r['input'].update(name='白砂糖5斤',sku='1公斤')
+        self.product['input']['sku']='1公斤'
+        result=publish.preview(MALL,self.product,IMAGE)
+        self.assertFalse(result['ready'])
+        self.assertIn('规格净重不一致',str(result['blockers']))
+        self.http.assert_not_called()
+
     def test_bundle_one_request_separate_stock_prices_images_and_properties(self):
         rows = self.bundle()
         self.assertEqual(self.product['input']['brand'], PRODUCT['brand'])

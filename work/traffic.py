@@ -33,17 +33,25 @@ def save(db,mid,gid,items,first,last):
         uv,pv=(number(r.get(k)) for k in (('goodsUv','goodsPv') if gid else ('uv','pv')))
         if uv is not None and pv is not None and uv>pv:
             raise ValueError('访客数大于浏览量')
+        # A missing half of a UV/PV pair cannot describe a coherent observation.
+        if None in (uv,pv):
+            uv=pv=None
         rows[day]=(mid,day,gid,uv,pv,number(r.get('payOrdrGoodsQty')) if gid else None,stamp())
     with db:
         db.executemany("""insert into traffic values(?,?,?,?,?,?,?)
-          on conflict(mid,day,gid) do update set uv=coalesce(excluded.uv,traffic.uv),
-          pv=coalesce(excluded.pv,traffic.pv),sold=coalesce(excluded.sold,traffic.sold),
-          stamp=case when excluded.uv is not null and excluded.pv is not null then excluded.stamp else traffic.stamp end""",
+          on conflict(mid,day,gid) do update set uv=excluded.uv,pv=excluded.pv,
+          sold=excluded.sold,stamp=excluded.stamp
+          where excluded.uv is not null and excluded.pv is not null
+            and (excluded.gid='' or excluded.sold is not null or traffic.sold is null
+                 or traffic.uv>traffic.pv)""",
           rows.values())
-        complete={day:1 for day,r in rows.items() if None not in r[3:5]}
+        complete={day:1 for day,r in rows.items() if None not in (r[3:6] if gid else r[3:5])}
         if gid:
+            # Inactive goods often have 29 blank historical rows. Make retries
+            # depend on the requested last day, independently of older gaps.
+            status='complete' if len(complete)==len(scope) else 'latest' if str(last) in complete else 'partial'
             db.execute('insert or replace into product_checks values(?,?,?,?)',
-                (mid,gid,stamp(),'complete' if len(complete)==len(scope) else 'partial'))
+                (mid,gid,stamp(),status))
         else:
             record(db,mid,'traffic',complete)
             for day in scope-set(complete):
@@ -146,7 +154,9 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
         if only_peers:return {'windows':windows,'days':peer_days}
         if now.hour<3 or only_shop:return
         ids=catalog(directory,mid)
-        checks={r['gid']:r['checked'] for r in db.execute("select * from product_checks where mid=? and status!='failed'",(mid,))}
+        checks={r['gid']:r['checked'] for r in db.execute("""select * from product_checks
+            where mid=? and status in ('complete','latest')""",(mid,))}
+        pending=0
         for gid in sorted(ids,key=lambda k:checks.get(k,'')):
             if checks.get(gid,'')[:10]==str(today):continue
             try:
@@ -159,6 +169,8 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                     mark(directory,mid,'product_traffic','waiting','商品流量尚未更新至昨日，保留上次结果，待补采。')
                     return
                 save(db,mid,gid,items,today-dt.timedelta(days=30),today-dt.timedelta(days=1))
+                if db.execute('select status from product_checks where mid=? and gid=?',(mid,gid)).fetchone()[0]=='partial':
+                    pending+=1
                 time.sleep(.65)
             except Exception:
                 with db:
@@ -166,5 +178,8 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                 mark(directory,mid,'product_traffic','error','商品流量未采全，已保留原始数据。')
                 raise
 
-        mark(directory,mid,'product_traffic','ok','')
+        if pending:
+            mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。')
+        else:
+            mark(directory,mid,'product_traffic','ok','')
         print('商品流量核验',len(ids),flush=True)

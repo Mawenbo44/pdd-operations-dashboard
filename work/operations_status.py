@@ -125,7 +125,7 @@ def source_health(folder,mid,summary,now=None):
         sources={r['source']:r for r in db.execute('select * from source_state where mid=?',(mid,))}
         if db.execute("select 1 from sqlite_master where name='traffic'").fetchone():
             current=db.execute("""select min(day),max(day),count(distinct gid),count(*),
-                sum(case when uv is not null and pv is not null then 1 else 0 end)
+                sum(case when uv>=0 and pv>=uv and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') then 1 else 0 end)
                 from traffic where mid=? and gid<>'' and day>=? and day<?""",
                 (mid,summary['first'],summary['today'])).fetchone()
             summary['productTraffic']=dict(first=current[0],through=current[1],goods=current[2],
@@ -174,7 +174,7 @@ def source_health(folder,mid,summary,now=None):
             if k=='product_traffic':
                 if source['status']=='waiting':
                     through=summary.get('productTraffic',{}).get('through')
-                    result=('记录至 '+through+'，' if through else '')+'昨日尚未发布'
+                    result=('记录至 '+through+'，' if through else '')+'昨日部分指标待补'
                     show_waiting(summary)
                 if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
@@ -195,7 +195,7 @@ def show_waiting(summary):
     if (not sync.get('busy') and sync.get('failed')==['昨日交易与流量复查']
             and all(summary['coverage'].get(k)==len(summary['days'])-1 for k in ('traffic','trade'))):
         sync['waiting']=True
-        sync['message']='交易日报、店铺流量已核。昨日商品流量尚未发布，等待后续补采。'
+        sync['message']='交易日报、店铺流量已核。昨日部分商品流量或支付件数待补，等待后续复查。'
 
 
 def quiet_ad_days(days,today):

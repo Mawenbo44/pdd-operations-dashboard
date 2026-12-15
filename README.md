@@ -62,7 +62,7 @@
 - 售后申请覆盖按申请日统计。成功退款按完成日核对，跨日等额扣账只列为候选。平台承担未单列时留空。商品趋势首次仅有 30 个完整日，后续逐日积累。
 - 推广账户在次日 11 点以后复采核验。优先核对官方「商品推广总览 → 下载分天数据」与实际账户支出，商品列表汇总保留为对照。分天数据和账户不一致时保留差额，暂停该日完整利润。未分类或返回失败不视为零。
 - 资金中心拒绝访问时保留原流水，记录提示，暂停该来源 12 小时。后续按缺失日期分段核对。长期未恢复时检查对应店铺的登录和权限。
-- 同时启用 deploy/systemd/pdd-operations-repair.timer。它在北京时间 11:35 调用同一串行任务，11 点这一小时内启动时走补采流程，更新推广账户、流量、资金和看板。此流程不重新导出整个订单报表。通过 systemctl list-timers 'pdd-operations-*.timer' 核对各次运行计划。
+- 同时安装并启用 deploy/systemd/pdd-operations-repair.timer 及对应的 pdd-operations-repair.service。北京时间 11:35 通过 `daily_sync.py --repair` 补采推广账户、流量、资金和看板。05:00 的 daily 服务使用 `--full`，延迟到 11 点补跑也执行全量任务。更新服务文件后执行 `systemctl daemon-reload` 并重启 repair.timer，通过 `systemctl list-timers 'pdd-operations-*.timer'` 核对触发目标。
 - 交易日报与店铺流量校验实际采集时间，次日北京时间 03:00 前的占位数据不能随时间推移变成已确认值。补采任务也会检查昨日日报是否需要重读。
 
 ## 备份和恢复

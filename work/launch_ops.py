@@ -75,14 +75,33 @@ def refresh_replays(folder,mid,runs):
     known={item['goodsId'] for item in facts.catalog(stock)}
     for r in runs:
         old=r.get('replay')
-        if not old or old['goodsId'] not in known:continue
+        if not old:continue
         start=dt.date.fromisoformat(old['start'])
-        if not 30<=(today-start).days<=89:continue
-        if not all(str(start+i*DAY) in facts.sales for i in range(30)):continue
-        t=insight._trial(facts,old,known)
-        t['basis']=old['basis']+' 原窗口按现有报表复核。'
+        expired=not 30<=(today-start).days<=89
+        # A missing day must invalidate the cumulative values, not hide the
+        # change in coverage. Never silently present a stored result as current.
+        t=insight._trial(facts,old,set() if expired else known)
+        if expired or old['goodsId'] not in known or not info.get('days'):
+            reason='原观察期已超出可复核范围' if expired else '本店原商品或报表暂不可读'
+            t.update(stale=True,status='待核',nextDay=None,stages=[],gaps=[reason],
+                     evidence=reason+'。',action='暂停参考原结论，请先核对历史资料。',
+                     basis='历史回放已失效，原方案时间 '+str(r.get('asOf') or '待核')+'。')
+        else:
+            t['basis']='本店历史商品回放，覆盖整款各规格。原窗口按现有报表复核，不能代表新品收益。'
         r['replay']=t
         r['lessons']=[t['evidence']+' '+t['action'] if old['evidence'] in s else s for s in r.get('lessons',[])]
+
+
+def _replay_limits(r):
+    sku=(r.get('variants') or r['plans'][1]['skus'])[0]
+    amount=r['input']['daily']
+    base=sku.get('price')
+    promo=sku.get('promo')
+    limit=sku.get('maxAd')
+    bps=None
+    if limit is not None and base and promo is not None and base>promo:
+        bps=min(10000,limit*10000//(base-promo))
+    return dict(budget=amount*30 if amount is not None else None,targetBps=bps)
 
 
 def _replay(folder,mid,r):
@@ -98,16 +117,8 @@ def _replay(folder,mid,r):
     candidates=[o for o in own if o['goodsId'] in known]
     if not candidates:return None
     ref=max(candidates,key=lambda o:o.get('units') or 0)
-    sku=(r.get('variants') or r['plans'][1]['skus'])[0]
-    amount=r['input']['daily']
-    base=sku.get('price')
-    promo=sku.get('promo')
-    limit=sku.get('maxAd')
-    bps=None
-    if limit is not None and base and promo is not None and base>promo:
-        bps=min(10000,limit*10000//(base-promo))
     t=insight._trial(facts,dict(id='replay',title=ref['title'],goodsId=ref['goodsId'],
-                     start=str(start),budget=amount*30 if amount is not None else None,targetBps=bps),known)
+                     start=str(start),**_replay_limits(r)),known)
     t['basis']='本店历史商品回放，覆盖整款各规格。按本次试算的费率与 30 日累计预算检查，不能代表新品收益。'
     return t
 
@@ -142,6 +153,8 @@ def _plan(db,mid,data,folder,body,now,ref):
 
 
 def _source(r,sku):
+    fixed=launch_plans._fixed_quantity(r['input'])
+    require(fixed is None or sku['units']==fixed,'商品名称与规格不一致，请重新生成方案')
     return dict(r['facts'],name=r['input']['name'],sku=sku['sku'],**sku['productInput'])
 
 
@@ -150,7 +163,8 @@ def _select(db,mid,r,body,now,folder):
     plan=next((p for p in r['plans'] if p['id']==body.get('plan')),None)
     require(plan,'请选择本次生成的经营方案')
     units=body.get('units')
-    require(isinstance(units,list) and units and all(type(u) is int for u in units),'至少选择一个有效规格')
+    require(isinstance(units,list) and units and all(type(u) in (int,float) and 0<u<=10000 for u in units),
+            '至少选择一个有效规格')
     chosen=[s for s in plan['skus'] if s['units'] in units]
     require(len(chosen)==len(units),'规格重复或已变化，请重新选择')
     combined=_source(r,chosen[0])
@@ -182,9 +196,11 @@ def _select(db,mid,r,body,now,folder):
     r['photoKeys']=sorted(refs,key=lambda k:refs[k]!=chosen[0]['units'])
     r['photoSizes']=refs
     r['missingImages']=[s['sku'] for s in chosen if s['units'] not in refs.values()]
-    r['replay']=_replay(folder,mid,r)
     if r['replay']:
-        r['lessons']=[r['replay']['evidence']+' '+r['replay']['action'] if l.startswith('可比老品近 30 天') else l for l in r['lessons']]
+        r['replay'].update(_replay_limits(r))
+        refresh_replays(folder,mid,[r])
+    elif r['asOf']==now[:10]:
+        r['replay']=_replay(folder,mid,r)
     _save(db,mid,r)
     _attach(folder,mid,[r],body['shop'])
     return r
@@ -203,10 +219,11 @@ def _draft(db,mid,data,r,body,now,ref):
     variants=[]
     for row,s in zip(rows,r['variants']):
         n=s['units']
-        require(isinstance(row,dict) and type(row.get('units')) is int and row['units']==n,'规格顺序已变化')
+        require(isinstance(row,dict) and type(row.get('units')) in (int,float) and row['units']==n,'规格顺序已变化')
         stock=row.get('stock')
         raw=_source(r,s)
-        raw['stock']=None if stock is None else ops._integer(stock,product.MAX_QTY//n)*n
+        pack=raw['units']
+        raw['stock']=None if stock is None else ops._integer(stock,product.MAX_QTY//pack)*pack
         raw['price']=row.get('price',s['price'])
         child=product.build(raw)
         m=child['pricing']

@@ -143,7 +143,7 @@ class Gateway(BaseHTTPRequestHandler):
                 return self.send_error(400)
             return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
         if path in ('/desk/v1/launch-photo','/desk/v1/launch-upload'):
-            import ops_center,launch_media
+            import ops_center,launch_media,ops_publish
             try:
                 q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
                 if any(len(v)!=1 for v in q.values()):raise ValueError()
@@ -175,6 +175,8 @@ class Gateway(BaseHTTPRequestHandler):
                     link=launch_media.upload(accounts.BASE,workspace,q['shop'][0],q['mall'][0],q['run'][0],payload)
                     return self.send(200,json.dumps(dict(url=link)),'application/json')
                 return self.send_error(403)
+            except ops_publish.ImageNotSent:
+                return self.send(400,json.dumps(dict(notSent=True,error='本张图片未上传，请核对店铺授权后重试。')),'application/json')
             except (ValueError,TypeError,LookupError):
                 return self.send(400,json.dumps(dict(error='请检查素材、店铺授权与平台图片空间。未确认回执前请勿重传。')),'application/json')
             except (sqlite3.Error,OSError):return self.send_error(503)

@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 import time
 
-from business_ledger import TZ, connect
+from business_ledger import TZ, connect, SALE_CONFLICT
 import collection_report
 import aftercare
 import operations_status
@@ -62,7 +62,7 @@ def payment_table(days):
 
 
 def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_proof=None, *,
-              unmatched_posting=None):
+              unmatched_posting=None, sale_conflict=False):
     """A cash posting never becomes sale-day revenue. Missing evidence stays missing."""
     d=audit[0]
     row=selected.get(d,{})
@@ -116,7 +116,10 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     if not row:item['gaps'].append('暂无经营数据')
     # A daily payment total and the order export are independent evidence.
     # A missing export must not turn a paid day into a zero-order day.
-    missing=not row or any(g in item['gaps'] for g in ('订单尚未采全','缺订单报表'))
+    if sale_conflict or inc.get('saleConflict'):
+        if SALE_CONFLICT not in item['gaps']:item['gaps'].append(SALE_CONFLICT)
+        verified_sales=None
+    missing=not row or any(g in item['gaps'] for g in ('订单尚未采全','缺订单报表',SALE_CONFLICT))
     item['detailOrders']=None if missing else item['orders']
     confirmed=(trade[0]==d and audit[11] in ('平台完整','明细核验')
                and type(trade[1]) is int and type(trade[2]) is int)
@@ -159,6 +162,26 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     return item
 
 
+def product_spend(day, rows):
+    """None means unavailable. A missing product in a verified map spent zero."""
+    if not day.get('available',{}).get('ads') or day.get('adStatus')!='金额相符':
+        return None
+    total=day.get('spend')
+    if (type(total) is not int or total<0 or day.get('unassigned')!=0 or
+            any(type(day.get(k)) is not int or day[k]!=total for k in ('adAssigned','adAccount','adReport'))):
+        return None
+    amounts=Counter()
+    for row in rows:
+        if not row[1] or row[0]!=day['day']:return None
+        value=row[4]
+        if value is None and row[3]=='全店托管' and total==0:
+            # All amounts are nonnegative. Only a confirmed zero bounds the dash.
+            continue
+        if type(value) is not int or value<0:return None
+        amounts[str(row[1])]+=value
+    return amounts if sum(amounts.values())==total else None
+
+
 def ad_tables(folder,mid,report,days):
     from promotion_goods import valid_days
     lines=[]
@@ -187,8 +210,11 @@ def ad_tables(folder,mid,report,days):
     report['stamps']['ad_products']=max((v['checked'] for v in verified.values()),default=None)
     report['coverage']['ad_performance']=len(performance)
     report['stamps']['ad_performance']=max((v['checked'] for v in performance.values()),default=None)
+    grouped=defaultdict(list)
+    for line in lines:grouped[line[0]].append(line)
     for item in days:
         d=item['day']
+        item['adByProduct']=None
         info=verified.get(d)
         sales=performance.get(d)
         if not info and not sales:continue
@@ -207,6 +233,7 @@ def ad_tables(folder,mid,report,days):
         elif any(totals[d][k]!=sales[k] for k in ('gmv','net','settled','orders','netorders','views','clicks')):
             item['adStatus']='商品汇总有差异'
         else:item['adStatus']='部分费用未分商品' if amount!=info['allocated'] else '金额相符'
+        item['adByProduct']=product_spend(item,grouped[d])
     return dict(fields='日期 商品ID 商品名称 推广场景 花费¥ 归因交易额¥ 净交易额¥ 成交笔数 净成交笔数 曝光量 点击量 结算交易额¥ 直接交易额¥ 间接交易额¥ 直接成交笔数 间接成交笔数 结算成交笔数 推广名称 是否已删除'.split(),rows=lines)
 
 
@@ -292,6 +319,7 @@ def build(folder,mid,label):
             proof=dict(proof,verified=False,reason='支付与成交核验来源待更新')
         days.append(day_model(data['selected'],inc,byday['trade'][d],audit,byday['ads'][d],
                               report.get('saleTotals',{}).get(d),proof,
+                              sale_conflict=report['availability'][d].get('dealConflict'),
                               unmatched_posting=report['availability'][d].get('unmatchedRefundPosting')))
     for row in days:
         row['available']=report['availability'][row['day']]
@@ -366,7 +394,10 @@ def expense_table(cash_rows,days,inc):
 
 
 def item_tables(folder,mid,tables,data):
+    from profit_import import UNDATED
     sales={str(x['sn']):x for x in data['sales'] if x.get('sn')}
+    disputed={sn for keys in data['incremental'].get('saleConflicts',{}).values() for sn in keys}
+    pending_refunds=set(data['incremental'].get('pendingRefundOrders',()))
     orders=tables['orders']['rows']
     checked={x[1] for x in orders}
     lines=[]
@@ -384,9 +415,9 @@ def item_tables(folder,mid,tables,data):
         if x.get('goods_id') and x.get('goods'):names[str(x['goods_id'])]=x['goods']
     extra=[]
     for x in sales.values():
-        if x.get('sn') not in checked and x.get('day') and x.get('status')=='成交估算':
+        if x.get('sn') not in checked and x.get('day') and (x.get('status')=='成交估算' or x.get('sn') in disputed):
             extra.append([x['day'],x['sn'],x.get('goods_id'),x.get('sku'),x.get('qty'),None,None,None,
-                          x.get('income'),'成交估算','待官方报表'])
+                          x.get('income'),'账本成交待核' if x['sn'] in disputed else '成交估算','待官方报表'])
     purchased=defaultdict(list)
     for x in orders+extra:
         purchased[x[1]].append(x)
@@ -403,14 +434,29 @@ def item_tables(folder,mid,tables,data):
     # Compensation is an order expense, never a principal refund. A cash entry
     # may lack a claim ID, so attach it once per order, not once per refund.
     compensation=defaultdict(list)
+    refund_postings=set()
     for tx in tables.get('cash',{}).get('rows',[]):
         if tx[2] and tx[3]=='售后补偿':compensation[tx[2]].append(tx)
+        if tx[2] and tx[3] in ('订单退款','退款退券','售后补偿'):refund_postings.add(tx[2])
     flows=data['incremental'].get('days',{})
     coupons=order_coupons(tables)
     for x in orders+extra:
         d,sn,gid,sku,qty=x[:5]
         sale=sales.get(str(sn),{})
         unique=len(purchased[sn])==1
+        label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
+        if not d and x[9] in UNDATED:
+            # Preserve evidence of payment, without implying a completed sale,
+            # a merchant debit, a zero margin or a missing SKU cost.
+            if sn in pending_refunds or sn in refund_postings:
+                reason='未成交，售后扣账待核'
+            elif sn in disputed or sale.get('day'):
+                reason='未成交，成交状态待核'
+            else:
+                reason='未成交，不计实收及售后损失'
+            orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
+                              *(x[5:8] if unique else [None]*3),None,None,x[9],reason,None,None,None,reason,None,None])
+            continue
         cost=rates.resolve(sn,sku,d,qty) if unique else None
         waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
         if waived:cost=0
@@ -431,6 +477,10 @@ def item_tables(folder,mid,tables,data):
                       all(r[7] is None and '同单退券待分配' in (r[14] or '')
                           and by_ref[r[1]][6] is None for r in evidence))
             coupon=sum(tx[2] for tx in coupons[sn]) if verified else None
+        if sn in pending_refunds:
+            # A cash debit can precede the successful case import. Do not
+            # infer zero from an empty claim list or charge a guessed amount.
+            principal=coupon=None
         service=compensation[sn]
         paid=(-sum(tx[4] for tx in service) if unique and all(type(tx[4]) is int and tx[4]<0
                and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
@@ -438,17 +488,18 @@ def item_tables(folder,mid,tables,data):
                 or (r[3] in ('退货待核','补寄') and type(r[8]) is not int)
                 or (r[3]=='退货待核' and type(r[7]) is not int) for r in claims)
         net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
-        reason=('多商品分摊待核' if not unique else '退款扣账待核' if principal is None else
+        reason=(SALE_CONFLICT if sn in disputed else '多商品分摊待核' if not unique else
+                '退款或退券扣账待核' if sn in pending_refunds else '退款扣账待核' if principal is None else
                 '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
                 '缺商品成本' if cost is None else '退券按整单扣一次' if sn in coupons else
                 '已核关联扣账' if claims or service else '无已知退款')
-        label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
-        margin=(x[8]-cost-principal-coupon-net if all(type(v) is int for v in
-                (x[8],cost,principal,coupon,net)) else None)
+        income=x[8] if unique and sn not in disputed else None
+        margin=(income-cost-principal-coupon-net if all(type(v) is int for v in
+                (income,cost,principal,coupon,net)) else None)
         orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
             x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
-            x[8] if unique else None,cost,x[9],x[10],principal,coupon,net,reason,paid,margin])
+            income,cost,x[9],x[10],principal,coupon,net,reason,paid,margin])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
     return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥',orderRows),

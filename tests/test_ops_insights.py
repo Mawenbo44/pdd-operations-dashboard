@@ -2,6 +2,8 @@
 import datetime as dt
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'work'))
 import competition
+import launch_ops
 import ops_insights as ops
 import peer_daily
 import test_payment_reconciliation as fixture
@@ -82,6 +85,70 @@ class OperatorTests(unittest.TestCase):
         historical=self.result(today=self.today+ops.DAY)['trials'][0]
         self.assertEqual((historical['stage'],historical['elapsed'],historical['orders']),(30,31,30))
         self.assertEqual(self.result(exp=dict(self.exp,targetBps=749))['trials'][0]['status'],'费率超限')
+
+    def test_loss_after_verified_promotion_requires_attention_even_within_budget(self):
+        order=self.tables['items']['rows'][0]
+        for gross,expected in [(50,'控制投入'),(100,'控制投入'),(101,'继续观察'),(None,'待核')]:
+            order[19]=gross
+            order[11]=None if gross is None else order[10]-gross
+            t=self.result(today=self.start+ops.DAY)['trials'][0]
+            self.assertEqual(t['status'],expected)
+            self.assertEqual(t['afterAds'],None if gross is None else gross-100)
+            self.assertIsNone(t['profit'])
+            if expected=='控制投入':
+                self.assertIn('暂停加投',t['action'])
+                self.assertIn('未扣公共费用',t['evidence'])
+        order[19]=50
+        self.days[0]['available']['ads']=False
+        t=self.result(today=self.start+ops.DAY)['trials'][0]
+        self.assertIsNone(t['afterAds'])
+        self.assertEqual(t['status'],'待核')
+
+    def test_replay_lost_evidence_recovery_and_expiry_never_shift_window(self):
+        original=self.result()['trials'][0]
+        saved=dict(replay=original,lessons=[original['evidence']+' '+original['action']],asOf=str(self.today))
+        def refresh(today):
+            with patch.object(ops,'_read',return_value=(self.stock,dict(days=self.days),self.tables,[])), \
+                    patch.object(launch_ops,'stamp',return_value=str(today)):
+                launch_ops.refresh_replays(self.folder,1,[saved])
+            self.assertEqual(saved['replay']['start'],original['start'])
+            self.assertEqual(saved['replay']['goodsId'],original['goodsId'])
+            return saved['replay']
+        self.days[15]['available']['dealEvidence']=False
+        partial=refresh(self.today)
+        self.assertEqual(partial['status'],'待核')
+        self.assertIsNone(partial['orders'])
+        self.assertIn('成交订单已核 29/30 天',partial['gaps'])
+        self.assertNotIn('成交 30 单',str(saved['lessons']))
+        self.assertEqual(partial['stages'][3]['orders'],14)
+        self.days[15]['available']['dealEvidence']=True
+        self.assertEqual(refresh(self.today+ops.DAY)['orders'],30)
+        expired=refresh(self.today+60*ops.DAY)
+        self.assertTrue(expired['stale'])
+        self.assertIsNone(expired['orders'])
+        self.assertFalse(expired['stages'])
+        self.assertEqual(original['orders'],30)
+        self.assertNotIn('成交 30 单',str(saved['lessons']))
+
+    @unittest.skipUnless(shutil.which('node'),'需要 Node.js 检查复盘展示')
+    def test_latest_trial_and_action_before_history_between_checkpoints(self):
+        script=(Path(ops.__file__).parent/'launch.js').read_text(encoding='utf8')
+        script=script.replace('return Object.freeze({show,bind,','return Object.freeze({stagePanel,show,bind,')
+        fixture="""const window={}, esc=String, money=val=>'money'+val, fmt=String, chip=String;
+const assert=require('node:assert/strict');"""
+        for day in [2,4,8]:
+            t=self.result(today=self.start+day*ops.DAY,exp=dict(self.exp,budget=day*100-50))['trials'][0]
+            code=fixture+'\n'+script+'\nconst trial='+json.dumps(t)+""";
+const page=window.OpsLaunch.stagePanel(trial,false);
+const current=page.split('<details')[0];
+assert(current.includes('截至第 '+trial.elapsed+' 天'));
+assert(current.includes('money'+trial.spend));
+assert(current.includes(trial.action) && current.includes('预算超限'));
+assert(!current.includes('继续观察'));
+assert(page.includes('查看各复盘节点'));
+"""
+            run=subprocess.run(['node','-'],input=code,encoding='utf8',capture_output=True,timeout=10)
+            self.assertEqual(run.returncode,0,run.stderr)
 
     def test_no_inference_from_partial_sources(self):
         self.days[26]['available']['dealEvidence']=False

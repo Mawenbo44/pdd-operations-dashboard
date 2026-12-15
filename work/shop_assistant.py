@@ -137,22 +137,69 @@ def redact(text,shops):
     return text[:700]
 
 
+_RANGE=r'(?:到|至|~|～|—+|-+)'
+_DAY_NUMBER=r'(\d{1,2})(?:\s*[日号]|(?!\d|\s*(?:[.元斤克件袋箱笔单款倍折%％天月]|公斤|千克|kg|g)))'
+_CALENDAR=re.compile(r'(?<!\d)(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?:\s*'+_DAY_NUMBER+r')?',re.I)
+_DANGLING_RANGE=re.compile(_RANGE+r'(?=\s*(?:$|\d|昨|今|前天|[本上这][周月]|月底|月末))')
+_OTHER_DAY=re.compile(r'(?:和|与|、|或|对比|比较)\s*\d{1,2}\s*[日号](?!店)')
+
+
+def _calendar_range(text,dates,today):
+    """A missing month on the right inherits the left month, never an arbitrary next month."""
+    if len(dates)>2:raise ValueError()
+    left,right=dates[0],dates[-1]
+    year,month,day=left.groups()
+    end_year,end_month,end_day=right.groups()
+    suffix=text[right.end():].lstrip()
+    if len(dates)==2:
+        if not re.fullmatch(_RANGE,text[left.end():right.start()].strip()):raise ValueError()
+    elif day:
+        short=re.match(_RANGE+r'\s*'+_DAY_NUMBER,suffix,re.I)
+        if short:
+            end_day=short[1]
+            suffix=suffix[short.end():].lstrip()
+    if _DANGLING_RANGE.match(suffix) or _OTHER_DAY.search(suffix):
+        raise ValueError()
+    if not day and re.match(r'\d{3,}(?!\d)\s*[日号]',text[left.end():].lstrip()):
+        raise ValueError()
+    m,n=int(month),int(end_month)
+    # Anchor an omitted year at the right end. A December to January
+    # interval spans consecutive years even when only one year is stated.
+    if year:
+        y=int(year)
+        z=int(end_year) if end_year else y+(n<m)
+    else:
+        z=int(end_year) if end_year else today.year-(n>today.month)
+        y=z-(m>n)
+    first=dt.date(y,m,int(day or 1))
+    last=dt.date(z,n,int(end_day or 1))
+    if not end_day:
+        last=min(today-decisions.DAY,(last.replace(day=28)+4*decisions.DAY).replace(day=1)-decisions.DAY)
+    if first>last:raise ValueError()
+    return str(first),str(last)
+
+
 def resolve_period(text,today):
     """Only the server can turn an intent into a concrete bounded reporting period."""
-    explicit=re.findall(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)',text)
+    explicit=list(re.finditer(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)',text))
+    dates=list(_CALENDAR.finditer(text))
     if explicit:
-        if len(explicit)>2:raise ValueError()
-        return explicit[0],explicit[-1]
-    matches=re.findall(r'(?:(\d{4})年)?(\d{1,2})月(?:(\d{1,2})[日号])?',text)
-    if matches:
-        if len(matches)>2:raise ValueError()
-        def parse(spec,last):
-            year,month,day=spec
-            first=dt.date(int(year) if year else today.year-(int(month)>today.month),int(month),1)
-            if day:return first.replace(day=int(day))
-            if not last:return first
-            return min(today-decisions.DAY,(first.replace(day=28)+4*decisions.DAY).replace(day=1)-decisions.DAY)
-        return str(parse(matches[0],False)),str(parse(matches[-1],True))
+        if dates or len(explicit)>2:raise ValueError()
+        if len(explicit)==2 and not re.fullmatch(_RANGE,text[explicit[0].end():explicit[1].start()].strip()):
+            raise ValueError()
+        suffix=text[explicit[-1].end():].lstrip()
+        if _DANGLING_RANGE.match(suffix) or _OTHER_DAY.search(suffix):
+            raise ValueError()
+        return explicit[0][1],explicit[-1][1]
+    if dates:return _calendar_range(text,dates,today)
+    if re.search(r'(?<!\d)\d{1,2}\s*[日号]?\s*'+_RANGE+r'\s*\d{1,2}\s*[日号](?!店)',text):
+        raise ValueError()
+    relative=[n for n,pattern in enumerate(('今天|今日','昨天|昨日','前天')) if re.search(pattern,text)]
+    if len(relative)>1 or re.search('上周.*[这本]周|[这本]周.*上周|上个?月.*[这本]个?月|[这本]个?月.*上个?月',text):
+        raise ValueError()
+    if re.search('这个月|本月|这周|本周',text):
+        first=today.replace(day=1) if re.search('这个月|本月',text) else today-today.weekday()*decisions.DAY
+        return str(first),str(today-decisions.DAY)
     if '上月' in text or '上个月' in text:
         end=today.replace(day=1)-decisions.DAY
         return str(end.replace(day=1)),str(end)
@@ -163,10 +210,9 @@ def resolve_period(text,today):
     if recent:
         length=int({'七':'7','三十':'30'}.get(recent[1],recent[1]))
         return str(today-length*decisions.DAY),str(today-decisions.DAY)
-    for pattern,length in [('今天|今日',0),('昨天|昨日',1),('前天',2)]:
-        if re.search(pattern,text):
-            d=str(today-length*decisions.DAY)
-            return d,d
+    if relative:
+        d=str(today-relative[0]*decisions.DAY)
+        return d,d
     return None
 
 
@@ -374,6 +420,17 @@ def permit(workspace):
         return True
 
 
+def _mentions(question,previous,scope):
+    """Use labels only to narrow a selection that dashboard has already authorized."""
+    labels={s['label'] for s in scope if s['label']}
+    if not labels:return set()
+    # A longer name may contain the entire name of another shop.
+    pattern=re.compile('|'.join(map(re.escape,sorted(labels,key=len,reverse=True))))
+    current=set(pattern.findall(question))
+    if current or re.search('全部店|所有店|各店|多店',question):return current
+    return set(pattern.findall(previous))
+
+
 def respond(base,workspace,body,fetch):
     deadline=time.monotonic()+ANSWER_SECONDS
     if not isinstance(body,dict) or set(body)-{'shops','from','to','question','mode','previous'}:raise ValueError()
@@ -388,9 +445,15 @@ def respond(base,workspace,body,fetch):
     span=decisions.parse_window({k:[body[k]] for k in ('from','to') if k in body})
     today=dt.datetime.now(TZ).date()
     follow=bool(previous and re.search('^那|它|这个|继续|刚才|还有|怎么办|如何改善|换成|改成|如果|^为什么[？?]?$|呢[？?]?$',q))
-    period=resolve_period(q,today) or (resolve_period(previous,today) if follow else None)
-    if period:
-        span=decisions.parse_window({'from':[period[0]],'to':[period[1]]},today)
+    unclear_date=False
+    try:
+        period=resolve_period(q,today) or (resolve_period(previous,today) if follow else None)
+        if period:
+            span=decisions.parse_window({'from':[period[0]],'to':[period[1]]},today)
+    except (ValueError,OverflowError):
+        # Keep the page dates for the response envelope only. Do not substitute
+        # that period's figures for an invalid or ambiguous requested period.
+        unclear_date=True
     combined=(previous+'。'+q) if follow else q
     # The latest explicit size and savings override earlier assumptions.
     research=q
@@ -407,18 +470,31 @@ def respond(base,workspace,body,fetch):
         return result
     report=decisions.dashboard(base,workspace,ids,span,query)
     all_shops=report['shops']
-    named=[s for s in all_shops if s['label'] and s['label'] in q]
-    if not named and follow:named=[s for s in all_shops if s['label'] and s['label'] in previous]
-    shops=named or all_shops
     route,topics=choose(combined,mode)
     if not topics and re.search('复盘|复售|行动|双件|两件|多件|折扣|合包|分包|先做|糖价|行情|经营目标|明天|斤|撤券|掉单|停业',combined):
         topics=[18]
     if mode=='auto' and re.search('双件|分包|复盘|试验|对标|流失|经营目标',combined):route='deep'
+    def clarify(message,reason):
+        return dict(version=1,mode=route,provider='local',model='本地分析',
+                    first=span[0],last=span[1],sources=[],answer=message,reason=reason)
+    if unclear_date:
+        return clarify('未能确定要查询的日期，未引用经营数据。请注明近 90 天内的起止日期，例如“12月11日到12月13日”。',
+                       '日期待确认，顶部保留页面选期')
+    scope=all_shops+report['missing']
+    named=_mentions(q,previous if follow else '',scope)
+    if named:
+        if sum(s['label'] in named for s in scope)>len(named):
+            return clarify('所选店铺有同名，请在筛选栏单独选中目标店铺后再提问。','店铺范围待确认')
+        failed=[s['label'] for s in report['missing'] if s['label'] in named]
+        if failed:
+            return clarify('、'.join(failed)+' 的报表暂不可读，本次未引用其他店铺数据。请检查同步状态后重试。',
+                           '指定店铺报表缺失')
+    shops=[s for s in all_shops if s['label'] in named] if named else all_shops
     provider,model,_=route_model(route)
     sources=[]
     local=[]
     contexts=[]
-    if report['missing']:local.append(f'有 {len(report["missing"])} 家店铺暂不可读，仅展示可用数据。')
+    if report['missing'] and not named:local.append(f'有 {len(report["missing"])} 家店铺暂不可读，仅展示可用数据。')
     if not shops:local.append('所选店铺没有可读取的报表，请先检查同步状态。')
     elif not topics:local.append('请围绕所选店铺的经营数据提问。例如“推广消耗多少”“哪款要补货”或“利润为什么下降”。')
     def add_source(card,shop=None):

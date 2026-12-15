@@ -278,3 +278,9 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 | launchTrial | id、goodsId、start、amount、targetBps | 仅创建待审批的测款任务，amount 为累计预算，targetBps 为目标推广费率上限 |
 
 `GET /desk/v1/launch-photo?shop=<登记编号>&key=<摘要>` 只读本店已缓存图片，不接收外部 URL。具备上传权限时，店主可确认 `POST /desk/v1/launch-upload?shop=<登记编号>&mall=<店铺号>&run=<方案编号>`。同源、`X-Dashboard: sync`、`X-Confirm-Upload: yes`、`image/jpeg`，每张不超过 1 MiB。仅允许已选定且未保存草稿的非演练方案。平台未确认时先核实图片空间，不自动重试。
+
+## 对账、问答与商品运营的兼容字段
+
+- 单店 `summary.days[]` 的 `available.dealConflict` 标出成交与实收来源的明确冲突。`adByProduct` 为按商品 ID 汇总的已核推广分值映射，空对象表示已核零消耗，缺少字段或 `null` 时不能据此推算零。只有整日核验通过才允许将映射之外的商品视为零消耗。
+- 问答在已授权的选择范围中匹配可读和暂不可读的店名。指名店缺报、重名歧义和无法确认的日期范围返回本地解释，`sources` 为空，不调用模型。支持“12月11日到13日”和“12月11”。
+- 自动识别的重量方案及确认请求的 `units` 可为精确到克的小数采购单位，手填 `specs` 仍为正整数。草稿库存是整份件数。`afterAds` 是商品毛利扣同期推广后的分值或空值，`stale` 标记无法复核的旧回放。`launch-upload` 失败且 `notSent=true` 时确认未发送，可核实授权后重试。其他失败仍需查回执。

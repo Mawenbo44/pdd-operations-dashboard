@@ -155,7 +155,7 @@ def category(kind,detail,text):
     """Classify only explicit platform labels; no guessed order attribution."""
     if kind=='交易收入':return '订单回款'
     if detail=='退款退优惠券':return '退款退券'
-    if kind=='优惠券结算' and detail=='优惠券补贴':return '优惠券补贴'
+    if kind=='优惠券结算':return '优惠券补贴' if detail=='优惠券补贴' else '未分类'
     if is_shipping_compensation(dict(kind=kind,detail=detail,description=text)):return '售后补偿'
     if kind=='退款':return '订单退款'
     if kind=='其他服务' and detail=='其他服务' and text=='服务支出-消费者体验提升计划':return '消费者体验提升计划'
@@ -229,7 +229,48 @@ def ad_days(db,mid):
     return days
 
 
-def enrich(cache,folder,mid):
+SALE_CONFLICT='成交订单与实收账本不一致'
+
+
+def reconcile_sales(db,mid,parts,closed,*,attached=False):
+    """Compare the two complete deal exports by order, never by day total alone.
+
+    A missing source is distinct from a confirmed conflict. Both queries are
+    scoped to one shop. parts yields (order number, deal date, amount in fen).
+    """
+    from collections import defaultdict
+    schema='mainshop' if attached else 'main'
+    if not closed or not db.execute(f"select 1 from {schema}.sqlite_master where name='p_loaded'").fetchone():
+        return {},{}
+    spans=list(db.execute(f"select lo,hi from {schema}.p_loaded where mid=? and kind='orders'",(mid,)))
+    eligible={d for d in closed if any(lo and hi and lo<=d<=hi for lo,hi in spans)}
+    if not eligible:return {},{}
+    conflicts=defaultdict(set)
+    def index(rows):
+        result=defaultdict(dict)
+        seen={}
+        for sn,d,value in rows:
+            if d not in eligible:continue
+            if not sn or type(value) is not int or value<0 or sn in seen:
+                conflicts[d].add(sn)
+                if sn in seen:conflicts[seen[sn]].add(sn)
+            seen[sn]=d
+            result[d][sn]=value
+        return result
+    source=index(parts)
+    posted=index(db.execute(f'select sn,day,income from {schema}.p_sale where mid=? and day between ? and ?',
+                            (mid,min(eligible),max(eligible))))
+    totals={}
+    for d in eligible:
+        left,right=source[d],posted[d]
+        if left!=right:
+            conflicts[d].update(left.keys()^right.keys())
+            conflicts[d].update(sn for sn in left.keys()&right.keys() if left[sn]!=right[sn])
+        if d not in conflicts:totals[d]=(len(left),sum(left.values()))
+    return totals,dict(conflicts)
+
+
+def enrich(cache,folder,mid,*,sales_db=None):
     """Add verified historical days at read time. Never expand the live sync cursor."""
     if not (Path(folder)/'collection.db').is_file():return cache
     if cache and cache['mid']!=mid:raise ValueError('店铺不匹配')
@@ -241,15 +282,23 @@ def enrich(cache,folder,mid):
         start=str(today-dt.timedelta(days=89))
         old=cache or dict(mid=mid,stamp=stamp(),since=str(today),through=str(today),
                           sales={},refunds={},bills={},bill_days=[],order_days=[],refund_days=[])
-        through=max(old['through'],str(today))
-        old_dates=set(dates(dt.date.fromisoformat(old['since']),dt.date.fromisoformat(old['through'])))
-        out=dict(old,since=min(start,old['since']),through=through,bills=dict(old['bills']))
+        # The incremental cursor can predate the reporting window by years.
+        # Keep transaction history for cross-window settlements, but never
+        # enumerate the cursor's lifetime as a single report request.
+        if not dt.date.fromisoformat(old['since'])<=dt.date.fromisoformat(old['through'])<=today:
+            raise ValueError('缓存日期范围异常')
+        window=set(dates(dt.date.fromisoformat(start),today))
+        old_dates={d for d in window if old['since']<=d<=old['through']}
+        out=dict(old,since=start,through=str(today),bills=dict(old['bills']))
         from payment_reconciliation import read_checked
         out['payment_proof']=read_checked(folder,mid,db,cache)
         for key,source in [('bill_days','bills'),('order_days','orders'),('refund_days','refunds')]:
-            covered=set(old.get(key,old_dates))
+            covered=set(old.get(key,old_dates)) & old_dates
             accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}
             if source=='bills':
+                # A quick-sync amount is provisional for the current day only.
+                # A failed run after midnight cannot promote it to a closed bill.
+                covered.intersection_update({str(today)})
                 from collections import Counter
                 # Match historical downloads with live IDs without ever double counting them.
                 evidence=list(db.execute('select bid,day,sn,amount,kind,detail,description from bills where mid=?',(mid,)))
@@ -302,6 +351,8 @@ def enrich(cache,folder,mid):
         out['included_coupons']={}
         out['case_evidence']={str(r['ref']):(r['sn'],r['day'],r['amount']) for r in cases}
         out['closed_bill_days']=complete
+        out['pending_refund_orders']={sn for sn in official.keys()|cached.keys() if sn and
+                                      (sn not in verified or official[sn]!=cached[sn])}
         for sn,rs in grouped.items():
             if sn not in verified or not official[sn] or official[sn]!=cached[sn]:continue
             # A charge inside the window may settle a case closed before it.
@@ -321,9 +372,14 @@ def enrich(cache,folder,mid):
         from aftercare import policy,reviews
         def closed(source):
             return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d}
+        closed_orders=closed('orders')
+        if sales_db is not None:
+            _,out['sale_conflicts']=reconcile_sales(sales_db,mid,db.execute(
+                'select sn,day,received from parts where mid=? and day between ? and ?',(mid,start,str(today))),
+                closed_orders & window)
         care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
                     db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
-                    complete,closed('orders'),closed('refunds'))
+                    complete,closed_orders,closed('refunds'))
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}

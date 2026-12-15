@@ -58,7 +58,9 @@ class FixtureSite(auth.Handler, native_web.Gateway):
         return native_web.Gateway.dispatch(self)
 
 
-def sample_report(folder, mall, label, section, window=None):
+def sample_report(folder, mall, label, section, window=None, *, question=""):
+    if mall == 1 and "缺报演练" in question:
+        raise OSError("Synthetic report unavailable")
     fixture = test_decisions.sample()
     offset = dt.datetime.now(decisions.TZ).date() - dt.date.fromisoformat(fixture[0]["today"])
 

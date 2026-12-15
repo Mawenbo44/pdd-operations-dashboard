@@ -8,6 +8,6 @@ Type=oneshot
 User=pdd-dashboard
 Group=pdd-dashboard
 WorkingDirectory=/var/lib/pdd-dashboard/pdd-dashboard
-ExecStart=/var/lib/pdd-dashboard/pdd-dashboard/.runtime/bin/python work/daily_sync.py
+ExecStart=/var/lib/pdd-dashboard/pdd-dashboard/.runtime/bin/python work/daily_sync.py --full
 TimeoutStartSec=6h
 UMask=0077

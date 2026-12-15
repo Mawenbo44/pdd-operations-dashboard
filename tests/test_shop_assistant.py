@@ -1,4 +1,5 @@
 import json
+import datetime as dt
 import os
 from pathlib import Path
 from unittest import TestCase
@@ -67,6 +68,65 @@ class ShopAssistant(TestCase):
             with self.assertRaises(ValueError):self.ask(invalid)
         self.read.side_effect=LookupError
         with self.assertRaises(LookupError):self.ask('成交额')
+
+    def test_named_scope_includes_missing_shops_before_narrowing(self):
+        ok=dict(self.data,label='北方店')
+        missing=dict(id='b'*32,label='北方店旗舰店',reason='暂不可读')
+        report=dict(shops=[ok],missing=[missing],comparison=dec.compare([ok],[missing]))
+        self.read.return_value=report
+        def ask(q,prev=''):
+            body=dict(shops=[ok['id'],missing['id']],question=q,previous=prev)
+            return ai.respond(Path('.'),'test',body,None)
+        with patch.object(ai,'call_provider',side_effect=AssertionError('不得向模型发送其他店铺数据')):
+            for q,prev in [('北方店旗舰店昨天利润多少',''),
+                           ('那退款呢？','北方店旗舰店昨天利润多少'),
+                           ('北方店和北方店旗舰店哪家利润高？',''),
+                           ('那北方店旗舰店呢？','北方店利润是多少？')]:
+                with self.subTest(q=q):
+                    result=ask(q,prev)
+                    self.assertEqual(result['sources'],[])
+                    self.assertEqual(result['provider'],'local')
+                    self.assertIn('北方店旗舰店',result['answer'])
+                    self.assertNotIn('¥',result['answer'])
+            for q,prev in [('北方店昨天利润多少',''),('那北方店呢？','北方店旗舰店利润多少')]:
+                result=ask(q,prev)
+                self.assertEqual([s['shop'] for s in result['sources']],[ok['id']])
+                self.assertNotIn('北方店旗舰店',result['answer'])
+            self.assertIn('暂不可读',ask('昨天利润多少')['answer'])
+            missing['label']=ok['label']
+            result=ask('北方店利润多少')
+            self.assertEqual(result['sources'],[])
+            self.assertIn('同名',result['answer'])
+            report.update(shops=[ok,dict(ok,id=missing['id'])],missing=[])
+            self.assertIn('同名',ask('那退款呢？','北方店利润多少')['answer'])
+
+    def test_date_range_uses_complete_endpoints(self):
+        today=dt.date(2026,12,15)
+        for text,expected in [
+            ('12月11日到13日营业额',('2026-12-11','2026-12-13')),
+            ('12月11到12月13号',('2026-12-11','2026-12-13')),
+            ('12 月 11 至 13',('2026-12-11','2026-12-13')),
+            ('12月11利润怎么样',('2026-12-11','2026-12-11')),
+            ('11月30日—12月2日退款',('2026-11-30','2026-12-02')),
+            ('12月的10斤糖',('2026-12-01','2026-12-14')),
+            ('本月的利润',('2026-12-01','2026-12-14')),
+            ('12月10斤装的利润',('2026-12-01','2026-12-14')),
+            ('2024年2月28日到29日',('2024-02-28','2024-02-29')),
+            ('2026-11-30 至 2026-12-01',('2026-11-30','2026-12-01')),
+        ]:
+            self.assertEqual(ai.resolve_period(text,today),expected,text)
+        for text in ('12月31日到1月2号','2025年12月31至1月2日','12月31到2026年1月2日'):
+            self.assertEqual(ai.resolve_period(text,dt.date(2026,1,7)),('2025-12-31','2026-01-02'))
+        for text in ('2025年2月29日','12月13日到11日','12月1日到32日','今天和昨天的利润',
+                     '12月11日到','12月11号和13号','12月11日至昨天','12月11日至13日至14日',
+                     '12月11日至今','11日到13日营业额','12月11日的营业额和13日的对比','上周和这周'):
+            with self.assertRaises(ValueError,msg=text):
+                ai.resolve_period(text,today)
+        with patch.object(ai,'call_provider',side_effect=AssertionError):
+            result=self.ask('2025年2月29日利润多少')
+            self.assertEqual(result['sources'],[])
+            self.assertIn('日期',result['answer'])
+            self.assertNotIn('¥',result['answer'])
 
     def test_deepseek_explicit_thinking_and_output_only(self):
         with patch.dict(os.environ,{'PDD_DEEP_PROVIDER':'deepseek','DEEPSEEK_API_KEY':'synthetic-key'}), \

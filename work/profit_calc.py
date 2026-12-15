@@ -124,6 +124,10 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append(f'{missing} 件缺成本')
     if missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
+    if (inc or {}).get('saleConflict'):
+        from business_ledger import SALE_CONFLICT
+        gaps.append(SALE_CONFLICT)
+        income=cost=None
     payment=(inc or {}).get('paymentProof')
     explained=bool(payment and day<today and not (inc or {}).get('unknown') and inc.get('paymentVerified') is True
                    and valid_coverage(coverage.get(('daily',day)),1) and imported('orders')

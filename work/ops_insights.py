@@ -146,30 +146,15 @@ class _Facts:
                                         sum(r[19] for r in rs) if datesafe and all(
                                             len(r) > 19 and type(r[19]) is int for r in rs) else None)
                                    for gid, rs in grouped.items()}
-            ads = campaigns[day]
-            # Managed campaigns show a dash per product. A verified zero across
-            # all nonnegative spend totals bounds every individual line at zero.
-            # Never extend that inference to a positive or unreconciled day.
-            if (av.get('ads') and d.get('adStatus')=='金额相符' and
-                    all(_number(d.get(k)) and d[k]==0
-                        for k in ('unassigned','adAssigned','spend','adAccount','adReport')) and
-                    all(r[1] and ((_number(r[4]) and r[4]==0) or (r[3]=='全店托管' and r[4] is None)) for r in ads)):
-                self.spend[day]=Counter()
-                continue
-            if (av.get('ads') and d.get('adStatus') == '金额相符' and d.get('unassigned') == 0
-                    and all(r[1] and _number(r[4]) for r in ads)
-                    and sum(r[4] for r in ads) == d.get('adAssigned') == d.get('spend')
-                    == d.get('adAccount') == d.get('adReport')):
-                amounts = Counter()
-                for r in ads:
-                    amounts[str(r[1])] += r[4]
+            amounts = merchant_console.product_spend(d, campaigns[day])
+            if amounts is not None:
                 self.spend[day] = amounts
         for r in tables.get('traffic', {}).get('rows', []):
             day, gid = r[0], str(r[1])
             av = days.get(day, {}).get('available', {})
             if not av.get('traffic'):
                 continue
-            uv = r[2] if _number(r[2]) else None
+            uv = r[2] if _number(r[2]) and _number(r[3]) and r[2]<=r[3] else None
             paid = r[4] if (len(r) >= 9 and _number(r[4]) and av.get('paymentProof')
                             and r[4] == r[7] and r[8] == 0) else None
             self.flow[day, gid] = (uv, paid) if (day, gid) not in self.flow else (None, None)
@@ -306,6 +291,7 @@ def _review(facts, exp, start, n):
     checkpoint = max(k for k in MILESTONES if k <= n)
     status, action = ('阶段复盘' if n == 30 else '继续观察'), ACTIONS[checkpoint]
     income, spend = m['income'], m['spend']
+    m['afterAds'] = m['gross']-spend if None not in (m['gross'], spend) else None
     budget, limit = exp.get('budget'), exp.get('targetBps')
     if not _number(budget) or not _number(limit):
         m['gaps'].append('测试预算或目标推广费率待确认')
@@ -321,12 +307,16 @@ def _review(facts, exp, start, n):
         status, action = '预算已用完', '预算已用完，复核累计消耗与实收后再决定是否续测。'
     elif m['gross'] is not None and m['gross'] < 0:
         status, action = '毛利待复核', '已知商品毛利为负，检查历史成本、售后和退券，暂缓加投。'
+    elif spend and m['afterAds'] is not None and m['afterAds'] <= 0:
+        status, action = '控制投入', '商品毛利扣除同期推广后没有结余。暂停加投，先复核售后、成交成本和推广归属。'
     elif m['gaps']:
         status, action = '待核', m['gaps'][0]+'，暂不确认测试达标。'+ACTIONS[checkpoint]
     elif not m['orders']:
         status = '尚无成交'
         action = ('先排查库存、优惠和配送条件。' if m['uv'] else '先核实在售状态和商品入口。')+'不把未成团支付当作已实现收入。'
     evidence = _evidence(m)+'。'
+    if m['afterAds'] is not None:
+        evidence += '商品毛利扣除同期推广后 '+decisions.cash(m['afterAds'])+'，未扣公共费用。'
     if n in (3, 7, 14, 30):
         width = n//2
         left, right = [facts.measure(exp['goodsId'], d, width) for d in (start, start+(n-width)*DAY)]
@@ -351,7 +341,7 @@ def _trial(facts, exp, known):
         action = '核实本店商品与起始日期。' if state == '待核' else ACTIONS[step]
         stages.append(dict(day=step, due=str(start+step*DAY) if start else None,
                            status=state, action=action, evidence='尚无可复盘的完整区间。',
-                           orders=None, units=None, income=None, gross=None, profit=None, spend=None, uv=None,
+                           orders=None, units=None, income=None, gross=None, afterAds=None, profit=None, spend=None, uv=None,
                            paidUnits=None, rateBps=None, gaps=[action] if state == '待核' else []))
     stage = max((x for x in MILESTONES if x <= n), default=0)
     if n and gid in known:
@@ -360,7 +350,7 @@ def _trial(facts, exp, known):
         current = dict(stages[0])
         if current['status'] == '未到期':
             current['status'] = '未开始' if raw < 0 else '等待首日结束'
-    fields = ('status','action','evidence','gaps','orders','units','income','gross','profit','spend','uv','paidUnits','rateBps')
+    fields = ('status','action','evidence','gaps','orders','units','income','gross','afterAds','profit','spend','uv','paidUnits','rateBps')
     return dict({k:exp.get(k) for k in ('id','title','start','budget','targetBps')},
                 **{k:current[k] for k in fields}, goodsId=gid, stages=stages, stage=stage,
                 elapsed=max(0,raw), nextDay=next((s['due'] for s in stages if s['day'] > n), None), basis=BASIS)

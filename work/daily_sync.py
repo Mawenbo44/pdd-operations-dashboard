@@ -3,7 +3,6 @@ import datetime as dt
 import json
 import os
 import re
-import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -62,9 +61,17 @@ def post_review(key,status):
             print('商品运营复查暂不可用，保留已同步的报表',flush=True)
 
 
-def main():
+def main(argv=None):
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--review',action='store_true')
+    modes.add_argument('--repair',action='store_true')
+    modes.add_argument('--full',action='store_true')
+    args=parser.parse_args(argv)
     now=dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
-    repair='review' if '--review' in sys.argv else now.hour==11
+    # A persistent daily timer can fire hours late after a restart.
+    repair='review' if args.review else args.repair
     failed=False
     skipped=[]
     for index,row in enumerate(account_manager.listing(),1):
@@ -95,7 +102,7 @@ def main():
             print('忙碌店铺复查',index,status,flush=True)
             post_review(key,status)
             if status not in ('ok','partial'):failed=True
-    if now.hour==11 and repair!='review':
+    if args.repair:
         import market_reference
         print('公开食糖月报',market_reference.refresh(now.date()),flush=True)
     return int(failed)

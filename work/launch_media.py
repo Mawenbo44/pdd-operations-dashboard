@@ -119,7 +119,15 @@ def upload(base,workspace,key,mall,ref,jpeg):
             if db.execute('select count(*) from launch_upload where mid=? and ref=?',(mid,ref)).fetchone()[0]>=30:
                 raise ValueError()
             db.execute("insert into launch_upload values(?,?,?,?,'')",(mid,digest,ref,ledger.stamp()))
-        url=ops_publish.upload_image(mid,jpeg)
+        try:
+            url=ops_publish.upload_image(mid,jpeg)
+        except ops_publish.ImageNotSent:
+            # Keep reservations for every ambiguous result, including interrupted calls.
+            # Only release the new slot when the upload was provably never attempted.
+            with db:
+                db.execute("delete from launch_upload where mid=? and digest=? and ref=? and url=''",
+                           (mid,digest,ref))
+            raise
         if not ops_publish._image(url):raise ValueError()
         with db:
             db.execute('update launch_upload set url=? where mid=? and digest=?',(url,mid,digest))

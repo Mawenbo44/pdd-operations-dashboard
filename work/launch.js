@@ -64,7 +64,7 @@ window.OpsLaunch=(()=>{
       <p>金额单位为元。留空保留待核项，确认没有这项支出再填 0。</p>
       <div class="ln-grid">${[['shipping','每单运费'],['pack','每单包装费'],['risk','每单售后预留'],['feeBps','平台费率（%）'],['promo','每单商家优惠'],['ad','每单推广费'],['daily','每日推广预算']].map(([k,label])=>cash(k,label,i[k],k==='feeBps'?'max="99.99"':'')).join('')}
       <label class="op-field">可售规格（选填）<input name="specs" placeholder="如 2、5、10" value="${esc(list(i.specs).join('、'))}" maxlength="100"></label></div>
-      <p>规格按采购单位填写正整数。每个数代表一个规格，留空由系统推荐。预算只用于测算。</p>`,!!edit)}
+      <p>规格按采购单位填写正整数。品名已有净重时可留空，例如 5 斤按每公斤采购价自动换算为 2.5 公斤。预算只用于测算。</p>`,!!edit)}
     ${fold('实物信息与履约资料',`<p>填写已经确认的实物资料，用于生成文案。未核实的卖点请留空。</p>
       <div class="ln-grid">${[['category','商品类目',100],['brand','品牌',80],['origin','产地',100],['materials','材质或配料',250],['logistics','发货与物流',240],['description','已核实的商品特点',500]].map(([k,title,max])=>textInput(k,title,f[k],max)).join('')}</div>`)}
     <div class="ln-line ln-last"><small>仅在当前店铺保存。生成方案不会修改账本、发布商品或投放广告。</small>
@@ -173,20 +173,23 @@ window.OpsLaunch=(()=>{
  }
  function stagePanel(t,history){
   if(!t)return '';
-  const stages=list(t.stages),last=stages.filter(s=>s.status!=='未到期').at(-1)||stages[0];
+  const stages=list(t.stages),last=stages.find(s=>s.day===t.stage)||stages[0];
+  const details=s=>`
+    <div class="ln-metrics">${metric('订单',num(s.orders))}${metric('件数',num(s.units))}${metric('实收',money(s.income))}${metric('推广消耗',money(s.spend))}${metric('推广费率',rate(s.rateBps))}${metric('推广后商品毛利',money(s.afterAds))}</div>
+    <p>${esc(s.evidence)}</p><div class="ln-decision">${esc(s.action)}</div>
+    ${list(s.gaps).length?fold('数据缺口',bullets(s.gaps)):''}`;
+  const checkpoints=`<div class="ln-milestones">${stages.map(s=>`<button type="button" data-ln="stage" data-day="${s.day}" aria-pressed="${s===last}">
+    <b>第 ${s.day} 天</b><span>${esc(s.status)}</span></button>`).join('')}</div>
+   ${stages.map(s=>`<div class="ln-stage" data-stage="${s.day}" ${s===last?'':'hidden'}>${details(s)}</div>`).join('')}`;
   return `<div class="ln-history">
-   <div class="ln-line"><b>${esc(t.title)}</b>${chip(history?'老品回放 · 非新品业绩':'已批准 · '+(t.status||'待核'))}</div>
+   <div class="ln-line"><b>${esc(t.title)}</b>${chip((history?'老品回放 · ':'已批准 · ')+(t.status||'待核'))}</div>
    <small>商品 ${esc(t.goodsId)} · ${esc(t.start)} 起累计</small>
    <div class="ln-tags">${chip((history?'试算':'测款')+'总预算 '+money(t.budget))}${chip('推广费率上限 '+rate(t.targetBps))}
     ${t.nextDay?chip('下次复盘 '+t.nextDay):''}</div>
    ${t.basis?emptyNote(t.basis):''}
-   <div class="ln-milestones">${stages.map(s=>`<button type="button" data-ln="stage" data-day="${s.day}" aria-pressed="${s===last}">
-    <b>第 ${s.day} 天</b><span>${esc(s.status)}</span></button>`).join('')}</div>
-   ${stages.map(s=>`<div class="ln-stage" data-stage="${s.day}" ${s===last?'':'hidden'}>
-    <div class="ln-metrics">${metric('订单',num(s.orders))}${metric('件数',num(s.units))}${metric('实收',money(s.income))}${metric('推广消耗',money(s.spend))}${metric('推广费率',rate(s.rateBps))}</div>
-    <p>${esc(s.evidence)}</p><div class="ln-decision">${esc(s.action)}</div>
-    ${list(s.gaps).length?fold('数据缺口',bullets(s.gaps)):''}
-   </div>`).join('')}
+   ${t.stale?emptyNote(t.evidence+t.action):history?checkpoints:`
+    <div class="ln-stage">${t.elapsed?'<b>截至第 '+Math.min(30,t.elapsed)+' 天</b>':''}${details(t)}</div>
+    ${fold('查看各复盘节点',checkpoints)}`}
   </div>`
  }
  function trial(x,d,goodsId){

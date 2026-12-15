@@ -2,8 +2,10 @@
 from collections import defaultdict
 from contextlib import closing
 import datetime as dt
+from decimal import Decimal
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 import buyer_samples
@@ -62,10 +64,40 @@ def _qty(sig,unit):
         amount=sig['count']
     else:
         grams=sig['grams']
-        if not grams or grams%UNITS[unit]:
+        if not grams or grams!=int(grams):
             return None
-        amount=grams//UNITS[unit]
-    return int(amount) if amount and 0<amount<=10000 else None
+        # Quantities are serialized as JSON numbers. Prices always use the
+        # exact gram count, never multiplication with a binary floating point.
+        amount=Decimal(grams)/UNITS[unit]
+    if not amount or not 0<amount<=10000:
+        return None
+    return int(amount) if amount==int(amount) else float(amount)
+
+
+def _fixed_quantity(p):
+    """An explicit weight is a constraint, even when no local SKU matches."""
+    name=evidence._text(p['name'])
+    if re.search(r'[零〇一二两三四五六七八九十百半](?:公斤|千克|斤|克)',name):
+        raise ValueError('请用阿拉伯数字和计量单位标注品名中的净重')
+    grams,count,unit,ambiguous=evidence._size(name)
+    if not (evidence.WEIGHT.search(name) or evidence.COUNT.search(name) or
+            re.search(r'\d(?:公斤|千克|kg|斤|克|g)',name)):
+        return None
+    if ambiguous or ('+' in name and len(evidence.WEIGHT.findall(name))>1):
+        raise ValueError('商品名称中的规格不明确，请只保留一个净重或使用明确的组合装乘数')
+    fixed=_qty(dict(grams=grams,count=count,unit=unit,ambiguous=False),p['unit'])
+    if not fixed:
+        raise ValueError('品名规格无法按当前采购单位精确换算，请核对整克净重或件数与采购单位')
+    return fixed
+
+
+def _purchase(unit,qty,cost):
+    """Round the total purchase cost up once per pack, to a whole fen."""
+    scale=UNITS[unit]
+    measured=Decimal(str(qty))*scale
+    if measured!=int(measured) or not 0<measured<=10000*scale:
+        raise ValueError('请核对商品净重与采购单位')
+    return ceil(int(measured)*cost,scale)
 
 
 def _median(values):
@@ -101,12 +133,24 @@ def _observations(folder,mid,today,p,memory):
         if family in competition.FAMILIES:
             return competition.related(evidence._text(title),family)
         return family in evidence._text(title)
-    explicit=_qty(sig,p['unit'])
+    explicit=_fixed_quantity(p)
     own=[v for v in facts.catalog(stock) if related(v['title'])]
     known={r['goodsId'] for r in own}
     verdicts=_latest_feedback(memory,known,today)
-    offers=defaultdict(lambda:dict(own=[],buyer=[],sold=0,seen=False,stopped=0,
+    offers=defaultdict(lambda:dict(own=[],buyer=[],sold=0,seen=False,stopped=0,adEvidence=False,
                                    single=[],goods=set(),local=[]))
+    # Test-spend guidance requires a verified own-store sale of the proposed
+    # SKU plus attributable, net positive ad results for the same listing.
+    days=set(facts.recent)
+    promoted={str(row[1]) for row in tables.get('adproducts',{}).get('rows',[])
+              if len(row)>6 and row[0] in days and evidence._number(row[4]) and row[4]
+              and evidence._number(row[6]) and row[6]}
+    eligible=set()
+    if str(today-evidence.DAY) in days and days<=facts.spend.keys():
+        for gid in promoted & known:
+            metrics=facts.measure(gid,dt.date.fromisoformat(min(days)),len(days))
+            if metrics['gross'] is not None and metrics['gross']>metrics['spend']>0:
+                eligible.add(gid)
     singles={(str(r[1]),str(r[2])):r[7] for r in stock}
     local=[]
     for r in own:
@@ -132,6 +176,8 @@ def _observations(folder,mid,today,p,memory):
             continue
         if r['priceBasis']=='拼团展示价' and evidence._number(price) and price:
             obs['own'].append(price)
+            if gid in eligible and r['skuUnits']:
+                obs['adEvidence']=True
         single=singles.get((gid,r['sku']))
         if evidence._number(single) and single:
             obs['single'].append(single)
@@ -248,10 +294,17 @@ def _suggest(p,mode,n,obs,rates):
         bits.append('同数量曾有停止测试记录，先复核原因')
     if not bits:
         bits.append('暂无同数量的已核成交或有效拼团价，按候选包装试算')
-    purchase=n*p['cost']
+    purchase=_purchase(p['unit'],n,p['cost'])
+    raised=_purchase(p['unit'],n,p['cost']+10)-purchase
     if purchase>product.MAX_FEN:
         raise ValueError('单笔采购金额过大，请检查成本单位和规格')
-    form=dict(cost=p['cost'],units=n,targetBps=p['goal'] if p['goalType']=='rate' else 0,
+    # A fractional procurement unit is stored as one whole consumer pack in
+    # the existing integer-only stock and listing model.
+    fractional=type(n) is float
+    if fractional:
+        bits.append(f"按 {sku} 核算整份采购成本 {cash(purchase)}，不足一分向上取整")
+    form=dict(cost=purchase if fractional else p['cost'],units=1 if fractional else n,
+              targetBps=p['goal'] if p['goalType']=='rate' else 0,
               ad=p['ad'],**{k:p[k] for k in LABELS})
     for key,field in (('shipping','freight'),('pack','pack')):
         if form[key] is None:
@@ -269,8 +322,13 @@ def _suggest(p,mode,n,obs,rates):
     # merchant coupons, delivery terms or ordinary checkout price for this store.
     reference=own
     stress=[]
+    if not obs['adEvidence']:
+        bits.append('缺少本规格成交或同款推广归因与正贡献依据，暂缓付费推广')
     if not missing:
         base=purchase+form['shipping']+form['pack']+form['risk']
+        if form['ad'] is None and not obs['adEvidence']:
+            form['ad']=0
+            bits.append('本次按自然成交试算，推广费设为零')
         if form['ad'] is None:
             room=0
             if reference and reference>promo:
@@ -285,7 +343,7 @@ def _suggest(p,mode,n,obs,rates):
         even=product._floor_price(total,fee,0)+promo
         price=max(reference or 0,target)
         if mode[0]=='steady':
-            price=max(price,_floor(total+n*10,p)+promo)
+            price=max(price,_floor(total+raised,p)+promo)
             bits.append('报价留出每采购单位 0.10 元的涨价空间')
         elif mode[0]=='test' and own:
             price=max(target,min(obs['own']))
@@ -322,7 +380,7 @@ def _suggest(p,mode,n,obs,rates):
             elif at_peer>=required:
                 bits.append('优先核对包装和优惠门槛，验证实际转化后再追加推广')
         stress=[
-            f"每{p['unit']}采购涨 ¥0.10 后结余 {cash(net-10*n)}",
+            f"每{p['unit']}采购涨 ¥0.10 后结余 {cash(net-raised)}",
             '运费增加 ¥1 后结余 '+cash(net-100),
             '推广增加 20% 后结余 '+cash(net-ceil(form['ad'],5)),
             '售后预留增加 ¥0.50 后结余 '+cash(net-50)]
@@ -338,7 +396,8 @@ def _suggest(p,mode,n,obs,rates):
                 ad=form['ad'],shipping=form['shipping'],pack=form['pack'],promo=promo,risk=form['risk'],
                 feeBps=fee,requiredProfit=required,roi=roi,stress=stress,productInput=form,
                 reference=reference,buyerPrice=peer,knownFloor=floor,ready=not missing,missing=missing,
-                review=bool(missing or obs['stopped'] or not reference or target>reference or peer),
+                adEvidence=obs['adEvidence'],
+                review=bool(missing or obs['stopped'] or not reference or target>reference or peer or not obs['adEvidence']),
                 reason='。'.join(bits)+'。')
 
 
@@ -400,6 +459,8 @@ def build(folder,mid,raw,memory=None):
     first=plans[1]['skus'][0]
     if not first['ready']:
         decision='先补齐成本。当前仅提供参考试价，无法判断目标利润能否实现。'
+    elif not first['adEvidence']:
+        decision='暂缓投放。先核实同规格成交、实际成本、售后与商品推广归因，并验证扣除推广后仍有结余。'
     elif first['review']:
         decision='暂缓投放。先验证同规格零售价与目标售价的差距，复核成本后再测试。'
     else:

@@ -229,7 +229,11 @@ window.LaunchArt=(()=>{
     if(remote){
      const res=await fetch('/desk/v1/launch-upload?'+new URLSearchParams({shop:scope.shop,mall:scope.mall,run:d.id}),{
       method:'POST',headers:{'Content-Type':'image/jpeg','X-Dashboard':'sync','X-Confirm-Upload':'yes'},body:data,signal});
-     if(!res.ok)throw Error('有素材未确认上传，请先检查平台图片空间。已成功的素材地址已填入。');
+     if(!res.ok){
+      const err=res.status===400?await res.json().catch(()=>null):null;
+      if(err?.notSent===true)throw Error('第 '+(i+1)+' 张图片尚未发出，请核对店铺授权后重试。已成功的图片将复用原地址。');
+      throw Error('有素材未确认上传，请先检查平台图片空间。已成功的素材地址已填入。');
+     }
      const link=(await res.json()).url;
      if(!link)throw Error('没有可用回执，请核查图片空间。');
      links.push(link);
