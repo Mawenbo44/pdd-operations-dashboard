@@ -64,6 +64,12 @@
 .oi-page .oi-track a {display:inline-block;margin-left:6px}
 .oi-page .oi-latest {grid-template-columns:repeat(3,minmax(0,1fr));margin:22px 0 20px}
 .oi-page .oi-latest .oi-stat b,.oi-page .oi-coverage .oi-stat b {font-size:clamp(17px,1.6cqi,21px)}
+.oi-page .oi-buyer-facts .oi-stat:first-child b {color:var(--green)}
+.oi-page .oi-buyer-proof {display:grid;gap:8px;margin:0 0 16px;padding:13px 15px;border-radius:9px;background:#f4f8f7}
+.oi-page .oi-buyer-proof>div {display:grid;grid-template-columns:68px minmax(0,1fr);gap:8px;align-items:baseline}
+.oi-page .oi-buyer-proof span {color:var(--oi-muted);font-size:13px}
+.oi-page .oi-buyer-proof b {font-size:14px;font-weight:570;white-space:pre-wrap}
+.oi-page .oi-buyer-proof small {padding-top:7px;border-top:1px solid var(--oi-border)}
 .oi-page .oi-segment {display:inline-flex;gap:3px;border-radius:9px;width:max-content;max-width:100%;padding:4px;background:#f1f5f5}
 .oi-page .oi-segment button {padding:5px 11px;min-height:30px;border:0;background:transparent;color:var(--oi-muted);border-radius:6px}
 .oi-page .oi-segment button[aria-pressed=true] {background:white;color:#006654;font-weight:600;box-shadow:0 1px 3px #203f3718}
@@ -153,6 +159,8 @@
   .oi-page .oi-controls small {flex:1 1 100%}
   .oi-page .oi-latest {grid-template-columns:repeat(2,minmax(0,1fr));margin:15px 0}
   .oi-page .oi-latest .oi-stat:last-child {grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .oi-page .oi-buyer-proof {padding:11px 12px}
+  .oi-page .oi-buyer-proof>div {grid-template-columns:57px minmax(0,1fr)}
   .oi-page .oi-segment {width:100%;gap:2px}
   .oi-page .oi-segment button {padding-inline:5px;font-size:12px;flex:1 1 auto}
   .oi-page .oi-labels {min-width:68px}

@@ -9,12 +9,14 @@
   const stamp=v=>v?String(v).replace('T',' ').slice(0,16):'时间待核';
   const period=r=>[r.from,r.to].filter(Boolean).join(' 至 ')||'日期待核';
   const sign=(v,format)=>known(v)?(v<0?'−':v>0?'+':'')+format(Math.abs(v)):'—';
-  const channels={retail:'零售',wholesale:'批发',opportunity:'机会商品'};
-  const grades={A:'同规格披露',B:'单规格可核',C:'经验证估算',D:'整款或其他线索'};
+  const channels={buyer:'买家端选规格',retail:'零售',wholesale:'批发',opportunity:'机会商品'};
+  const grades={S:'规格销量下限',A:'同规格披露',B:'单规格可核',C:'经验证估算',D:'销量未披露或其他线索'};
   const states={ok:'已取得',missing:'未取得',unavailable:'暂不可用',stale:'已过期',disabled:'未启用',limited:'权限受限'};
   const value=(labels,key)=>Object.prototype.hasOwnProperty.call(labels,key)?labels[key]:null;
   const source=t=>value(channels,t.channel)||'其他来源';
-  const grade=t=>value(grades,t.grade)?t.grade+' · '+grades[t.grade]:'等级待核';
+  const buyer=t=>t.channel==='buyer';
+  const grade=t=>buyer(t)&&t.grade==='D'?'D · 规格销量未披露':
+    value(grades,t.grade)?t.grade+' · '+grades[t.grade]:'等级待核';
   const record=(title,main,sub='',tone='')=>`<div class="oi-stat ${tone}"><span>${esc(title)}</span><b>${esc(main)}</b>${sub?'<small>'+esc(sub)+'</small>':''}</div>`;
   const details=(title,content)=>content?`<details class="oi-details"><summary>${esc(title)}</summary>${content}</details>`:'';
   const warnings=list=>items(list).length?'<ul class="oi-notes">'+list.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'';
@@ -35,9 +37,13 @@
     if(t.channel==='wholesale')return '整款已售 · 周期未披露';
     return [t.level==='sku'?'规格':'整款',t.period||'周期未披露'].join(' · ');
   }
-  function external(url){
-    if(typeof url!=='string'||!/^https:\/\/pifa\.pinduoduo\.com\/goods\/detail\/\?gid=[1-9][0-9]{0,19}$/.test(url))return '';
-    return `<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="${esc(url)}">查看批发来源 ↗</a>`;
+  function external(t){
+    const url=t.url;
+    if(typeof url!=='string'||/\s/.test(url))return '';
+    const retail=buyer(t)&&/^https:\/\/mobile\.yangkeduo\.com\/goods\.html\?goods_id=[1-9][0-9]{0,19}$/.test(url);
+    const wholesale=t.channel==='wholesale'&&/^https:\/\/pifa\.pinduoduo\.com\/goods\/detail\/\?gid=[1-9][0-9]{0,19}$/.test(url);
+    if(!retail&&!wholesale)return '';
+    return `<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="${esc(url)}">${retail?'查看买家端商品':'查看批发来源'} ↗</a>`;
   }
   function sources(d){
     const data=items(d.sources);
@@ -53,7 +59,7 @@
     const s=d.summary||{};
     const links=`<div class="oi-links">${button('alerts','查看提醒')}${button('validation','查看销量验证')}</div>`;
     return panel('竞品监控',`<div class="oi-stats">
-      ${record('追踪对象',num(s.tracks),'零售 '+num(s.retail)+' · 批发 '+num(s.wholesale)+' · 机会商品 '+num(s.opportunity))}
+      ${record('追踪对象',num(s.tracks),(known(s.buyer)?'买家端 '+num(s.buyer)+' · ':'')+'零售 '+num(s.retail)+' · 批发 '+num(s.wholesale)+' · 机会商品 '+num(s.opportunity))}
       ${record('明确规格价',num(s.skuPrices),num(s.comparable,' 个可比展示价'))}
       ${record('已核规格销量',num(s.dated,' 条'),'有统计期的规格记录')}
       ${record('异常提醒',num(s.alerts,' 条'),'截至 '+text(d.asOf),s.alerts>0?'oi-amber':'')}
@@ -125,6 +131,17 @@
   function daily(t){
     const observations=dayPoints(t).reverse();
     if(!observations.length)return '';
+    if(buyer(t)){
+      if(observations.length===1)return '';
+      const entries=observations.map(r=>{
+        // Do not attach today's terms or quantity to an older observation.
+        const current=t.checked?.slice(0,10)===r.day;
+        const raw=r.salesText||(current?t.salesText:null);
+        const terms=r.conditions||(current?t.conditions:null);
+        return `<tr><td>${esc(r.day)}</td><td>${esc(price(r))}</td><td>${esc(text(terms))}</td><td>${esc(text(raw))}</td></tr>`;
+      }).join('');
+      return details('核验记录 · '+observations.length+' 天',table(['日期',t.priceBasis||'单件拼单价','优惠条件','页面原文'],entries));
+    }
     const rows=observations.map(r=>`<tr><td>${esc(r.day)}</td><td>${esc(price(r))}</td>
       <td>${esc(sold(t,r))}</td><td>${r.salesLower?'—':esc(sign(r.delta,fmt))}</td><td>${esc(text(r.heat))}</td></tr>`).join('');
     return details('每日记录 · '+observations.length+' 天',table(['日期','展示价','来源显示量','已核日增量','热度'],rows));
@@ -140,21 +157,40 @@
     return `<div class="oi-match"><div class="oi-line"><b>${esc(text(t.match,'同品核对'))}</b>${chip(gap,canCompare?'good':'')}</div>
       ${own}${weight}${t.reason?'<small>'+esc(t.reason)+'</small>':''}</div>`;
   }
+  function buyerFacts(t){
+    // The lower bound applies only to this selected SKU in the disclosed unit.
+    // Never infer a unit count, time interval or daily delta from a buyer reading.
+    const bounded=t.grade==='S'&&known(t.sales)&&t.salesUnit;
+    const shown=bounded?'≥ '+num(t.sales,' '+t.salesUnit):t.grade==='S'&&t.salesText?'见原文':'未披露';
+    const raw=t.salesText?`<div><span>${t.grade==='S'?'销量原文':'页面原文'}</span><b>${esc(t.salesText)}</b></div>`:'';
+    const unit=known(t.perJin)?'每斤 '+money(t.perJin):'所选规格标价';
+    return `<div class="oi-latest oi-buyer-facts">
+      ${record(t.priceBasis||'单件拼单价',money(t.price),unit)}
+      ${record('搜索展示价',money(t.listPrice),known(t.listPrice)?'可能对应其他规格':'搜索页未披露')}
+      ${record(t.grade==='S'?'规格销量下限':'规格销量',shown,t.grade==='S'?(t.period||'统计期未披露'):'不按整款销量分摊')}
+      </div>
+      <div class="oi-buyer-proof">
+        <div><span>优惠条件</span><b>${esc(text(t.conditions,'本次未显示'))}</b></div>
+        ${raw}
+        <small>单个账号单次核验。优惠仅适用于符合条件的订单，单件拼单标价不代表实际结算金额。</small>
+      </div>`;
+  }
   function track(t,metric){
     if(!t)return empty('没有匹配的对象','换个关键词或放宽筛选条件。');
     const range=known(t.priceMax)&&t.priceMax!==t.price;
     const change=numberedChange(t,range);
     const tabs=[['price','价格'],['sales','来源显示量'],['delta','已核日增量']].map(([k,label])=>
       `<button type="button" data-oi-metric="${k}" aria-pressed="${metric===k}">${label}</button>`).join('');
-    return `<div class="oi-line">${chip(grade(t),['A','B'].includes(t.grade)?'good':'')}<small>${esc(stamp(t.checked))}</small></div>
-      <h3>${esc(t.title)}</h3><p class="oi-sub">${esc([t.sku||'整款商品',t.source||source(t)].join(' · '))} ${external(t.url)}</p>
-      <div class="oi-latest">
+    const metrics=buyer(t)?buyerFacts(t):`<div class="oi-latest">
       ${record(t.channel==='wholesale'?'批发展示价':'展示价',price(t),change)}
       ${record(t.grade==='C'?'估算量':'来源显示量',sold(t,t),salesBasis(t))}
       ${record('已核日增量',t.salesLower?'—':sign(t.delta,n=>num(n,t.salesUnit?' '+t.salesUnit:'')),t.heat!=null?'热度 '+t.heat:'相邻两个采集日')}
-      </div>
-      <div class="oi-segment" role="group" aria-label="趋势指标">${tabs}</div>
-      ${graph(t,metric)}${daily(t)}${sameItem(t)}
+      </div>`;
+    const trend=buyer(t)?(dayPoints(t).length>1?'<b>规格拼单价走势</b>'+graph(t,'price'):''):
+      `<div class="oi-segment" role="group" aria-label="趋势指标">${tabs}</div>${graph(t,metric)}`;
+    return `<div class="oi-line">${chip(grade(t),['A','B'].includes(t.grade)?'good':t.grade==='S'?'warn':'')}<small>${esc(stamp(t.checked))}</small></div>
+      <h3>${esc(t.title)}</h3><p class="oi-sub">${esc([t.sku||(buyer(t)?'规格待核':'整款商品'),t.source||source(t)].join(' · '))} ${external(t)}</p>
+      ${metrics}${trend}${daily(t)}${sameItem(t)}
       ${t.action?'<p class="oi-advice">'+esc(t.action)+'</p>':''}${t.basis?'<small>'+esc(t.basis)+'</small>':''}`;
   }
   function numberedChange(t,range){
@@ -167,19 +203,24 @@
     return indexes.map(i=>{
       const t=d.tracks[i];
       return `<button type="button" class="oi-choice" data-oi-track="${i}" aria-pressed="${active===i}">
-        <span>${esc(t.title)}</span><small>${esc(t.sku||'整款商品')}</small>
-        <div><b>${esc(price(t))}</b><small>${esc(source(t))} · ${esc(text(t.grade))}</small></div>
+        <span>${esc(t.title)}</span><small>${esc(t.sku||(buyer(t)?'规格待核':'整款商品'))}</small>
+        <div><b>${esc(buyer(t)?money(t.price):price(t))}</b><small>${esc(source(t))} · ${esc(text(t.grade))}</small></div>
         </button>`;
     }).join('')||'<p class="oi-sub">未找到匹配的商品</p>';
   }
+  function trackOrder(tracks){
+    const priority=t=>!buyer(t)?4:(t.current===false?2:0)+(t.grade==='S'?0:1);
+    return tracks.map((_,i)=>i).sort((a,b)=>priority(tracks[a])-priority(tracks[b]));
+  }
   function firstTrack(d,indexes){
-    return indexes.find(i=>dayPoints(d.tracks[i]).filter(p=>known(p.price)||known(p.sales)&&!p.salesLower).length>1)
+    return indexes.find(i=>buyer(d.tracks[i]))
+      ??indexes.find(i=>dayPoints(d.tracks[i]).filter(p=>known(p.price)||known(p.sales)&&!p.salesLower).length>1)
       ??indexes.find(i=>d.tracks[i].comparable)??indexes[0];
   }
   function watch(d){
     const tracks=items(d.tracks);
     if(!tracks.length)return panel('同品追踪',empty('暂无可追踪的商品','店铺同步取得商品和货源快照后，价格与销量记录会出现在这里。'));
-    const indexes=tracks.map((_,i)=>i),active=firstTrack(d,indexes);
+    const indexes=trackOrder(tracks),active=firstTrack(d,indexes);
     const select=Object.entries(channels).map(([key,name])=>option(key,name)).join('');
     const filters=Object.entries(grades).map(([key,name])=>option(key,key+' · '+name)).join('');
     const toolbar=`<div class="oi-controls">
@@ -339,7 +380,7 @@
       const t=data[active];
       chosen.innerHTML=track(t,metric);
       chosen.dataset.oiSelected=t?String(active):'';
-      if(t)bindGraph(chosen,t,metric);
+      if(t)bindGraph(chosen,t,buyer(t)?'price':metric);
     }
     function matches(t){
       if(channel.value&&channel.value!==t.channel)return false;
@@ -347,10 +388,10 @@
       else if(scope.value==='comparable'){if(t.comparable!==true||t.channel!=='retail')return false}
       else if(scope.value==='history'){if(dayPoints(t).length<2)return false}
       else if(scope.value&&scope.value!==t.grade)return false;
-      return [t.title,t.sku,t.source,t.ownTitle,t.ownSpec].join(' ').toLowerCase().includes(term.value.trim().toLowerCase());
+      return [t.title,t.sku,t.source,t.ownTitle,t.ownSpec,t.conditions,t.salesText].join(' ').toLowerCase().includes(term.value.trim().toLowerCase());
     }
     function filter(){
-      const indexes=data.map((_,i)=>i).filter(i=>matches(data[i]));
+      const indexes=trackOrder(data).filter(i=>matches(data[i]));
       if(!indexes.includes(active))active=firstTrack(d,indexes);
       list.innerHTML=choices(d,indexes,active);
       root.querySelector('[data-oi-count]').textContent=indexes.length+' / '+data.length+' 个对象';

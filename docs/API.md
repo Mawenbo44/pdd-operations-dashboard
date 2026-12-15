@@ -263,3 +263,5 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 - `tracks` 最多 240 个对象，优先展示当日有效样本。`points` 按北京时间排列。价格和变化量为整数分。未知量为 `null`，销量须同时解释 `grade`、`period`、`salesUnit` 和 `salesLower`。`alerts`、`advice`、`gaps` 分列价格提醒、复核建议和缺口。
 - `validation.coverage` 是本店已核成交覆盖。`history` 为历史份额验证，`reviews` 为事后评价构成对照。各自提供 `windows`、`groups`、`rows` 和均分基线。明细仅列绝对误差最大的 100 个规格与窗口组合，指标使用全样本。`headToHead` 限定两种方法共同覆盖的同款同周。WAPE 为比值，MAE 为件数。无有效分母时相应比值为 `null`。
 - 只返回商品规格和统计结果，不返回买家信息、订单号、评价正文或授权配置。
+
+买家端实测渠道使用 `channel=buyer` 和 `summary.buyer`。其中 `price` 是核实选中规格的一件拼单展示价，`listPrice` 为搜索页展示价，`perJin` 为可换算时的每斤价格。三项均为整数分。`conditions` 为观察时的优惠条件，`salesText` 为规格选项销量原文。S 级只表示有归属的下限，D 级买家样本没有可信销量。两者的 `delta` 均为空，`comparable` 均为假。
