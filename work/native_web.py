@@ -124,7 +124,9 @@ class Gateway(BaseHTTPRequestHandler):
         if self.command=='GET' and path in ('/desk/desk.webmanifest','/desk/desk-180.png','/desk/desk-192.png','/desk/desk-512.png'):
             mime='image/png' if path.endswith('.png') else 'application/manifest+json; charset=utf-8'
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),mime)
-        if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css'):
+        if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css',
+                                             '/desk/ops.js','/desk/ops.css','/desk/ops_art.js','/desk/ops_art.css',
+                                             '/desk/ops_market.js','/desk/ops_market.css'):
             suffix=path.rsplit('.',1)[1]
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
@@ -139,6 +141,30 @@ class Gateway(BaseHTTPRequestHandler):
             except (ValueError,KeyError):
                 return self.send_error(400)
             return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
+        if path=='/desk/v1/operations':
+            import ops_center
+            mime='application/json; charset=utf-8'
+            try:
+                if self.command=='GET':
+                    q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                    if set(q)-{'shop','qty','view'} or any(len(v)!=1 for v in q.values()):raise ValueError()
+                    result=ops_center.dashboard(accounts.BASE,workspace,q['shop'][0],int(q.get('qty',['1'])[0]),
+                                                q.get('view',['all'])[0])
+                elif (self.command=='POST' and role!='viewer' and self.headers.get('Origin')==ORIGIN
+                      and self.headers.get('X-Dashboard')=='sync' and self.headers.get_content_type()=='application/json'):
+                    length=int(self.headers.get('Content-Length','0'))
+                    if not 0<length<=65536:return self.send_error(413)
+                    body=json.loads(self.rfile.read(length))
+                    if not isinstance(body,dict):raise ValueError()
+                    result=ops_center.perform(accounts.BASE,workspace,role,body)
+                else:return self.send_error(403)
+                return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),mime)
+            except PermissionError:return self.send_error(403)
+            except (KeyError,IndexError,ValueError,TypeError,RecursionError,OverflowError) as exc:
+                msg=str(exc) if isinstance(exc,ops_center.Invalid) else '请核对操作参数或稍后重试'
+                return self.send(400,json.dumps(dict(error=msg)),mime)
+            except LookupError:return self.send_error(404)
+            except (sqlite3.Error,OSError):return self.send_error(503)
         if path=='/desk/v1/action':
             if (self.command!='POST' or role=='viewer' or self.headers.get('Origin')!=ORIGIN
                     or self.headers.get('X-Dashboard')!='sync'):
@@ -242,6 +268,15 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(404)
         key, endpoint = match.groups()
         post = self.command == "POST"
+        if endpoint=='/operations/review':
+            if (not post or public or role!='owner' or self.headers.get('X-Pdd-Schedule')!='1'
+                or self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync'):
+                return self.send_error(403)
+            try:
+                import ops_center
+                count=ops_center.scheduled(accounts.BASE,accounts.get(key)['workspace'],key)
+                return self.send(200,json.dumps(dict(updated=count)),'application/json')
+            except (ValueError,LookupError,OSError,sqlite3.Error):return self.send_error(503)
         scheduled = (not public and self.headers.get('X-Pdd-Schedule')=='1'
                      and endpoint in ('/status','/sync/full','/sync/repair','/sync/review'))
         if not scheduled and not accounts.belongs(key,workspace):

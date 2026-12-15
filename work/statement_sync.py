@@ -33,7 +33,7 @@ def download(page,button,suffix,folder,*,keyboard=False):
 MMS='mms.pinduoduo.com'
 ADS='yingxiao.pinduoduo.com'
 CASH='cashier.pinduoduo.com'
-MENU_HOSTS={'推广账户':(ADS,), '推广报表':(MMS,ADS),
+MENU_HOSTS={'推广账户':(ADS,), '推广报表':(MMS,ADS), '批发采购':('pifa.pinduoduo.com',),
             '对账中心':(MMS,CASH), '资金中心':(MMS,CASH), '保证金':(MMS,CASH)}
 
 

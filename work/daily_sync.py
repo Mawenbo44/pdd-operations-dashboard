@@ -54,6 +54,14 @@ def refresh(key, repair=False):
     return 'timeout'
 
 
+def post_review(key,status):
+    if status in ('ok','partial') and (account_manager.BASE/key/'operations.db').is_file():
+        try:
+            request(key,'/operations/review')
+        except (OSError,ValueError):
+            print('商品运营复查暂不可用，保留已同步的报表',flush=True)
+
+
 def main():
     now=dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
     repair='review' if '--review' in sys.argv else now.hour==11
@@ -71,6 +79,7 @@ def main():
         except (ValueError,KeyError,OSError):
             status='error'
         print('店铺序号',index,status,flush=True)
+        post_review(row['id'],status)
         if status=='busy':skipped.append((index,row['id']))
         if status not in ('ok','partial','busy'):
             failed=True
@@ -84,6 +93,7 @@ def main():
             except (ValueError,KeyError,OSError):
                 status='error'
             print('忙碌店铺复查',index,status,flush=True)
+            post_review(key,status)
             if status not in ('ok','partial'):failed=True
     if now.hour==11 and repair!='review':
         import market_reference

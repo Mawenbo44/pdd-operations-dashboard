@@ -236,3 +236,21 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 ## 退款完成日与资金扣账日
 
 单店概览的 `days[].refundTiming` 用于解释跨期退款。返回空数组表示该日期没有跨日扣款，返回 `null` 表示暂不能完成逐笔核对。数组按售后完成日 `completed` 和资金扣账日 `posted` 合并，金额 `principal` 和 `coupon` 以分计，`principalCount` 和 `couponCount` 统计各自的流水条数。条目同时出现在取数窗口内的两个相关日期。计算选定期间的期前扣款只取扣账日一侧，计算期后扣款只取完成日一侧。跨日但两端均落在选定期间内的记录不调整期间总额。该字段不返回订单号或流水号。
+
+## 商品运营 v1
+
+`GET /desk/v1/operations?shop=<登记编号>&qty=1&view=all` 返回登录空间内一家就绪店铺的快照。数量为 1 至 1000000 件。view 可选 all、market、supply、studio、drafts、tasks、trials。market、trials、all 复算选品与测款，supply、market、all 读取批发快照。GET 不启动采集、模型或发布。金额为整数分，比例为基点，业务日按北京时间，缺项为 null。多店页面逐店请求并披露失败店。
+
+`POST /desk/v1/operations` 为同源 JSON，请求头含 `X-Dashboard: sync`。请求带 shop、mall（平台店铺号字符串）、op 和 32 位小写十六进制 nonce。单次上限 64 KiB。同一店铺相同 nonce 和相同请求返回记录编号和原状态，参数变化会拒绝。拒绝未授权或失效店铺。切店后不应复用旧草稿。
+
+| 操作 | 参数与作用 |
+| --- | --- |
+| estimate / draft | input 传商品和价格参数，catId、specId、templateId 为平台编号，singlePrice 为单买价，image 为正式首图 URL。estimate 仅预览。draft 可指定 ai 布尔值 |
+| offer / archive / restore | offer 对象提交供应商、产品、规格、采购价、起订量、运费、交期、来源、有效期与核实标志。归档及恢复按 id |
+| task / trial / feedback | 任务传 title、amount、detail。测款传 title、amount、goodsId、start、targetBps。反馈传试验 id、verdict 和 note |
+| budget / scan / finish | limit 和 auto 控制每日任务审批额度和自动复核。scan 生成本地复核任务。finish 记录任务 id 和 result |
+| rehearse / check / request / discard | 按草稿 id 申请演练、在线核验、申请正式上架或撤销 |
+| approve / reject | 任务使用 id。草稿另传 kind=draft 和本次 approval。驳回需 reason。approve 仅能批准普通任务或演练 |
+| confirm / review | 真实提交必须有 id、approval、fingerprint 和含店铺号的 confirmation。review 按 id 读取已保存的回执 |
+
+viewer 只读。operator 可试算、制作、提交报价和申请、登记执行与反馈。预算、归档与恢复、复核扫描、审批、正式发布和平台查询限 owner。内部 `POST /shop/<登记编号>/operations/review` 只接受本机调度，外部网关不可调用。

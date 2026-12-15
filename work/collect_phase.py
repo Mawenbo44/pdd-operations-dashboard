@@ -17,6 +17,7 @@ import promotion_goods
 import trade_display
 import receivable_check
 import competition
+import ops_sourcing
 import refund_backfill
 
 
@@ -76,6 +77,10 @@ def run():
             competition.collect(folder,cdp,mid,port)
         except Exception:
             ledger.mark(folder,mid,'competition','error','平台机会商品暂不可用，保留上次快照。')
+        try:
+            ops_sourcing.collect(folder,cdp,mid,port)
+        except Exception:
+            ledger.mark(folder,mid,'wholesale','error','批发采购暂不可用，保留上次有效快照。')
     finally:
         cdp.close()
     if failed:return 1

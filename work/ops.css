@@ -1,0 +1,50 @@
+#toolbar.op-page .tools{display:none}
+.op-root,.op-stack{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
+.op-root :is(h2,h3,p,b,small,span,li){overflow-wrap:anywhere}
+.op-switch,.op-controls,.op-line,.op-switch label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.op-switch,.op-line{justify-content:space-between}
+.op-switch .tabs{margin:0;max-width:100%;background:white;border-radius:12px;padding:6px;border:1px solid var(--line);display:flex;gap:3px;overflow:auto}
+.op-switch .tabs button{min-height:34px;font-weight:550}
+.op-switch .tabs button.active{color:white;background:var(--green)}
+.op-switch label{color:var(--sub);font-size:13px;max-width:100%}
+.op-switch select{max-width:min(40vw,270px);color:var(--ink);font-weight:600}
+.op-split{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:16px;align-items:start}
+.op-section{min-width:0;padding:20px}
+.op-section .paneltop{gap:10px;margin-bottom:14px}
+.op-section p,#opApproval p,.op-stack>p{font-size:13px;color:var(--sub);line-height:1.75}
+.op-section p+p,.op-section p+.op-fields,.op-section .op-controls,.op-result h3,.op-result details{margin-top:12px}
+.op-section .op-controls:empty{display:none}
+.op-section h2{flex:1;min-width:140px}
+.op-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px;align-items:end}
+.op-field{display:grid;min-width:0;font-size:13px;color:var(--sub);gap:5px}
+.op-field :is(input,textarea,select){width:100%;display:block;color:var(--ink);border-radius:8px;padding:9px 10px;font:inherit;min-width:0}
+.op-field textarea{resize:vertical;border:1px solid #dbe2e8}
+.op-field textarea:focus-visible{outline:3px solid #70cbb8}
+.op-wide{grid-column:1/-1}
+.op-multi{display:flex;gap:8px;align-items:center;font-size:13px}
+.op-multi input{min-height:0;accent-color:var(--green);width:16px;height:16px}
+.op-controls{align-items:flex-end}
+.op-controls label:not(.op-field){display:flex;align-items:center;min-height:39px;font-size:13px;gap:5px}
+.op-controls input[type=checkbox]{min-height:0;width:16px;height:16px;accent-color:var(--green)}
+.op-controls button,.op-fields button{min-height:39px}
+.op-tag{display:inline-block;padding:4px 9px;border-radius:6px;background:var(--greenlight);color:var(--green);font-size:12px;font-weight:600}
+.op-tag.op-bad{background:#fff1df;color:var(--orange)}
+.op-result h3{font-size:17px;margin-bottom:10px}
+.op-numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#f3f8f7;border-radius:10px;margin:16px 0;gap:16px;padding:16px}
+.op-numbers span{display:grid;gap:3px;color:var(--sub);font-size:12px}
+.op-numbers b{font-size:clamp(15px,1.15vw,18px);color:var(--ink)}
+.op-notes{color:var(--sub);font-size:13px;padding-left:18px;line-height:1.8}
+.op-more{border-top:1px solid var(--line);padding:12px 0 0;margin:12px 0}
+.op-more summary{cursor:pointer;color:var(--green);font-weight:550;font-size:13px}
+.op-more[open] summary{margin-bottom:12px}
+.op-shop{width:100%;margin-top:10px;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px;text-align:left}
+.op-shop span{font-size:13px;color:var(--sub)}
+.op-shop.selected{border-color:#88bfaf;background:#f2faf8}
+.op-item+.op-item{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.op-item p{margin-top:6px}
+.op-advice{border-left:3px solid var(--green);padding:10px 14px;background:#f3f8f7}
+.op-feedback{margin-top:18px}
+#opApproval .op-controls{justify-content:flex-end}
+@media(max-width:1120px){.op-split{grid-template-columns:minmax(0,1fr)}.op-switch .tabs{width:100%}}
+@media(max-width:650px){.op-root,.op-stack,.op-split{gap:12px}.op-section{padding:14px}.op-switch{flex-direction:column-reverse;align-items:start}.op-switch select{max-width:60vw}.op-controls button{flex:1 1 auto}.op-numbers{gap:10px;padding:12px}.op-numbers b{font-size:14px}.op-section .op-controls{gap:6px}.op-shop{display:grid;grid-template-columns:1fr}.op-fields{gap:10px}.op-field :is(input,select){padding:7px}.op-section h2{font-size:15px}.op-switch .tabs{flex-wrap:nowrap}.op-section p{font-size:12px}}
+@media(max-width:370px){.op-fields{grid-template-columns:minmax(0,1fr)}.op-numbers{grid-template-columns:1fr 1fr}}

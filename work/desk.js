@@ -24,13 +24,14 @@ const paths={
 const icon=k=>' <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>';
 const palettes=[['#067568','#dcf2eb'],['#456ecd','#eaf0ff'],['#9b631c','#fff1db'],['#b34c51','#fce9e9'],['#7054b5','#efeafa']];
 const menu=[
- ['经营概览',[['home','经营总览','home'],['decisions','经营决策','check'],['compare','多店对比','chart']]],
+ ['经营概览',[['home','经营总览','home'],['decisions','经营决策','check'],['operator','商品运营','box'],['compare','多店对比','chart']]],
  ['经营分析',[['sales','交易订单','file'],['products','商品与 SKU','box'],['traffic','流量分析','flow'],['ads','推广分析','ad'],['returns','售后分析','back']]],
  ['财务管理',[['funds','资金结算','wallet'],['profit','利润分析','money'],['costs','成本管理','box']]],
  ['系统管理',[['health','数据健康','check'],['tasks','同步记录','sync']]]
 ];
 const pages=Object.fromEntries(menu.flatMap(([_,links])=>links.map(([id,name])=>[id,name])));
 const tabs={
+ operator:{market:'选品与同行',supply:'货源比价',studio:'AI 商品制作',drafts:'上架与审核',tasks:'多店任务',trials:'测款与复盘'},
  costs:{catalog:'商品成本',missing:'待录入成本',orders:'订单成本',history:'变更记录',upload:'批量导入'},
  compare:{comparison:'店铺对比',vsPrior:'环比变化',quietAds:'有消耗无净成交',negative:'负余额日'},
  sales:{dailySales:'交易日报',payments:'支付与成团核对',items:'订单明细',changes:'订单状态变化'},
@@ -611,7 +612,8 @@ function dayBanner(a){
 function comparison(a,prev){
  const tab=state.tab;
  const options=tabs.compare;
- const tabsView='<div class="tabs" aria-label="对比维度">'+Object.entries(options).map(([k,v])=>`<button class="${tab===k?'active':''}" data-go="compare" data-tab="${k}">${v}</button>`).join('')+'</div>';
+ const tabsView='<div class="tabs" aria-label="对比维度">'+Object.entries(options).map(([k,v])=>`<button class="${tab===k?'active':''}" data-go="compare" data-tab="${k}">${v}</button>`).join('')+
+  '<a class="btn" href="'+esc(href('operator','market'))+'#op-match">同行与相近 SKU</a></div>';
  const begin=shift(state.lo,-period().length),end=shift(state.lo,-1);
  const explain={
   comparison:'各店按同一日期范围比较。点击一行查看该店交易日报。',
@@ -711,21 +713,27 @@ function focusTab(v){
 async function render(){
  const ticket=seq+1;
  await renderPage();
- if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk)return;
+ if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator')return;
  if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
 }
 async function renderPage(){
+ window.OpsArt?.destroy();
  const nonce=++seq,tab=state.tab,page=state.page,v=$('view');
  $('askOpen').disabled=state.noAccess||!chosen().length;
  if(chartObserver)chartObserver.disconnect();
  navigation();
  $('nav').querySelector('[data-go="costs"]').hidden=state.role!=='owner';
  $('toolbar').classList.toggle('costpage',page==='costs');
+ $('toolbar').classList.toggle('op-page',page==='operator');
  if(!chosen().length||state.noAccess){
   $('info').replaceChildren();
   const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
   v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
   return
+ }
+ if(page==='operator'){
+  $('info').replaceChildren();
+  return window.OpsDesk.mount(nonce)
  }
  if(page==='costs'){
   $('info').replaceChildren();

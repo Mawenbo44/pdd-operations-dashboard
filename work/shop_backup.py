@@ -14,7 +14,7 @@ import zipfile
 import account_manager as am
 from business_ledger import TZ
 
-FILES=('pdd.db','collection.db','incremental-v1.json','incremental-status.json','sync-status.json','jobs.db','aftercare.db','decisions.db')
+FILES=('pdd.db','collection.db','incremental-v1.json','incremental-status.json','sync-status.json','jobs.db','aftercare.db','decisions.db','operations.db')
 ROOT=am.ROOT.parent/'shop-snapshots'
 FORMAT='store-snapshot-v1'
 STORE_ID=re.compile('[a-f0-9]{32}')
@@ -58,6 +58,10 @@ def validate_dir(root,manifest):
     check(ready==manifest['shops'],'注册表与店铺清单不一致')
     for key,mid in ready.items():
         check(STORE_ID.fullmatch(key) and str(mid).isdigit(),'店铺标识错误')
+        if key+'/operations.db' in manifest['files']:
+            with closing(database(root/key/'operations.db')) as db:
+                seen={str(x[0]) for x in db.execute('select mid from items union select mid from journal')}
+                check(not seen or seen=={str(mid)},'商品运营数据归属不一致')
         for name,table,field in [('pdd.db','detail_daily','mall_id'),('collection.db','source_days','mid')]:
             check(key+'/'+name in manifest['files'],'缺少已绑定店铺账簿')
             with closing(database(root/key/name)) as db:

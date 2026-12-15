@@ -196,7 +196,8 @@ window.DecisionDesk=(()=>{
   const row=cols=>'<tr>'+cols.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>';
   const grid=(head,body)=>'<div class="dc-ledger"><table><thead><tr>'+head.map(x=>'<th scope="col">'+x+'</th>').join('')+
     '</tr></thead><tbody>'+body+'</tbody></table></div>';
-  const intro='<p class="dc-when">'+esc(c.label)+' · 采集 '+esc(stamp)+'</p><h3>'+esc(c.fact)+'</h3>';
+  const intro='<p class="dc-when">'+esc(c.label)+' · 采集 '+esc(stamp)+'</p><h3>'+esc(c.fact)+'</h3>'+
+   (c.shop?'<a class="btn" href="'+esc(href('operator','market',{ids:[c.shop]}))+'#op-match">对比相近规格与已售件数</a>':'');
   if(!p.rows?.length)return dialog(c.name,intro+'<p>'+esc(c.action)+'</p>');
   if(c.peer){
    const metrics={uv:'访客数',pv:'浏览量',cfmUvRto:'成交转化率'},order=['uv','pv','cfmUvRto'];
