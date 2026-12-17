@@ -156,14 +156,23 @@ function revealReport(){
 }
 function go(page,tab='',patch={}){
  const jump=!!patch.view||!!tab&&((page===state.page&&state.tab!==tab)||$('dialog').open||!!patch.ids);
- $('dialog').close();hideMenus();history.pushState({},'',href(page,tab,patch)+(jump?'#report':''));
- params();const ticket=seq+1,done=render();
- if(jump)done.then(()=>{if(seq===ticket)revealReport()});else window.scrollTo(0,0)
+ const url=href(page,tab,patch)+(jump?'#report':'');
+ $('dialog').close();hideMenus();
+ const navigate=()=>{
+  history.pushState({},'',url);
+  params();const ticket=seq+1,done=render();
+  if(jump)done.then(()=>{if(seq===ticket)revealReport()});else window.scrollTo(0,0)
+ };
+ // A scoped drill-down must retire the previous rows synchronously. The new
+ // report animates in place after scrolling, without snapshotting stale data.
+ if(jump){window.DeskMotion?.cancel();navigate()}
+ else if(window.DeskMotion)DeskMotion.route(page,navigate);
+ else navigate()
 }
 function hideMenus(){
  $('shopmenu').hidden=$('datemenu').hidden=$('shade').hidden=true;
  for(const key of ['shop','dateBtn'])$(key).setAttribute('aria-expanded','false');
- document.body.classList.remove('menu')
+ document.body.classList.remove('menu');window.DeskMotion?.rail()
 }
 function dateSpans(){
  const t=today(),y=shift(t,-1),m=t.slice(0,8)+'01',last=shift(m,-1);
@@ -171,7 +180,8 @@ function dateSpans(){
 }
 function navigation(){
  $('nav').innerHTML=menu.map(([group,items])=>`<div class="group">${group}</div>`+items.map(([key,label,ic])=>`<a class="navlink ${state.page===key?'current':''}" ${state.page===key?'aria-current="page"':''} href="${esc(href(key))}" data-go="${key}">${icon(ic)}${label}</a>`).join('')).join('');
- $('title').textContent=$('crumb').textContent=pages[state.page];document.title=pages[state.page]+' ｜ 店账';
+ const heading=state.tab==='orderchecks'?'逐单对账':state.page==='compare'?'多店分析':pages[state.page];
+ $('title').textContent=$('crumb').textContent=heading;document.title=heading+' ｜ 店账';
  const sel=chosen();
  $('shop').innerHTML=icon('store')+'<span>'+esc(state.noAccess?'请重选店铺':sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
  $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row">${state.role==='owner'?'<a href="/accounts/manage">管理店铺</a>':'<span></span>'}<button id="shopsDone" class="primary">应用</button></div>`;
@@ -196,6 +206,15 @@ function metrics(keys,cur,prev){
   else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
   let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):k==='profit'?'待核算':'待补齐';
   if(type==='money')value=value.replace('¥','<span class="unit">¥</span>');
+  if(state.page==='home'&&i===0&&ok(v)){
+   // Reveal the actual digits in sequence. Never count through made-up amounts.
+   let n=0;
+   value=value.replace(/\.(\d{2})$/,'<span class="fraction">.$1</span>')
+              .replace(/\d/g,d=>`<span class="reel" style="--i:${n++}">${d}</span>`);
+   if(state.hi<today()&&ok(prior)&&prior!==0&&v!==prior){
+    change+='　'+(v>prior?'+':'−')+money(Math.abs(v-prior))
+   }
+  }
   return `<button class="kpi" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile" style="background:${bg};color:${fg}">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
  }).join('')+'</div>'
 }
@@ -203,15 +222,17 @@ function metrics(keys,cur,prev){
 function trendPanel(){
  if(state.page==='compare'){
   const choices=['income','gmv','orders','spend','success','uv','profit'];
-  return panel('各店趋势','<div class="legend shops" id="legend"></div><div class="plot"><canvas id="chart" aria-label="各店趋势，方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>',
-    '<select id="trend" aria-label="对比指标">'+choices.map(k=>`<option value="${k}">${measures[k][0]}</option>`).join('')+'</select>')
+  return panel('各店趋势','<div id="chartTotal" hidden></div><div class="legend shops" id="legend"></div><div class="plot"><canvas id="chart" aria-label="各店趋势，方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>',
+    '<select id="trend" aria-label="对比指标"><option value="periodGmv">支付金额 · 对比上期</option><optgroup label="各店趋势">'+choices.map(k=>`<option value="${k}">${measures[k][0]}</option>`).join('')+'</optgroup></select>')
  }
  return panel('经营趋势',`<div class="legend" id="legend"></div><div class="plot"><canvas id="chart" aria-label="每日经营趋势，可用方向键查看日期" tabindex="0"></canvas><div class="tip" id="tip" hidden></div></div><div class="caption" id="range"></div>`,`<select id="trend" aria-label="趋势指标">${[['income,spend','实收与推广'],['adNet,spend','推广净交易额与花费'],['gmv,success','支付与退款'],['orders','支付单数'],['uv,pv','访客与浏览'],['profit','经营利润'],['cash','货款到账']].map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>`)
 }
 function mountTrend(){
  const c=$('chart');if(!c)return;
- const end=state.hi,start=state.hi===state.lo?[shift(end,-13),shift(today(),-89)].sort().at(-1):state.lo;
- const labels=days(start,end),totalValues=labels.map(d=>summary(chosen(),d,d));
+ const end=state.hi;
+ const startDate=span=>state.hi===state.lo?[shift(end,1-span),shift(today(),-89)].sort().at(-1):state.lo;
+ let labels=days(startDate(14),end);
+ const totalValues=labels.map(d=>summary(chosen(),d,d));
  const multi=state.page==='compare',stores=chosen(),sets=stores.slice(0,5).map(s=>[s.label,[s]]);
  if(stores.length>5)sets.push(['其余 '+(stores.length-5)+' 家',stores.slice(5)]);
  const storeValues=multi?labels.map(d=>sets.map(([,shops])=>summary(shops,d,d))):null;
@@ -223,13 +244,40 @@ function mountTrend(){
  if(state.page==='funds')sel.value='cash';
  if(state.page==='sales')sel.value=ok(totalValues.at(-1).gmv)?'gmv,success':'orders';
  if((state.page==='home'||multi)&&totalValues.some(d=>!ok(d.income)&&ok(d.gmv)))sel.value=multi?'gmv':'gmv,success';
+ // Compare equal windows using the existing daily summaries. Missing stores or
+ // days invalidate the total and break the line, including outside the 90-day window.
+ let periods;
+ if(multi){
+  const span=days(startDate(30),end);
+  const prior=span.map(d=>shift(d,-span.length));
+  const paid=day=>summary(stores,day,day).gmv;
+  periods=span.map((d,i)=>[paid(d),paid(prior[i])]);
+  const total=sum(periods.map(v=>v[0])),before=sum(periods.map(v=>v[1]));
+  const change=end<today()&&ok(total)&&before>0?(total-before)/before:null;
+  const delta=ok(change)?`<span class="${change<0?'loss':'good'}">${change>0?'+':''}${fmt(change,'percent')}</span>`:'';
+  $('chartTotal').innerHTML=`<b>${ok(total)?money(total):'待补齐'}</b>${delta}`;
+  sel.value=ok(total)&&ok(before)&&end<today()?'periodGmv':totalValues.some(d=>ok(d.income))?'income':'gmv';
+ }
+ function configure(){
+  if(!multi)return;
+  const compare=sel.value==='periodGmv';
+  labels=days(startDate(compare?30:14),end);
+  c.closest('.split').classList.toggle('period-chart',compare);
+  $('chartTotal').hidden=!compare;
+  const title=compare?'支付金额 · '+labels.length+' 天':'各店趋势';
+  c.closest('.panel').querySelector('h2').textContent=title;
+  c.setAttribute('aria-label',title+'，方向键查看日期')
+ }
+ configure();
  function draw(){
   w=c.parentElement.clientWidth;h=c.parentElement.clientHeight;
   if(!w||!h)return;
   const dpr=window.devicePixelRatio||1;c.width=w*dpr;c.height=h*dpr;g.scale(dpr,dpr);
-  const keys=multi?sets.map((_,i)=>i):sel.value.split(','),moneyAxis=measures[sel.value.split(',')[0]][2]==='money';
-  const title=k=>esc(multi?sets[k][0]:measures[k][0]),color=i=>palettes[i]?.[0]||'#78899c';
-  const values=multi?storeValues.map(arr=>arr.map(v=>v[sel.value])):totalValues;
+  const compare=sel.value==='periodGmv',start=labels[0],metric=compare?'gmv':sel.value;
+  const keys=compare?[0,1]:multi?sets.map((_,i)=>i):metric.split(','),moneyAxis=measures[metric.split(',')[0]][2]==='money';
+  const title=k=>compare?k?'上期':'本期':esc(multi?sets[k][0]:measures[k][0]);
+  const color=i=>compare?['#008e80','#8da3b9'][i]:palettes[i]?.[0]||'#78899c';
+  const values=compare?periods:multi?storeValues.map(arr=>arr.map(v=>v[metric])):totalValues;
   const nums=values.flatMap(v=>keys.map(k=>v[k])).filter(ok);
   const min=Math.min(0,...nums),max=Math.max(0,...nums),extent=max-min||1;
   const unit=10**Math.floor(Math.log10(extent/4)),step=Math.max(moneyAxis?1:1,Math.ceil(extent/4/unit)*unit);
@@ -239,7 +287,7 @@ function mountTrend(){
   const ylabel=v=>compact(v/(moneyAxis?100:1));
   g.font='11px system-ui';left=Math.max(37,...Array.from({length:count+1},(_,i)=>g.measureText(ylabel(base+step*i)).width+13));
   const inner=w-left-20,x=i=>left+(labels.length===1?inner/2:inner*i/(labels.length-1)),y=n=>h-30-(n-base)/(cap-base)*(h-53);
-  $('legend').innerHTML=keys.map((k,i)=>`<span><i class="dotkey" style="background:${color(i)}"></i>${title(k)}</span>`).join('')+`<span>${moneyAxis?'单位 元':''}</span>`;
+  $('legend').innerHTML=keys.map((k,i)=>`<span><i class="dotkey" style="background:${color(i)}"></i>${title(k)}${compare&&i?' '+shift(start,-labels.length)+' 至 '+shift(start,-1):''}</span>`).join('')+`<span>${moneyAxis?'单位 元':''}</span>`;
   $('range').textContent=start+' 至 '+end+'　缺失数据留空'+(state.lo===state.hi?'，单日筛选展示截至当日的近期趋势':'');
   for(let i=0;i<=count;i++){
    const v=base+step*i,p=y(v);g.textAlign='right';g.fillStyle='#7a899a';g.fillText(ylabel(v),left-9,p+3);g.beginPath();g.setLineDash(v?[3,3]:[]);g.strokeStyle='#e5ebef';g.moveTo(left,p);g.lineTo(w-20,p);g.stroke()
@@ -252,27 +300,53 @@ function mountTrend(){
    const col=color(idx);let run=[];
    const paint=()=>{
     if(!run.length)return;
-    g.beginPath();run.forEach((i,j)=>j?g.lineTo(x(i),y(values[i][k])):g.moveTo(x(i),y(values[i][k])));
-    g.strokeStyle=col;g.lineWidth=2.25;g.lineJoin='round';g.stroke();
-    if(!multi&&idx===0&&run.length>1){
-     const grad=g.createLinearGradient(0,10,0,h-27);grad.addColorStop(0,col+'2b');grad.addColorStop(1,col+'02');g.lineTo(x(run.at(-1)),y(0));g.lineTo(x(run[0]),y(0));g.closePath();g.fillStyle=grad;g.fill()
+    g.beginPath();g.moveTo(x(run[0]),y(values[run[0]][k]));
+    for(let j=1;j<run.length;j++){
+     const i=run[j],before=run[j-1],dx=(x(i)-x(before))*.33;
+     const point=n=>y(values[run[n]][k]);
+     // Limit the tangent on both sides of a sample to avoid overshooting extrema.
+     const slope=n=>{
+      if(n===0||n===run.length-1)return 0;
+      const a=point(n)-point(n-1),b=point(n+1)-point(n);
+      return a*b<=0?0:2*a*b/(a+b)/3
+     };
+     g.bezierCurveTo(x(before)+dx,point(j-1)+slope(j-1),x(i)-dx,point(j)-slope(j),x(i),point(j))
     }
-    for(const i of run)if(i===active||run.length===1||labels.length<=15){
+    g.strokeStyle=col;g.lineWidth=compare?idx?1.7:3:2.25;g.lineJoin='round';
+    if(compare&&idx)g.setLineDash([5,5]);
+    g.stroke();g.setLineDash([]);
+    if(idx===0&&run.length>1){
+     const grad=g.createLinearGradient(0,10,0,h-27);grad.addColorStop(0,col+(compare?'55':'2b'));grad.addColorStop(1,col+'02');g.lineTo(x(run.at(-1)),y(0));g.lineTo(x(run[0]),y(0));g.closePath();g.fillStyle=grad;g.fill()
+    }
+    for(const i of run)if(i===active||i===run.at(-1)||i===run[0]||labels.length<=7){
      g.beginPath();g.fillStyle='white';g.arc(x(i),y(values[i][k]),i===active?4:2.6,0,2*Math.PI);g.fill();g.stroke()
     }run=[];
    };
    values.forEach((v,i)=>ok(v[k])?run.push(i):paint());paint()
   });
+  if(compare&&active<0&&w>490){
+   const peak=Math.max(...values.map(v=>v[0]).filter(ok));
+   const i=values.findIndex(v=>v[0]===peak);
+   if(i>=0){
+    const label=labels[i].slice(5).replace('-','/')+'  '+money(peak);
+    const px=x(i),py=y(peak);
+    g.beginPath();g.arc(px,py,9,0,2*Math.PI);g.fillStyle='#00ad9826';g.fill();
+    g.beginPath();g.arc(px,py,4,0,2*Math.PI);g.fillStyle=color(0);g.fill();g.strokeStyle='white';g.stroke();
+    g.font='12px Inter, system-ui';g.fillStyle='#007d72';
+    const pad=g.measureText(label).width/2;
+    g.fillText(label,Math.min(w-pad-8,Math.max(left+pad,px)),py-13)
+   }
+  }
   if(active>=0){
    g.strokeStyle='#98a9b9';g.lineWidth=1;g.setLineDash([3,4]);g.beginPath();g.moveTo(x(active),10);g.lineTo(x(active),h-30);g.stroke();
-   tip.innerHTML=esc(labels[active])+keys.map(k=>'<br>'+title(k)+'　'+fmt(values[active][k],measures[multi?sel.value:k][2])).join('');
+   tip.innerHTML=esc(labels[active])+keys.map(k=>'<br>'+title(k)+(compare&&k?' '+shift(labels[active],-labels.length):'')+'　'+fmt(values[active][k],measures[multi?metric:k][2])).join('');
    tip.hidden=false;tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,x(active)+10+tip.offsetWidth>w?x(active)-tip.offsetWidth-12:x(active)+12))+'px';tip.style.top='14px'
   }else tip.hidden=true
  }
  c.onpointermove=e=>{active=Math.max(0,Math.min(labels.length-1,Math.round((e.offsetX-left)/Math.max(1,w-left-20)*(labels.length-1))));draw()};
  c.onpointerleave=()=>{active=-1;draw()};
  c.onkeydown=e=>{if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();active=Math.max(0,Math.min(labels.length-1,active+(e.key==='ArrowRight'?1:-1)));draw()}};
- c.onblur=()=>{active=-1;draw()};sel.onchange=draw;chartObserver=new ResizeObserver(draw);chartObserver.observe(c.parentElement);draw()
+ c.onblur=()=>{active=-1;draw()};sel.onchange=()=>{active=-1;configure();draw();window.DeskMotion?.plot(c)};window.DeskMotion?.plot(c);chartObserver=new ResizeObserver(draw);chartObserver.observe(c.parentElement);draw()
 }
 function bars(list,style='money'){
  const max=Math.max(0,...list.map(r=>r[1]).filter(ok));
@@ -490,7 +564,7 @@ function renderTable(fields,list,onrow,initial=''){
   $('heads').innerHTML='<tr>'+fields.map(({t:title,kind},j)=>`<th${detailColumn[j]} class="${kind==='text'?'left':''}" aria-sort="${t.sort===j?t.asc?'ascending':'descending':'none'}"><button data-sort="${j}">${esc(title)}<span class="faint">${t.sort===j?t.asc?'↑':'↓':'↕'}</span></button></th>`).join('')+'</tr>';
   const max=Math.ceil(t.rows.length/size)||1;t.page=Math.min(max-1,Math.max(0,t.page));
   const offset=t.page*size;
-  $('body').innerHTML=t.rows.slice(offset,offset+size).map(({cells},i)=>`<tr data-row="${i+offset}" tabindex="0">`+fields.map(({kind,t:name},j)=>{
+  $('body').innerHTML=t.rows.slice(offset,offset+size).map(({cells},i)=>`<tr data-row="${i+offset}" tabindex="0"${checks?' aria-expanded="false"':''}>`+fields.map(({kind,t:name},j)=>{
    const v=cells[j],title=display(v,kind),special=/状态|核验结果|核算进度/.test(name)&&title.length<14;
    const mobile=analysisTabs.has(state.tab)?' data-label="'+esc(name.replace(/（元）$/,''))+'"'+detailColumn[j]:'';
    return `<td${mobile} class="${kind==='text'?'left ':''}${v==null?'faint':typeof v==='number'&&v<0?'loss':''}" title="${esc(title)}">${special?chip(title,/待|差|未|失败|缺资料/.test(title)?'warn':/已核|通过|一致|正常|成功|已解释/.test(title)?'good':''):esc(title)}</td>`
@@ -498,9 +572,37 @@ function renderTable(fields,list,onrow,initial=''){
   $('pager').innerHTML=`<span>共 ${t.rows.length.toLocaleString('zh-CN')} 条</span><span class="spacer"></span><button id="prev" ${t.page===0?'disabled':''}>上一页</button>${t.page+1} / ${max}<button id="next" ${t.page+1>=max?'disabled':''}>下一页</button>`;
   $('prev').onclick=()=>{t.page--;paint()};$('next').onclick=()=>{t.page++;paint()};$('body').closest('.grid').scrollTop=0;$('download').disabled=!t.rows.length
  }
- function openRow(tr){
+ function foldProof(){
+  const selected=$('body').querySelector('[aria-expanded="true"]');
+  selected?.setAttribute('aria-expanded','false');
+  $('body').querySelector('.proof-row')?.remove();
+  return selected
+ }
+ function showProof(tr,item,related){
+  // Use the same cells and shop-scoped link targets as the full evidence dialog.
+  const pairs=['买家实付','订单回款','平台优惠','券入账','对照本金','退款扣账','应退券','退券扣账','补贴汇入','补贴退回','平台补贴净额','对账编号'];
+  const cell=name=>{
+   const j=fields.findIndex(f=>f.t===name||f.t===name+'（元）');
+   return j<0?'—':esc(display(item.cells[j],fields[j].kind))
+  };
+  const summary=pairs.map(name=>`<div><dt>${name}</dt><dd>${cell(name)}</dd></div>`).join('');
+  const links=related.map(([id,text])=>`<button class="text" id="${id}">${text}</button>`).join('');
+  if(!$('dialog').open)$('details').replaceChildren();
+  tr.setAttribute('aria-expanded','true');
+  tr.insertAdjacentHTML('afterend',`<tr class="proof-row"><td colspan="${fields.length}">
+    <div class="proof-fold"><div class="proof-inner"><div class="proof-info">
+     <div class="row"><b>${cell('核对建议')}</b><span class="spacer"></span><button id="fullProof">全部凭据 ${icon('right')}</button></div>
+     <dl>${summary}</dl>
+     <p>平台优惠、券入账与平台补贴分列，活动归属待核。关联查询仅看本店近 90 天。</p>
+     <div class="row">${links}</div>
+    </div></div></div></td></tr>`);
+  $('fullProof').onclick=()=>{tr.focus({preventScroll:true});openRow(tr,true)};
+  for(const [id,,page,key,patch] of related)$(id).onclick=()=>go(page,key,patch)
+ }
+ function openRow(tr,full=false){
   const idx=Number(tr.dataset.row),item=t.rows[idx];
   if(onrow)return onrow(item);
+  if(checks&&foldProof()===tr&&!full)return;
   const label=state.tab&&tabs[state.page]?.[state.tab]||'明细';
   const facts=fields.map(({t,kind},i)=>line(t,display(item.cells[i],kind)));
   if(checks&&fields.at(-1).t==='核对建议')facts.splice(5,0,facts.pop());
@@ -540,6 +642,7 @@ function renderTable(fields,list,onrow,initial=''){
   const gid=item.shop&&item.cells[fields.findIndex(c=>c.t==='商品ID')];
   const linked=[['sales','items','成交订单'],['products','goods','SKU 日报'],['traffic','traffic','商品流量'],['ads','adproducts','商品推广']].filter(([,k])=>k!==state.tab);
   if(gid)detail+='<div class="row crosslinks">'+linked.map(([,k,label])=>`<button class="text" id="product-${k}">${label}</button>`).join('')+'</div>';
+  if(checks&&!full)return showProof(tr,item,related);
   dialog(label,detail);
   for(const [id,,page,key,patch] of related)$(id).onclick=()=>go(page,key,patch);
   if(gid)for(const [page,key] of linked)$('product-'+key).onclick=()=>go(page,key,{gid,ids:[item.shop]});
@@ -552,7 +655,10 @@ function renderTable(fields,list,onrow,initial=''){
  }
  $('heads').onclick=e=>{const btn=e.target.closest('button[data-sort]');if(!btn)return;const n=Number(btn.dataset.sort);t.asc=n===t.sort?!t.asc:false;t.sort=n;t.page=0;paint()};
  $('body').onclick=e=>{const tr=e.target.closest('[data-row]');if(tr)openRow(tr)};
- $('body').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('tr[data-row]'))openRow(e.target)};
+ $('body').onkeydown=e=>{
+  if(checks&&e.key==='Escape')foldProof()?.focus();
+  if((e.key==='Enter'||(checks&&e.key===' '))&&e.target.matches('tr[data-row]')){e.preventDefault();openRow(e.target)}
+ };
  if(search){search.value=initial;search.oninput=()=>{t.page=0;t.query=search.value;paint()}}
  $('download').onclick=()=>{
   function csv(v){v=String(v??'');if(/^[\t\r\n ]*[=+@-]/.test(v)&&!/^[-+]?\d+(\.\d+)?$/.test(v)||/^\d{12,}$/.test(v))v="'"+v;return '"'+v.replaceAll('"','""')+'"'}
@@ -745,8 +851,8 @@ function comparison(a,prev){
  }
  const byDay=['negative','quietAds'].includes(tab);
  if(byDay)rows.sort((x,y)=>y.cells[1].localeCompare(x.cells[1]));
- $('view').innerHTML=metrics(['income','orders','spend','success','profit'],a,prev)+
-   `<div class="split">${trendPanel()}${secondary(a)}</div>`+tabsView+note(explain[tab])+tableUI(options[tab],false);
+ $('view').innerHTML=`<div class="split">${trendPanel()}${secondary(a)}</div>`+
+   metrics(['income','orders','spend','success','profit'],a,prev)+tabsView+note(explain[tab])+tableUI(options[tab],false);
  focusTab($('view'));mountTrend();
  renderTable(columns(labels[tab]),rows,item=>{
   const scope={ids:[item.shop]};
@@ -758,10 +864,12 @@ function comparison(a,prev){
 }
 function home(a,prev){
  const salesKey=ok(a.gmv)?'gmv':'income';
- $('view').innerHTML=metrics([salesKey,'orders','spend','success','profit'],a,prev)+
+ const cards=metrics([salesKey,'orders','spend','success','profit'],a,prev);
+ $('view').innerHTML=(window.OrbitScene?.hero(cards)||cards)+
    `<div class="split">${trendPanel()}${secondary(a)}</div>`+
    tableUI('店铺经营明细',false)+
    `<div class="dual">${panel('资金变动',line('货款到账（按入账日）',money(a.cash))+line('平台净费用',money(a.fee))+line('申诉补回（已冲抵扣款）',money(a.cashback)),drill('查回款','funds'))}${panel('交易质量',line('访客数（逐日合计）',fmt(a.uv))+line('支付转化率',fmt(a.convert,'percent'))+line('推广费用占比',fmt(a.share,'percent')),drill('查流量','traffic'))}</div>`;
+ window.OrbitScene?.mount();
  mountTrend();
  const fields=columns('店铺 支付金额¥ 订单实收¥ 支付单数 成交单数 推广消耗¥ 成功退款¥ 经营利润¥ 核算进度');
  renderTable(fields,shopRows(),item=>go('sales','dailySales',{ids:[item.shop]}))
@@ -962,13 +1070,15 @@ async function render(){
  if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
 }
 async function renderPage(){
+ window.OrbitScene?.stop();
+ $('splash').hidden=true;
  window.LaunchArt?.destroy?.();
  window.OpsArt?.destroy();
  const nonce=++seq,tab=state.tab,page=state.page,v=$('view');
  $('askOpen').disabled=state.noAccess||!chosen().length;
  $('sync').disabled=!canSync();
  if(chartObserver)chartObserver.disconnect();
- navigation();
+ navigation();window.DeskMotion?.layout();
  $('nav').querySelector('[data-go="costs"]').hidden=state.role!=='owner';
  $('toolbar').classList.toggle('costpage',page==='costs');
  $('toolbar').classList.toggle('op-page',page==='operator');
@@ -1061,6 +1171,7 @@ function help(){
  ].map(([title,txt])=>`<h3>${title}</h3><p>${txt}</p>`).join(''))
 }
 async function load(){
+ window.DeskMotion?.cancel();
  const tick=++seq;
  try{
   const [rows,me]=await Promise.all([request('/accounts/data'),request('/me')]);
@@ -1083,6 +1194,7 @@ async function load(){
 // A dashboard left open overnight should show the newly completed run without disturbing a review.
 let checking=false;
 function changeAccount(keepScope=false){
+ window.DeskMotion?.cancel();window.OrbitScene?.stop();
  ++seq;cache.clear();byShop.clear();document.body.replaceChildren();
  if(keepScope)location.reload();else location.replace('/desk')
 }
@@ -1227,14 +1339,29 @@ $('identity').onclick=()=>{
   finally{button.disabled=false;button.textContent='下载 ZIP'}
  };
 };
+$('fullscreen').hidden=!document.fullscreenEnabled;
+$('fullscreen').onclick=async()=>{
+ try{
+  if(document.fullscreenElement)await document.exitFullscreen();
+  else await document.documentElement.requestFullscreen()
+ }catch{toast('当前浏览器不支持全屏')}
+};
+document.addEventListener('fullscreenchange',()=>{
+ const button=$('fullscreen');
+ button.title=document.fullscreenElement?'退出全屏':'全屏显示';button.setAttribute('aria-label',button.title)
+});
 $('reload').onclick=async()=>{try{$('reload').disabled=true;await load()}finally{$('reload').disabled=false}};
-$('open').onclick=()=>{hideMenus();$('shade').hidden=false;document.body.classList.add('menu')};
+$('open').onclick=()=>{hideMenus();$('shade').hidden=false;document.body.classList.add('menu');window.DeskMotion?.rail();$('closeRail').focus()};
 $('shade').onclick=hideMenus;
-document.addEventListener('keydown',e=>{if(e.key==='Escape')hideMenus()});
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape')return;
+ const trigger=document.body.classList.contains('menu')?'open':!$('shopmenu').hidden?'shop':!$('datemenu').hidden?'dateBtn':null;
+ hideMenus();if(trigger)$(trigger).focus()
+});
 document.addEventListener('click',e=>{
  if(e.target.closest('[data-issues]'))return showIssues();
  const picked=e.target.closest('[data-go]');
- if(picked){if(e.ctrlKey||e.metaKey)return;e.preventDefault();go(picked.dataset.go,picked.dataset.tab||'');return}
+ if(picked){if(e.ctrlKey||e.metaKey)return;e.preventDefault();go(picked.dataset.go,picked.dataset.tab||'',picked.id==='openDifferences'?{checkStatus:'有差异'}:{});return}
  if(e.target.closest('[data-span]')){const [lo,hi]=dateSpans()[e.target.closest('[data-span]').dataset.span];go(state.page,state.tab,{lo,hi});return}
  if(e.target.id==='chooseAll')for(const n of $('shopmenu').querySelectorAll('input'))n.checked=true;
  if(e.target.id==='shopsDone'){
@@ -1252,5 +1379,5 @@ $('datemenu').onsubmit=e=>{
  if(lo>hi){$('datewarn').textContent='开始日期不能晚于结束日期';return}
  $('datewarn').textContent='';go(state.page,state.tab,{lo,hi})
 };
-window.onpopstate=()=>{params();render().then(()=>{if(location.hash==='#report')revealReport()})};
+window.onpopstate=()=>{window.DeskMotion?.cancel();hideMenus();params();render().then(()=>{if(location.hash==='#report')revealReport()})};
 load().then(()=>{if(location.hash==='#report')revealReport()})

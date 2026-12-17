@@ -1,0 +1,138 @@
+"""Push one reviewed branch, merge its checked PR, and verify the main push.
+
+Run from the repository root with python -B -m deploy.ci.publish.
+Uses the operator's existing git and gh logins. No server credentials required.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import time
+from urllib.parse import urlencode
+
+from deploy.auto.source import MANUAL, REMOTE, REPO, WORKFLOW
+
+
+def validate_paths(paths):
+    for path in paths:
+        if any(path == root or path.startswith(root + '/') for root in MANUAL):
+            raise RuntimeError(f'{path} 需配套升级，请与看板发布分开提交')
+
+
+def validate_pr(pr, branch, sha, base):
+    if pr.get('state') != 'open' or pr.get('draft') is not False:
+        raise RuntimeError('合并请求已关闭或仍为草稿')
+    for key, ref, commit in [('head', branch, sha), ('base', 'main', base)]:
+        side = pr.get(key) or {}
+        if ((side.get('repo') or {}).get('full_name') != REPO
+                or side.get('ref') != ref or side.get('sha') != commit):
+            raise RuntimeError('合并请求的仓库、分支或提交已变化，需重新核对')
+
+
+def completed(run, event, branch, sha):
+    if ((run.get('repository') or {}).get('full_name') != REPO
+            or (run.get('head_repository') or {}).get('full_name') != REPO
+            or run.get('path') != '.github/workflows/' + WORKFLOW
+            or run.get('event') != event or run.get('head_branch') != branch
+            or run.get('head_sha') != sha):
+        raise RuntimeError('检查结果与目标提交不符')
+    if run.get('status') in {'queued', 'in_progress', 'waiting', 'requested', 'pending'} and run.get('conclusion') is None:
+        return False
+    if run.get('status') != 'completed' or run.get('conclusion') != 'success':
+        raise RuntimeError('发布检查未通过，请查看 GitHub Actions')
+    return True
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).rstrip('\n')
+
+
+def api(path, method='GET', **fields):
+    args = ['gh', 'api', '--hostname', 'github.com', '--method', method, f'repos/{REPO}/{path}']
+    for key, value in fields.items():
+        args.extend(['-f', f'{key}={value}'])
+    return json.loads(subprocess.check_output(args, timeout=45))
+
+
+def wait_for_checks(event, branch, sha, pr=None):
+    query = urlencode(dict(branch=branch, event=event, head_sha=sha, per_page=1))
+    path = f'actions/workflows/{WORKFLOW}/runs?{query}'
+    end = time.monotonic() + 35 * 60
+    last = None
+    while time.monotonic() < end:
+        runs = api(path)['workflow_runs']
+        if runs:
+            run = runs[0]
+            if last != run['id']:
+                print(event, run['html_url'], flush=True)
+                last = run['id']
+            # GitHub can omit pull_requests. Never accept a run from a previous
+            # PR for the same branch and commit, or a different base revision.
+            refs = run.get('pull_requests') or []
+            if pr and (run['created_at'] < pr['created_at'] or
+                       (refs and not any(r['number'] == pr['number'] and
+                                         r['base']['sha'] == pr['base']['sha'] for r in refs))):
+                raise RuntimeError('检查不属于当前合并请求和基线')
+            if completed(run, event, branch, sha):
+                return
+        time.sleep(12)
+    raise RuntimeError(f'{event} 检查仍未完成，请核实 GitHub Actions 状态')
+
+
+def watch_main(sha):
+    if not re.fullmatch('[a-f0-9]{40}', sha):
+        raise RuntimeError('需给出完整合并提交号')
+    wait_for_checks('push', 'main', sha)
+    if api('branches/main')['commit']['sha'] != sha:
+        raise RuntimeError('主线已推进，请检查最新提交的发布结果')
+    print('主线检查通过，等待服务器定时拉取和健康核验', sha)
+
+
+def publish(title=None, body=None):
+    branch = git('branch', '--show-current')
+    if not branch or branch == 'main' or git('status', '--porcelain'):
+        raise RuntimeError('请在干净的功能分支提交后再发布')
+    for args in ([], ['--push']):
+        if git('remote', 'get-url', *args, '--all', 'origin').removesuffix('.git') != REMOTE.removesuffix('.git'):
+            raise RuntimeError('origin 与目标仓库不符')
+    git('fetch', '--no-tags', 'origin', 'main')
+    base, sha = git('rev-parse', 'FETCH_HEAD'), git('rev-parse', 'HEAD')
+    if git('merge-base', base, sha) != base or sha == base:
+        raise RuntimeError('请基于最新主线整理变更并重新验证')
+    paths = git('diff', '--name-only', '--no-renames', '-z', base, sha).split('\0')
+    validate_paths(paths)
+    git('diff', '--check', base, sha)
+    git('push', 'origin', f'{sha}:refs/heads/{branch}')
+    query = urlencode(dict(state='open', base='main', head=REPO.split('/')[0] + ':' + branch))
+    prs = api('pulls?' + query)
+    if len(prs) > 1:
+        raise RuntimeError('同一分支存在多个合并请求')
+    pr = prs[0] if prs else api(
+        'pulls', 'POST', base='main', head=branch, title=title or git('log', '-1', '--format=%s', sha),
+        body=body or '由项目发布命令提交。通过此分支的发布检查后合并，主线检查通过后由服务器拉取。')
+    print(pr['html_url'], flush=True)
+    validate_pr(pr, branch, sha, base)
+    wait_for_checks('pull_request', branch, sha, pr)
+    path = 'pulls/' + str(pr['number'])
+    validate_pr(api(path), branch, sha, base)
+    result = api(path + '/merge', 'PUT', sha=sha, merge_method='merge')
+    if result.get('merged') is not True:
+        raise RuntimeError('合并未完成，请检查分支规则')
+    print('已合并，正在检查主线', result['sha'], flush=True)
+    watch_main(result['sha'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--title')
+    parser.add_argument('--body')
+    parser.add_argument('--watch-main', metavar='SHA', help='仅核对已合并版本，不推送或合并')
+    args = parser.parse_args()
+    try:
+        if args.watch_main:
+            watch_main(args.watch_main)
+        else:
+            publish(args.title, args.body)
+    except (RuntimeError, subprocess.SubprocessError) as exc:
+        raise SystemExit(str(exc)) from None

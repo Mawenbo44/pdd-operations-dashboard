@@ -1,0 +1,227 @@
+/* Shared desktop and narrow-screen workspace. Keep dialogs outside the animated view. */
+:root{
+ --ink:#111c2c;--sub:#57687b;--mut:#6c7c8d;--green:#007d72;--greenlight:#e3f6f2;
+ --line:#e5eaef;--light:#f5f8fa;--orange:#96530d;--red:#b34530;
+ --r:10px;--shadow:none;--pad:clamp(24px,3.2vw,68px);--head:72px;
+ --ease:cubic-bezier(.19,.75,.18,1);
+ font-family:Inter,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+ background:#fff;color:var(--ink);
+}
+body.wide-desk{--pad:clamp(24px,5vw,105px)}
+#header{padding-inline:var(--pad);height:var(--head);gap:9px;transition:background-color .3s}
+#workspace{padding:28px var(--pad) 44px;max-width:2050px}
+#rail{width:var(--rail);background:linear-gradient(168deg,#f9fbfc,#f3f8f9);overscroll-behavior:contain}
+#closeRail{position:absolute;right:10px;top:18px;font-size:25px;display:none}
+.brand svg,#wordmark svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
+#wordmark{display:none;color:inherit;align-items:center;gap:9px;font-size:24px;letter-spacing:-.04em;white-space:nowrap}
+#wordmark strong{font-weight:710}
+.brand svg,#wordmark svg{transition:transform .4s var(--ease)}
+.brand:hover svg,#wordmark:hover svg{transform:rotate(-8deg) translateY(-2px)}
+.navlink{font-weight:455;border-radius:7px;transition:background-color .2s,color .2s}
+.navlink .i{transition:transform .28s var(--ease)}
+.navlink:hover .i{transform:translateX(3px)}
+.navlink.current{background:#dff3ef;color:#006e61;box-shadow:inset 3px 0 #08af94}
+.group{font-weight:500;letter-spacing:.05em}
+#quickNav{height:100%;display:flex;align-items:stretch;gap:clamp(17px,2.3vw,48px);flex:none}
+#quickNav a{display:flex;align-items:center;color:var(--sub);font-size:14px;letter-spacing:.025em;white-space:nowrap;position:relative;transition:color .24s}
+#quickNav a:hover,#quickNav a[aria-current]{color:var(--green)}
+#quickNav a:after{content:"";height:2px;position:absolute;inset:auto 0 -1px;background:currentColor;transform:scaleX(0);transition:transform .34s var(--ease)}
+#quickNav a[aria-current]:after,#quickNav a:hover:after{transform:scaleX(1)}
+#header .crumb{display:none}
+#header .icon{flex:none;border-radius:50%;transition:transform .3s var(--ease),color .23s,background .23s}
+#header .icon:hover{color:var(--green);transform:translateY(-2px)}
+#shop{font-weight:500;max-width:min(204px,17vw)}
+#shopmenu label{overflow-wrap:anywhere}#shopmenu input[type=checkbox]{flex:none}
+#shop:after,#dateBtn:after{transition:transform .26s var(--ease)}
+#shop[aria-expanded=true]:after,#dateBtn[aria-expanded=true]:after{transform:rotate(225deg)}
+#header .picker{min-width:0}
+#motionToggle span{display:flex;gap:2px;align-items:center;color:var(--green)}
+#motionToggle i{height:7px;width:2px;background:currentColor;border-radius:4px;animation:level 1s ease-in-out infinite alternate}
+#motionToggle i:nth-child(2){height:14px;animation-delay:-.4s}
+#motionToggle i:nth-child(3){height:18px;animation-delay:-.65s}
+#motionToggle i:nth-child(4){height:12px;animation-delay:-.24s}
+.still #motionToggle i{height:3px}
+#replayIntro,#fullscreen,.still #replayIntro{display:none}
+body.wide-desk #page{margin:0}
+body.wide-desk #wordmark,body.wide-desk #open,body.wide-desk #closeRail{display:inline-flex}
+body.wide-desk #quickNav{margin-left:clamp(12px,2.7vw,55px)}
+body.wide-desk #rail{
+ width:250px;max-width:88vw;transform:translateX(-102%);transition:transform .36s var(--ease),visibility .36s;visibility:hidden
+}
+body.wide-desk.menu #rail{transform:none;visibility:visible}
+body.menu #shade{display:block;position:fixed;inset:0;width:100%;height:100%;border:0;border-radius:0;z-index:29;background:#09172970;backdrop-filter:blur(3px)}
+body.menu{overflow:hidden}
+#toolbar{margin-bottom:26px}
+#title{font-size:clamp(24px,2.15vw,32px);letter-spacing:-.035em;font-weight:650}
+#asof{color:var(--mut)}
+#view{gap:24px}
+#view h2{font-size:17px;letter-spacing:-.02em}
+#view>.panel:not(.dc-box),.split>.panel,.dual>.panel,#results>.panel,#analysisSummary>.panel{
+ padding:9px 0 20px;border:none;border-radius:0;box-shadow:none;border-bottom:1px solid var(--line)
+}
+.split,.dual{gap:clamp(26px,3.1vw,68px)}
+.split .paneltop,.dual .paneltop{margin-bottom:13px}
+#view .plot{height:clamp(226px,28vh,355px)}
+#view .plot .tip{box-shadow:0 9px 28px #14263b18;border-radius:8px;background:#102739f5;font-size:13px}
+#view>.kpis{gap:0;border-block:1px solid var(--line);padding-block:12px}
+#view>.kpis .kpi{
+ min-height:105px;border:0;border-radius:0;box-shadow:none;gap:5px;
+ background:transparent;padding:8px clamp(12px,1.4vw,24px);position:relative;
+ transition:background-color .23s,transform .3s var(--ease)
+}
+#view>.kpis .kpi+.kpi{border-left:1px solid var(--line)}
+#view>.kpis .kpi:hover{background:#f4faf9;transform:translateY(-2px)}
+#view>.kpis .khead{font-weight:460;font-size:14px}
+#view>.kpis .tile{color:#7b92a2!important;background:none!important;width:18px;height:21px}
+#view>.kpis strong{font-weight:575;letter-spacing:-.04em;font-size:clamp(20px,1.8vw,32px)}
+#view>.kpis .subline{font-size:12px;color:var(--sub)}
+#view .rank .bar{border-radius:2px;height:6px}
+#view .rank b{font-weight:540}
+.mix{grid-template-columns:minmax(0,1fr)}
+.rank,.rank label,.rank label>span{min-width:0}
+.rank label>span,.legend.shops span,.proof-info b,.proof-info p{overflow-wrap:anywhere}
+.tabs{gap:17px;border-bottom:1px solid var(--line);padding-bottom:0;scroll-margin-top:calc(var(--head) + 8px)}
+#view .tabs button{padding:10px 4px;color:#57687b;background:transparent;position:relative;border:0;border-radius:0;min-height:40px;font-size:14px;box-shadow:none}
+#view .tabs button:after{content:"";position:absolute;bottom:0;left:0;right:0;height:2px;transform:scaleX(0);background:currentColor;transition:transform .22s}
+#view .tabs button:is(.active,:hover){color:var(--green)}
+#view .tabs button:is(.active,:hover):after{transform:scaleX(1)}
+#analysisSummary{scroll-margin-top:calc(var(--head) + 8px)}
+.hint{background:#f2f7f9;color:#485f70;border-radius:7px}
+.check-states{display:flex;flex-wrap:wrap;gap:9px}
+.check-states button{width:auto;min-width:100px;padding:8px 14px;gap:14px;font-size:13px;border-radius:7px;border:1px solid transparent}
+.check-states button b{font-size:14px;font-weight:550}
+.check-states button[aria-pressed=true]{background:#dff5f0;color:#00685d;border-color:#93d9cc}
+#results .paneltop input{border-radius:7px}
+#view .grid{overscroll-behavior-inline:contain}
+#view .grid td{font-size:14px;border-color:var(--line);transition:background-color .18s}
+#view .grid th{font-size:13px;color:#566a7c}
+#view .grid th button{font-weight:460}
+#view .grid tr[data-row] td:first-child{font-weight:525;color:#263e4c}
+#view .grid tr[data-row]:is(:hover,[aria-expanded="true"]) td{background:#eaf8f5}
+#view .grid tr[data-row][aria-expanded=true] td:first-child{box-shadow:inset 3px 0 var(--green)}
+#view .grid tr[data-row] .loss{font-weight:560}
+#view .grid tr[data-row] .chip{font-weight:500}
+#view .grid tr.proof-row td{white-space:normal;text-align:left;background:#f5fbfa;padding:0;max-width:none;overflow:visible}
+.proof-fold{display:grid;grid-template-rows:1fr;animation:unfold .38s var(--ease)}
+.proof-inner{min-height:0;overflow:clip}
+.orderchecks tr[data-row] td:first-child:before{content:"";display:inline-block;width:6px;height:6px;margin:0 10px 2px 2px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);transition:transform .25s var(--ease)}
+.orderchecks tr[aria-expanded=true] td:first-child:before{transform:rotate(135deg)}
+.orderchecks th:nth-child(-n+4) button{white-space:nowrap}
+.proof-info #fullProof{color:var(--green);flex:none}
+.proof-info dd{margin:0}
+.proof-info{padding:15px 22px;max-width:min(1170px,85vw);position:sticky;left:0}
+.proof-info dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 10px;margin:12px 0}
+.proof-info dt{font-size:12px;color:var(--sub)}
+.proof-info dd{font-weight:545;overflow-wrap:anywhere}
+.proof-info .row{justify-content:flex-start;gap:14px}
+.proof-info p{font-size:13px;color:var(--sub);margin-top:7px}
+#dialog{width:min(540px,100%);box-shadow:-18px 0 72px #10263120}
+#dialog .dialoghead{padding:20px 24px}
+#dialog .dialoghead h2{font-size:19px}
+#dialog #details{padding:4px 24px 32px}
+#dialog .ledgerline{font-size:14px}
+#dialog::backdrop,#askPanel::backdrop{background:#07162661;backdrop-filter:blur(3px)}
+#dialog[open],#askPanel[open]{animation:slidePanel .32s var(--ease)}
+dialog[open]::backdrop,#shade:not([hidden]){animation:softIn .29s ease-out}
+.popup:not([hidden]){transform-origin:top right;animation:pop .23s var(--ease)}
+#toast:not([hidden]),#fresh:not([hidden]),#info .banner{animation:softIn .27s ease-out}
+#view>:is(.kpis,.panel,.split,.dual,.tabs),#results>.panel,.analysis-cards,.check-states,.proof-info,.empty{animation:rise .36s var(--ease) backwards}
+#view .grid tr[data-row]{animation:softIn .24s ease-out backwards}
+#view .grid tr[data-row]:nth-child(2){animation-delay:30ms}
+#view .grid tr[data-row]:nth-child(3){animation-delay:55ms}
+#view .grid tr[data-row]:nth-child(n+4){animation-delay:80ms}
+.rank .bar i{transform-origin:left;animation:drawBar .65s var(--ease) backwards}
+details[open] > :not(summary){animation:softIn .3s ease}
+#view .tabs button.active:after{animation:drawBar .36s var(--ease)}
+button.primary,.check-states button,.analysis-cards button{transition:color .18s,background-color .21s,border-color .21s,box-shadow .2s,transform .3s var(--ease)}
+button.primary:hover:not(:disabled),.analysis-cards button:hover{transform:translateY(-1px);box-shadow:0 6px 16px #0d593313}
+button:active:not(:disabled){scale:.98}
+#reload:disabled svg{animation:spin 1.4s linear infinite}
+#view .loading:before{content:"";display:block;margin:0 auto 15px;width:25px;height:25px;border-radius:50%;border:2px solid #d4eee8;border-top-color:var(--green);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes level{from{transform:scaleY(.42)}to{transform:scaleY(1.1)}}
+@keyframes softIn{from{opacity:0}to{opacity:1}}
+@keyframes rise{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes drawBar{from{transform:scaleX(0)}to{transform:none}}
+@keyframes slidePanel{from{opacity:.5;transform:translateX(85px)}to{opacity:1;transform:none}}
+@keyframes unfold{from{grid-template-rows:0fr;opacity:0}to{grid-template-rows:1fr;opacity:1}}
+@keyframes coverDesk{from{clip-path:ellipse(60% 0% at 18% 100%)}to{clip-path:ellipse(144% 146% at 24% 100%)}}
+@keyframes leaveDesk{to{opacity:0;transform:translateX(-28px)}}
+@keyframes nextDesk{from{opacity:0;transform:translateX(34px)}}
+::view-transition{pointer-events:none}
+::view-transition-group(root){animation-duration:.34s}
+::view-transition-old(root){animation:leaveDesk .25s ease-in both}
+::view-transition-new(root){animation:nextDesk .36s var(--ease) both}
+:root[data-direction="out"]::view-transition-old(root),:root[data-direction="return"]::view-transition-new(root){animation:none;mix-blend-mode:normal}
+:root[data-direction="out"]::view-transition-new(root),:root[data-direction="return"]::view-transition-old(root){z-index:1;animation:coverDesk .59s cubic-bezier(.42,.04,.13,1) both;mix-blend-mode:normal}
+:root[data-direction="return"]::view-transition-old(root){animation-direction:reverse}
+.still *,.still *:before,.still *:after,.still dialog::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(max-width:1150px){
+ #header{gap:5px}#quickNav{gap:17px}#shop{max-width:155px}
+ #header #askOpen span{display:none}
+ #header .icon{width:33px}
+}
+@media(max-width:870px){
+ :root{--head:60px;--pad:18px}
+ body.wide-desk{--pad:18px}
+ #rail{width:236px;visibility:hidden;transition:transform .32s var(--ease),visibility .32s}
+ body.menu #rail{visibility:visible}
+ #closeRail{display:inline-flex}
+ #header #wordmark{display:inline-flex;font-size:20px}
+ #wordmark svg{width:28px;height:28px}
+ #quickNav{display:none}
+ #header #shop{max-width:25vw}
+ #view>.kpis .kpi{min-height:95px}
+ #view>.kpis .kpi:nth-child(4){border-left:0}
+ #view .plot{height:218px}
+ .split,.dual,#view{gap:17px}
+}
+@media(max-width:650px){
+ :root{--pad:14px}
+ #toolbar>.tools{width:100%}
+ #view>.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #view>.kpis .kpi:last-child:nth-child(odd){grid-column:1/-1}
+ body.wide-desk{--pad:14px}
+ #header{gap:3px;align-content:center;padding-inline:9px}
+ #header #wordmark{display:none}
+ #header #shop{max-width:calc(100vw - 245px);padding-inline:4px;gap:4px}
+ #header #shop svg{display:none}
+ #header #askOpen{min-height:32px;font-size:13px;padding:0 7px}
+ #header .icon{width:31px}
+ #view>.kpis .kpi{padding:10px;min-height:95px;gap:6px}
+ #view>.kpis .kpi:nth-child(odd){border-left:0}
+ #view>.kpis .kpi:nth-child(even){border-left:1px solid var(--line)}
+ #view>.kpis .tile{display:none}
+ #view>.kpis .khead{font-size:13px}
+ #view .plot{height:196px}
+ #view .grid td{font-size:13px}
+ #workspace{padding-block:17px 26px}
+ #toolbar{margin-bottom:17px}
+ #title{font-size:23px}
+ .tabs{gap:12px}
+ #view .tabs button{font-size:13px;min-height:38px}
+ #view .grid tr.proof-row,#view .grid tr.proof-row td{display:block}
+ .proof-info{max-width:100%;padding:10px}
+ .proof-info dl{grid-template-columns:1fr 1fr;gap:8px}
+ .proof-info .row{gap:5px 12px}
+ .proof-info .row button{font-size:12px}
+ .check-states{gap:6px}
+ .check-states button,.check-states button:first-child{min-width:0;padding:6px 9px;gap:8px}
+ #dialog #details{padding-inline:15px}
+}
+
+
+/* Period comparison keeps the per-shop chart and its original picker together. */
+#view>.period-chart{grid-template-columns:minmax(0,1fr);gap:16px}
+#chartTotal{display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;margin:5px 0 8px}
+#chartTotal b{font-weight:555;font-size:clamp(26px,3.3vw,54px);letter-spacing:-.05em;line-height:1.16;overflow-wrap:anywhere}
+.period-chart #legend{margin-bottom:7px}
+.period-chart .dotkey{border-radius:0;width:21px;height:3px;vertical-align:middle}
+.period-chart #legend span:nth-child(2) i{mask:repeating-linear-gradient(90deg,black 0 5px,transparent 5px 8px)}
+@media(min-width:1031px){
+ .period-chart #legend{justify-content:flex-end;margin-top:-31px}
+ .period-chart #chartTotal{max-width:60%}
+ .period-chart .mix{grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 32px}
+ .period-chart .mixsum{display:inline-flex;align-items:baseline}
+}

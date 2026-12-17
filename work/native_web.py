@@ -37,7 +37,7 @@ def web_html(source, prefix, port):
                 return m.group(0)
             return m.group(1) + prefix + path + m.group(1)
         parts[i] = re.sub(r"""(['"])(/[^'"\s<>]*)\1""", scoped, s).replace("已保存到本机数据库", "已保存")
-    navigation = '<nav aria-label="店铺导航" style="padding:8px 4%;text-align:right;background:#faf8f2"><a href="/accounts" style="color:#195b40;font:600 15px/2 system-ui">退出当前店铺</a></nav>'
+    navigation = '<nav aria-label="店铺导航" style="padding:8px 4%;text-align:right;background:#f4f9fa;border-bottom:1px solid #e5eaef"><a href="/accounts" style="color:#007d72;font:600 15px/2 system-ui">退出当前店铺</a></nav>'
     parts[0] = re.sub(r"<body\b[^>]*>", lambda m: m.group() + navigation, parts[0], count=1, flags=re.I)
     if navigation not in parts[0]:
         parts[0], count = re.subn(r"(<(?:main|header|h1|div)\b)", lambda m: navigation + m.group(), parts[0], count=1, flags=re.I)
@@ -126,6 +126,8 @@ class Gateway(BaseHTTPRequestHandler):
             mime='image/png' if path.endswith('.png') else 'application/manifest+json; charset=utf-8'
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),mime)
         if self.command=='GET' and path in ('/desk/costs.js','/desk/costs.css','/desk/decisions.js','/desk/decisions.css','/desk/assistant.js','/desk/assistant.css',
+                                             '/desk/surface.css','/desk/typography.css','/desk/orbit.css','/desk/atmosphere.css',
+                                             '/desk/orbit.js','/desk/motion.js',
                                              '/desk/ops.js','/desk/ops.css','/desk/ops_art.js','/desk/ops_art.css',
                                              '/desk/ops_market.js','/desk/ops_market.css','/desk/intel.js','/desk/intel.css',
                                              '/desk/launch.js','/desk/launch.css','/desk/launch_art.js','/desk/launch_art.css'):

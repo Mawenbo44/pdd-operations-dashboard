@@ -15,22 +15,39 @@
 <link rel="stylesheet" href="/desk/launch.css"><link rel="stylesheet" href="/desk/launch_art.css">
 <script defer src="/desk/launch_art.js"></script><script defer src="/desk/launch.js"></script>
 <script defer src="/desk/ops_market.js"></script><script defer src="/desk/ops_art.js"></script><script defer src="/desk/ops.js"></script>
-<link rel="stylesheet" href="/desk/assistant.css"><script defer src="/desk/decisions.js"></script><script defer src="/desk/app.js"></script><script defer src="/desk/costs.js"></script><script defer src="/desk/assistant.js"></script></head>
+<link rel="stylesheet" href="/desk/assistant.css"><script defer src="/desk/decisions.js"></script><script defer src="/desk/orbit.js"></script><script defer src="/desk/motion.js"></script><script defer src="/desk/app.js"></script><script defer src="/desk/costs.js"></script><script defer src="/desk/assistant.js"></script>
+<link rel="stylesheet" href="/desk/typography.css">
+<link rel="stylesheet" href="/desk/surface.css">
+<link rel="stylesheet" href="/desk/orbit.css">
+</head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient>
+<symbol id="dz" viewBox="0 0 40 40"><path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></symbol></defs></svg>
+
 <a class="jump" href="#workspace">跳至内容</a>
 <button id="shade" hidden aria-label="关闭菜单"></button>
 <aside id="rail">
-<a class="brand" href="/desk"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg><strong>店账</strong><span>商家版</span></a>
+<a class="brand" href="/desk"><svg aria-hidden="true" viewBox="0 0 40 40"><use href="#dz"/></svg><strong>店账</strong><span>商家版</span></a>
+<button id="closeRail" class="icon" aria-label="收起菜单">×</button>
 <nav id="nav" aria-label="工作台导航"></nav>
 <div class="railbottom"><a class="navlink" id="manage" href="/accounts/manage">店铺管理</a><button type="button" class="navlink" id="help">指标说明</button></div>
 </aside>
 <div id="page">
 <header id="header">
 <button class="icon" id="open" aria-label="打开菜单"></button>
+<a href="/desk" id="wordmark" aria-label="店账首页"><svg aria-hidden="true" viewBox="0 0 40 40"><use href="#dz"/></svg><strong>店账</strong></a>
+<nav id="quickNav" aria-label="常用功能">
+<a data-quick="home">经营总览</a><a data-quick="compare">多店分析</a><a data-quick="funds" data-tab="orderchecks">逐单对账</a>
+</nav>
 <div class="crumb"><span>工作台</span><b id="crumb"></b></div>
 <div class="spacer"></div>
 <button id="askOpen" type="button" aria-haspopup="dialog" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 2Q10 11 2 12Q10 13 10 22Q10 13 18 12Q10 11 10 2ZM19 2v6m-3-3h6"/></svg>AI<span> 助手</span></button>
 <div class="picker"><button id="shop" aria-expanded="false">选择店铺</button><div class="popup" id="shopmenu" hidden></div></div>
+<button id="replayIntro" type="button" class="icon" aria-label="重播开场" title="重播开场"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button>
+<button id="fullscreen" type="button" class="icon" aria-label="全屏显示" title="全屏显示"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V4H9M15 4H21V9M21 15V20H15M9 20H3V15"/></svg></button>
+<button id="motionToggle" class="icon" type="button" aria-pressed="true" aria-label="界面动效" title="关闭动效"><span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></button>
 <button id="reload" class="icon" aria-label="刷新已采数据" title="刷新已采数据"></button>
 <button id="notice" class="icon" title="待办事项" aria-label="待办事项"></button>
 <button id="identity" title="我的账号" type="button" aria-label="我的账号">店</button>
@@ -48,6 +65,7 @@
 <footer>北京时间（UTC+8）<span>金额单位为人民币元</span><button id="notes" class="text">查看统计口径</button></footer>
 </main></div>
 <dialog id="dialog" aria-labelledby="dialogtitle"><div class="dialoghead"><h2 id="dialogtitle"></h2><button class="icon" id="dismiss" aria-label="关闭"></button></div><div id="details"></div></dialog>
+<div id="splash" hidden aria-hidden="true"><svg viewBox="0 0 40 40"><use href="#dz"/></svg></div>
 <div id="toast" hidden role="status"></div>
 <dialog id="askPanel" aria-labelledby="askTitle">
 <div class="ask-head"><div><h2 id="askTitle">AI 经营助手</h2><p id="askScope"></p></div><button id="askClear" class="text" type="button">清空</button><button class="icon" type="button" id="askClose" aria-label="关闭助手">×</button></div>

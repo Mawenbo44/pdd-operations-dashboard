@@ -1,35 +1,110 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>经营利润 · 新店铺</title><style>
-*{box-sizing:border-box}body{margin:0;background:#f5f4ef;color:#233a32;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}main{max-width:1250px;margin:auto;padding:28px 3vw}a{color:#176646}h1{margin:12px 0}section{background:white;border:1px solid #dddcd4;border-radius:10px;padding:18px;margin:16px 0}h2{font-size:19px;margin:0 0 12px}label{display:inline-flex;gap:6px;align-items:center;margin:4px 9px 4px 0}input,button,select{font:inherit;border:1px solid #bbc8bf;border-radius:5px;padding:6px;background:white}button{cursor:pointer;color:#104b37}.scroll{overflow:auto;max-height:430px}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;text-align:left;border-bottom:1px solid #eee;white-space:nowrap}th{background:#f1f4ef;position:sticky;top:0}td input{width:92px}p{margin:6px 0}.note{color:#65655b}.value{font-size:26px;font-weight:650}.error{color:#9a3b21}.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}#msg{position:sticky;top:0;background:#fff2c6;z-index:5}small{color:#65655b}
-</style><style id="folio-theme">
-:root{color-scheme:light}
-body{color:#1c1e29;background:#faf9f6;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
-body>nav[aria-label="店铺导航"]{display:none}
-main:not(.layout),body.blue-today{max-width:1420px;margin:auto;padding:0 clamp(16px,3vw,48px) 48px}
-.blue-nav{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(12px,2.8vw,42px);padding:17px 0;border-bottom:2px solid #202333}
-.blue-nav strong{font:800 23px/1.2 system-ui;margin-right:auto;color:#15182c}.blue-nav strong:before{content:"";display:inline-block;width:17px;height:17px;margin:0 13px 0 5px;transform:rotate(45deg);background:linear-gradient(135deg,#7182ff 48%,#253fe9 49% 77%,#142998 78%)}
-.blue-nav a{color:#404455;text-decoration:none;font-weight:650}.blue-nav a:hover,.blue-nav [aria-current]{color:#253fe9;text-decoration:underline;text-underline-offset:6px}
-h1{font:800 clamp(32px,3.7vw,54px)/1.15 system-ui;letter-spacing:-.045em;margin:32px 0 24px}
-h2{font:720 22px/1.4 system-ui;color:#1c1e29}
-section:not(.story,.portal),body.blue-today article{border:0;border-top:1px solid #b6bbc8;border-radius:0;padding:22px 0;background:transparent}
-body :is(input,select,button){box-sizing:border-box;max-width:100%;border-radius:3px;border:1px solid #b4b9c8;font:inherit}
-body :is(input,select){background:white;color:#202334;padding:7px 10px}body button{background:#253fe9;color:white;border-color:#253fe9;padding:8px 14px;cursor:pointer}
-body :focus-visible{outline:3px solid #6376fb;outline-offset:2px}a{color:#1d36cb}.note,small{color:#535768}
-body th{background:#eaedfc;color:#202844}body td{border-color:#d6d7e0}.scroll{max-width:100%;overflow-x:auto}
-#total,#result{background:#253fe9;color:white;display:block;width:fit-content;max-width:100%;padding:14px 24px;font:700 clamp(28px,3.1vw,48px)/1.25 system-ui;letter-spacing:-.035em}
-.blue-section-nav{display:flex;gap:20px;overflow:auto;white-space:nowrap;padding:6px 0 10px}.blue-section-nav a{font-weight:650}
-body:has(#shops) main{display:grid;grid-template-columns:minmax(230px,0.85fr) minmax(0,1.8fr);column-gap:clamp(28px,5vw,80px);align-items:start}
-body:has(#shops) main>:is(nav,h1,#window){grid-column:1/-1}
-body:has(#shops) section:has(#add){background:#253fe9;color:white;padding:24px;border:0}
-#add label,#add input{display:block;width:100%}#add input{margin:9px 0}#add button{background:white;color:#2039bf}
-body:has(#shops) article{padding:16px 0;border-color:#c5c7d2}body:has(#shops) article strong{font-size:20px}
-body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-color:#dcaaa1}
-.blue-today article{max-width:920px}.blue-today dl{gap:0}.blue-today :is(dt,dd){padding:7px 0;border-bottom:1px solid #d0d2db}
-@media(max-width:700px){body:has(#shops) main{display:block}.blue-nav{gap:14px}.blue-nav strong{font-size:19px}.blue-nav a{font-size:14px}h1{margin:22px 0 18px}body:has(#shops) article button{margin:6px 2px}section:not(.story,.portal){padding:14px 0}#days,#catalog,#detail{overflow:auto}#total,#result{padding:12px 16px}}
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>经营利润 · 新店铺</title><script data-motion>
+(() => {
+  function update() {
+    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+  }
+  update()
+  addEventListener('pageshow', update)
+  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+})()
+</script>
+<style>
+:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
+main{padding-bottom:48px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
+h2{font-size:19px;line-height:1.45}
+p,small,.note{color:var(--muted);font-size:14px}
+[hidden]{display:none!important}
+a{color:var(--jade);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
+button,select{cursor:pointer}
+button{font-weight:550}
+button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
+@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
+button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
+button.primary:enabled:hover{background:#00675f}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
+.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
+.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
+.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
+.masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
+.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
+.masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
+@media(max-width:760px){
+  .masthead{min-height:66px;font-size:14px}
+  .brand{font-size:21px;gap:7px}
+  .brand svg{width:29px;height:29px}
+  h1{margin:23px 0 16px}
+  input,select{font-size:16px}
+}
+@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
+@keyframes reveal{from{opacity:.3}}
 
-#days td:last-child{white-space:normal;min-width:220px}#days td:nth-child(8){font-weight:600}#gap,#pending{color:#935220}button:disabled{opacity:.55}label{flex-wrap:wrap}</style><main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><h1>经营利润</h1><nav class="blue-section-nav" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav><div id="msg" role="status"></div>
-<section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="value"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
+body>nav[aria-label="店铺导航"]{display:none}
+#gap:not(:empty),#pending:not(:empty){color:#854318;background:#fff7ea;padding:10px 14px;border-radius:6px;margin:16px 0;animation:rise .26s var(--ease)}
+@media(max-width:440px){
+  .masthead{flex-wrap:wrap;gap:0 14px;padding-top:12px}
+  .brand{flex-basis:100%}
+  .masthead>a{padding:12px 0}
+}
+
+/* The horizon is decorative. Keep it behind the figures and controls. */
+.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
+.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
+.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
+.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
+@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
+
+.scroll{max-width:100%;overflow:auto;max-height:480px}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap;text-align:left}
+td,th{padding:11px 14px;border-bottom:1px solid var(--line)}
+th{position:sticky;top:0;background:#f5f8fb;color:#425771;font-weight:600;z-index:2}
+td{background:white}
+tr:hover td{background:#f4fbfa}
+@media(max-width:760px){td,th{padding:10px}}
+
+.section-nav,.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.section-nav{gap:12px 25px;margin-bottom:18px}
+section{border-top:1px solid var(--line);padding:22px 0 30px;scroll-margin-top:60px}
+section:target h2{animation:focus-section .85s var(--ease)}
+@keyframes focus-section{from{color:var(--jade);transform:translateX(5px)}}
+h2{margin-bottom:12px}
+p:not(:empty),.scroll{margin-top:12px}
+label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:7px;color:#425771;font-size:14px;max-width:100%;margin:4px 6px 4px 0}
+label input,label select{color:var(--ink);font-size:15px}
+#fees button{margin:6px 4px 6px 0}
+#msg:not(:empty){position:sticky;top:0;background:#eef8f6;padding:10px 14px;overflow-wrap:anywhere;z-index:5;animation:rise .22s var(--ease)}
+#total:not(:empty){color:white;font-size:clamp(24px,2.5vw,38px);font-weight:600;line-height:1.4;letter-spacing:-.02em;margin:20px 0;animation:rise .36s var(--ease)}
+#total:empty{display:none}
+#days td:last-child{white-space:normal;min-width:220px}
+#days td:nth-child(8){font-weight:600}
+#days table{animation:reveal .2s var(--ease)}
+td input{width:108px}
+.error{color:#a4432e}
+@media(max-width:760px){
+  .bar{gap:8px}
+  label,.bar>input,.bar>select{width:100%;margin-right:0}
+  label input,label select{flex:1;font-size:16px}
+  #oneday,#yesterday,#week,#reload{flex:1 1 45%;padding:8px 5px;font-size:14px}
+  .section-nav{font-size:14px;gap:13px}
+}
+
+html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style><body><nav class="masthead" aria-label="主导航"><strong class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
+<defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><main><h1>经营利润</h1><nav class="section-nav" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav><div id="msg" role="status"></div>
+<section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload" class="primary">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="horizon"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
 <section id="costs"><h2>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll"></div></section>
-<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
+<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave" class="primary">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
 <section id="orders"><h2>订单商品与售后明细</h2><div class="bar"><select id="which"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail"></div></section>
 </main><script>
 const $ = id => document.getElementById(id);
@@ -236,4 +311,4 @@ async function refresh() {
 }
 $('reload').onclick=refresh;
 refresh();
-</script></html>
+</script></body></html>

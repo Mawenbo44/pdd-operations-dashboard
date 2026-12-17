@@ -313,6 +313,7 @@ window.OpsDesk=(()=>{
    <label>操作店铺<select id="opPicker" aria-label="操作店铺">${shops.map(s=>`<option value="${s.id}" ${s.id===x.shop?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label></div>
    ${body[tab]()}</div>`;
    const root=v.firstElementChild;
+   root.querySelector('.op-switch .tabs .active')?.setAttribute('aria-current','page');
    $('opPicker').onchange=e=>{picked=e.target.value;render()};
    events(root,x,ticket,loaded);
    if($('opArt'))window.OpsArt.mount($('opArt'),{title:data.name,sku:data.sku,brand:data.brand});
