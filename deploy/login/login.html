@@ -1,29 +1,218 @@
 <!doctype html>
-<html lang="zh-CN"><head><title>登录 ｜ 店账</title><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#08776a">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>登录 ｜ 店账</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050e1b">
 <link rel="icon" href="data:,">
+<script data-motion>
+(() => {
+  function update() {
+    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+  }
+  update()
+  addEventListener('pageshow', update)
+  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+})()
+</script>
 <style>
-*{box-sizing:border-box}body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#f4f7f9;color:#172738;-webkit-font-smoothing:antialiased}a{color:#067568;text-decoration:none}a:hover{text-decoration:underline}h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:-.6px;line-height:1.4}h2{font-size:17px}p,small{color:#657488}input,button,select{font:inherit;line-height:1.4;border:1px solid #dce4e9;background:#fff;border-radius:9px;padding:11px 14px;color:inherit;min-width:0}button,select{cursor:pointer}button{font-weight:600}button:hover{background:#f4f7f7}button.primary{background:#08776a;color:white;border-color:#08776a}button.primary:hover{background:#05695d}button:disabled{opacity:.6;cursor:wait}:focus-visible{outline:3px solid #55beba66;outline-offset:2px}label{font-weight:600}input{font-weight:400}input:focus{border-color:#08776a}.brand{display:inline-flex;align-items:center;gap:10px;color:#172738;font-size:21px;font-weight:700}.brand svg{width:35px}.brand span{font-size:12px;color:#08776a;background:#e4f3ee;padding:2px 7px;border-radius:5px}.error{color:#a5412a} [hidden]{display:none!important}
+[data-static] *,[data-static] *::before,[data-static] *::after{animation:none!important;transition:none!important}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#111c2c;background:#fff;-webkit-font-smoothing:antialiased}
+h1,h2,p{margin:0}
+a{color:#007568;text-underline-offset:4px}
+input,button{font:inherit;color:inherit;border:0;min-width:0;background:transparent}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #26baa566;outline-offset:3px}
+main{display:grid;grid-template-columns:54% minmax(0,1fr);min-height:100vh;min-height:100svh}
+aside{background:radial-gradient(ellipse at 68% 76%,#103d62 0,transparent 62%),linear-gradient(135deg,#050e1b 20%,#081d33);position:relative;isolation:isolate;overflow:hidden;padding:clamp(36px,6vh,75px) 5.3vw 0;color:#f4faff}
+.brand{display:inline-flex;align-items:center;gap:11px;font-size:26px;font-weight:700;line-height:1;letter-spacing:-.04em}
+.brand svg{width:39px;height:39px}
+.intro{padding:clamp(52px,10vh,124px) 0 clamp(260px,26vw,550px);animation:enter .68s .08s backwards}
+.intro h2{font-weight:600;line-height:1.34;font-size:clamp(34px,3.25vw,61px);letter-spacing:-.02em}
+.intro h2 em{font-style:normal;color:#78ffe1}
+.intro p{max-width:23em;font-size:clamp(15px,1.12vw,19px);line-height:1.9;margin-top:20px;color:#b2c7d9;text-wrap:pretty}
+.sky,.stars{pointer-events:none;position:absolute;z-index:-1;width:100%;left:0;bottom:0}
+.stars{height:100%;opacity:.58;background-image:radial-gradient(circle,#85d6ff8c .65px,transparent 1px),radial-gradient(circle,#badfff70 .6px,transparent 1.1px),radial-gradient(circle,#68afd665 .5px,transparent .9px);background-size:153px 117px,109px 191px,81px 83px;background-position:13px 15px,7px 83px,31px 26px}
+.sky{animation:rise 1.45s cubic-bezier(.15,.7,.2,1) backwards}
+.routes use{stroke-dasharray:1;animation:trace 1.8s .45s cubic-bezier(.3,.1,.2,1) backwards}
+.routes use+use{animation-delay:.73s}
+.flares{animation:light 1.6s 1s ease-in-out 2 alternate}
+section{display:flex;align-items:center;justify-content:center;min-width:0;padding:56px clamp(32px,5vw,120px)}
+.signin{width:min(100%,390px);animation:enter .52s .11s backwards}
+h1{font-size:31px;font-weight:650;line-height:1.4;letter-spacing:-.035em;text-wrap:balance}
+#desc{color:#647285;margin:10px 0 34px;font-size:15px;line-height:1.75;overflow-wrap:anywhere}
+#desc.caution{text-wrap:balance;background:#fff7ec;color:#864212;border-left:3px solid #d99346;padding:12px 15px;font-size:14px;margin:17px 0 23px}
+form{animation:enter .42s .16s backwards}
+label{display:block;font-weight:550;padding-bottom:8px}
+.control{height:50px;margin-bottom:22px;position:relative;border-radius:9px;border:1px solid #d6dfe8;transition:box-shadow .2s,border-color .2s}
+.control:hover{border-color:#a5b8c6}
+.control:focus-within{border-color:#008576;box-shadow:0 0 0 3px #007d7217}
+.control input{display:block;width:100%;height:100%;font-size:16px;line-height:1.4;padding:0 14px 0 43px;border-radius:inherit;outline:none}
+.control #password{padding-right:48px}
+.control input::placeholder{font-size:14px;color:#8491a1}
+.control svg{width:19px;height:19px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.control>svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:#79899b;pointer-events:none;transition:color .2s}
+.control:focus-within>svg{color:#007d72}
+#show{display:grid;place-items:center;position:absolute;width:42px;height:40px;top:4px;right:3px;border-radius:7px;color:#6d7d8e;transition:background .18s,color .18s}
+#show:hover,#show[aria-pressed=true]{color:#007d72;background:#eef8f6}
+#show[aria-pressed=false] .slash{display:none}
+.error:not(:empty){padding:11px 14px;margin:0 0 15px;background:#fff3ef;border-radius:8px;color:#a23b21;overflow-wrap:anywhere}
+.primary{display:flex;align-items:center;justify-content:center;gap:14px;border-radius:9px;background:#007d72;color:white;font-weight:600;width:100%;height:49px;font-size:16px;margin-top:30px;transition:background .2s,transform .2s,box-shadow .2s}
+.primary::after{content:"";display:block;width:18px;height:18px;background:currentColor;clip-path:polygon(0 45%,79% 45%,48% 15%,55% 8%,99% 50%,55% 92%,48% 85%,79% 55%,0 55%);transition:transform .22s}
+.primary:hover{background:#006c62;box-shadow:0 6px 15px #007d721c}
+.primary:hover::after{transform:translateX(3px)}
+.primary:active{transform:scale(.986)}
+.primary:disabled{opacity:.65;cursor:wait}
+#note{display:block;margin:22px 0 0;color:#657488;font-size:13px;text-align:center}
+@keyframes enter{from{opacity:0;transform:translateY(9px)}}
+@keyframes rise{from{opacity:.24;transform:translateY(18px)}}
+@keyframes trace{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes light{50%{opacity:.58}}
+@media(max-width:980px){
+ main{grid-template-columns:48% 52%}
+ .intro p{max-width:19em}
+ .sky{width:127%;left:-14%}
+}
+@media(max-width:740px){
+ main{display:block}
+ aside{display:flex;align-items:center;min-height:clamp(112px,21svh,182px);padding:22px max(7vw,24px)}
+ .brand{font-size:24px;gap:9px}
+ .brand svg{height:34px;width:34px}
+ .intro{display:none}
+ .sky{left:auto;right:-7%;bottom:auto;top:2%;width:max(74%,310px);mask-image:linear-gradient(90deg,transparent 0%,#000 36%)}
+ section{padding:clamp(34px,6svh,60px) max(6vw,22px) max(35px,env(safe-area-inset-bottom))}
+ h1{font-size:27px}
+ #desc{margin:7px 0 27px;font-size:14px}
+ .control{margin-bottom:18px}
+ .primary{margin-top:24px}
+}
+@media(max-width:740px) and (max-height:650px){
+ aside{min-height:88px}
+ section{padding-block:28px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important}
+}
 </style>
-<style>
-body{display:grid;place-items:center;min-height:100svh;padding:32px 20px;background:linear-gradient(130deg,#edf6f3,#f7fafb 60%,#eef2f8)}
-main{width:min(880px,100%);display:grid;grid-template-columns:1fr 1.06fr;background:white;box-shadow:0 18px 65px #183d4810;border:1px solid #e1eae9;border-radius:22px;overflow:hidden}aside{padding:48px 40px;background:#0b4e48;position:relative;overflow:hidden;color:white;isolation:isolate}
-aside .brand{color:white}aside .brand span{background:#ffffff1a;color:#cbf7e8}
-aside h2{font-size:29px;font-weight:640;line-height:1.48;margin:62px 0 13px}aside p{color:#d1eae2;max-width:270px;line-height:1.9}
-.chart{position:absolute;bottom:0;left:0;width:100%;z-index:-1}section{padding:66px 54px;align-self:center}section>.brand{display:none}section>p{margin:8px 0 28px}input{width:100%;margin:7px 0 18px;font-size:16px}button.primary{width:100%;margin:4px 0 16px}.error:not(:empty){padding:8px 10px;margin:0 0 14px;background:#fff1eb;border-radius:8px}small{display:block;font-size:13px}
-@media(max-width:760px){main{display:block;max-width:430px}aside{display:none}section>.brand{display:flex;margin-bottom:34px}section{padding:32px 26px}body{padding:16px}}
-</style></head><body><main><aside><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg>店账<span>商家版</span></div>
-<h2>把每家店的账<br>看得更清楚。</h2><p>从订单成交到货款入账，逐日核对退款、推广消耗与平台费用。</p>
-<svg class="chart" aria-hidden="true" viewBox="0 0 420 171" fill="none"><defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#53d6a7" stop-opacity=".32"/><stop offset="1" stop-color="#53d6a7" stop-opacity="0"/></linearGradient></defs>
-<path d="M0 42H420M0 84H420M0 126H420M64 0V171M136 0V171M208 0V171M280 0V171M352 0V171" stroke="#fff" opacity=".07"/>
-<path d="M0 120L64 92 136 104 208 58 280 80 352 28 420 38V180H0Z" fill="url(#fill)"/><path d="M0 120L64 92 136 104 208 58 280 80 352 28 420 38" stroke="#74dfbd" stroke-width="2.5" stroke-linejoin="round"/><circle cx="352" cy="28" r="6" fill="#08776a" stroke="#afffe6" stroke-width="3"/></svg></aside>
-<section><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg>店账<span>商家版</span></div><h1 id="title">登录工作台</h1><p id="desc">查看店铺的经营数据与核算进度</p>
-<form method="post" action="/login"><label>账号<input name="username" required maxlength="80" autocomplete="username" placeholder="输入账号"></label>
-<label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入密码"></label>
-<div id="error" role="alert" class="error"><!--ERROR--></div><button class="primary" type="submit">登录</button></form>
-<small id="note">首次使用请向管理员索取邀请链接。</small></section></main>
+</head>
+<body>
+<main>
+<aside>
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 40 40">
+      <defs>
+        <linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+        <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient>
+      </defs>
+      <path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/>
+      <path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/>
+      <path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/>
+    </svg>店账
+  </div>
+  <div class="intro">
+    <h2>把每家店的账<br>看得更清楚<em>。</em></h2>
+    <p>从订单成交到货款入账，<br>逐日核对退款、推广消耗与平台费用。</p>
+  </div>
+  <div class="stars" aria-hidden="true"></div>
+  <!-- A self-contained horizon, with no requests to outside image or tile services. -->
+  <svg class="sky" aria-hidden="true" viewBox="0 0 800 530" fill="none">
+    <defs>
+      <radialGradient id="air"><stop stop-color="#13c8ff" stop-opacity=".72"/><stop offset=".6" stop-color="#0599ea" stop-opacity=".2"/><stop offset="1" stop-color="#078ce3" stop-opacity="0"/></radialGradient>
+      <radialGradient id="glow"><stop stop-color="#fff"/><stop offset=".09" stop-color="#fff7bf"/><stop offset=".18" stop-color="#ffc26d" stop-opacity=".84"/><stop offset=".45" stop-color="#ff914d" stop-opacity=".24"/><stop offset="1" stop-color="#ff702d" stop-opacity="0"/></radialGradient>
+      <radialGradient id="ocean" cx=".5" cy=".5" r=".5">
+        <stop stop-color="#020a15"/><stop offset=".66" stop-color="#030d1d"/><stop offset=".85" stop-color="#082139"/>
+        <stop offset=".96" stop-color="#0b4366"/><stop offset=".995" stop-color="#1784bd"/><stop offset="1" stop-color="#8defff"/>
+      </radialGradient>
+      <radialGradient id="node"><stop stop-color="#fff"/><stop offset=".12" stop-color="#78ffe1"/><stop offset=".4" stop-color="#52ffdf" stop-opacity=".38"/><stop offset="1" stop-color="#47ffee" stop-opacity="0"/></radialGradient>
+      <linearGradient id="route"><stop stop-color="#4bf9d1" stop-opacity=".4"/><stop offset=".53" stop-color="#befdfe"/><stop offset="1" stop-color="#26e5bc" stop-opacity=".45"/></linearGradient>
+      <linearGradient id="beam"><stop stop-color="#ff852f" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#f3813f" stop-opacity="0"/></linearGradient>
+      <linearGradient id="night" x1=".55" y1=".36" x2=".45" y2="1"><stop stop-color="#030d19" stop-opacity="0"/><stop offset="1" stop-color="#020811" stop-opacity=".91"/></linearGradient>
+      <clipPath id="earth"><circle cx="498" cy="690" r="560"/></clipPath>
+      <pattern id="lights" width="71" height="47" patternUnits="userSpaceOnUse">
+        <path stroke="#ffaa5e" stroke-width="1.6" stroke-linecap="round" d="M5 9h.2M19 14h.1M11 10h.2M35 26h.4M58 31h.2M63 38h.1"/>
+        <path stroke="#ffe3b4" stroke-linecap="round" d="M10 14h.2M17 13h.1M42 25h.1M51 28h.1M59 34h.1M65 35h.1M4 46h.1M28 7h.1M39 44h.2M22 15h.3"/>
+      </pattern>
+      <g id="city"><circle r="15" fill="url(#node)"/><circle r="2.3" fill="#efffff"/></g>
+      <g id="gold"><circle r="16" fill="url(#glow)"/><circle r="1.7" fill="#fff"/></g>
+      <path id="arcA" pathLength="1" d="M94 415 Q244 59 527 305"/>
+      <path id="arcB" pathLength="1" d="M238 311 Q355 82 527 305"/>
+      <path id="arcC" pathLength="1" d="M381 406 Q420 205 527 305"/>
+      <path id="arcD" pathLength="1" d="M527 305 Q713 2 754 296"/>
+      <path id="arcE" pathLength="1" d="M527 305 Q625 159 677 383"/>
+      <path id="arcF" pathLength="1" d="M238 311 Q314 221 381 406"/>
+      <path id="arcG" pathLength="1" d="M381 406 Q564 187 677 383"/>
+    </defs>
+    <ellipse cx="468" cy="229" rx="528" ry="224" fill="url(#air)"/>
+    <g stroke="#79cbef" stroke-width=".85">
+      <circle cx="498" cy="690" r="630" opacity=".16"/>
+      <circle cx="498" cy="690" r="579" opacity=".21"/>
+      <circle cx="498" cy="690" r="586" stroke-width="8" stroke-dasharray=".7 6.2" opacity=".24"/>
+    </g>
+    <circle cx="498" cy="690" r="560" fill="url(#ocean)" stroke="#b4f9ff" stroke-width="1.8"/>
+    <g clip-path="url(#earth)">
+      <g stroke="#66c7fe" stroke-width=".75" opacity=".17">
+        <path d="M-70 335Q425 76 880 252M-70 483Q425 145 880 349M-70 653Q425 231 880 471M-70 840Q425 354 880 630"/>
+        <path d="M458 129Q69 199 -13 600M467 129Q217 196 152 600M470 129Q345 190 329 600M475 129Q465 190 509 600M478 129Q594 180 711 600M480 129Q713 144 897 546"/>
+      </g>
+      <path fill="url(#lights)" d="M33 423L120 281L183 231L225 222L238 257L276 270L307 269L315 253L355 252L371 232L421 239L453 261L453 278L481 282L512 252L551 255L574 237L549 213L599 185L694 183L755 211L728 231L664 220L629 244L594 249L568 278L610 317L606 345L589 343L562 320L547 301L514 314L510 343L495 357L489 373L466 381L442 376L414 405L448 426L442 471L392 453L381 423L351 387L341 360L308 347L272 368L249 404L239 456L226 446L209 391L191 365L135 371L100 399L121 447L90 474L39 457Z M692 259L663 302L629 312L623 323L646 319L686 288L712 251Z M541 398L559 435L546 466L534 429Z M472 450L508 465L509 491L476 499L441 467Z M151 426L123 469L145 495L148 555L26 560L30 502L58 487L100 463L108 430Z"/>
+      <rect width="800" height="530" fill="url(#night)"/>
+    </g>
+    <g class="routes" stroke="url(#route)" stroke-width="1.2">
+      <use href="#arcA"/><use href="#arcB"/><use href="#arcC"/><use href="#arcD"/><use href="#arcE"/>
+      <use href="#arcF" stroke="#ffd187" opacity=".64"/><use href="#arcG" stroke="#ffd187" opacity=".58"/>
+    </g>
+    <g class="flares">
+      <use href="#city" x="94" y="415"/><use href="#city" x="238" y="311"/>
+      <use href="#city" x="381" y="406"/><use href="#city" x="527" y="305"/>
+      <use href="#city" x="677" y="383"/><use href="#city" x="754" y="296"/>
+      <use href="#gold" x="485" y="347"/><use href="#gold" x="293" y="312"/><use href="#gold" x="591" y="221"/>
+      <circle cx="527" cy="305" r="12" stroke="#78ffe1" opacity=".7"/>
+      <circle cx="527" cy="305" r="21" stroke="#78ffe1" opacity=".26"/>
+    </g>
+    <circle cx="257" cy="184.5" r="98" fill="url(#glow)"/>
+    <rect x="21" y="184" width="470" height="1.2" fill="url(#beam)"/>
+  </svg>
+</aside>
+<section aria-labelledby="title">
+  <div class="signin">
+    <h1 id="title">登录工作台</h1>
+    <p id="desc" aria-live="polite">查看店铺的经营数据与核算进度</p>
+    <form method="post" action="/login">
+      <label for="username">账号</label>
+      <div class="control">
+        <input id="username" name="username" required maxlength="80" autocomplete="username" placeholder="输入账号" autocapitalize="none" spellcheck="false">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="7.7" r="3.9"/><path d="M4.5 20c0-4.3 3.1-6.6 7.5-6.6s7.5 2.3 7.5 6.6"/></svg>
+      </div>
+      <label for="password">密码</label>
+      <div class="control">
+        <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2.4"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+        <button type="button" id="show" aria-label="显示密码" aria-pressed="false" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4L20 20"/></svg>
+        </button>
+      </div>
+      <div id="error" role="alert" class="error"><!--ERROR--></div>
+      <button class="primary" type="submit">登录</button>
+    </form>
+    <small id="note">首次使用请向管理员索取邀请链接。</small>
+  </div>
+</section>
+</main>
 <script>
+const show=document.getElementById('show'),password=document.getElementById('password');
+function reveal(visible){
+ password.type=visible?'text':'password';
+ show.setAttribute('aria-pressed',String(visible));
+}
+show.hidden=false;
+show.onclick=()=>reveal(password.type==='password');
+window.addEventListener('pagehide',()=>reveal(false));
+document.querySelector('form').addEventListener('submit',()=>reveal(false));
 if(location.pathname==='/join'){
- const token=location.hash.slice(1),form=document.querySelector('form'),btn=form.querySelector('button'),error=document.getElementById('error');
+ const token=location.hash.slice(1),form=document.querySelector('form'),btn=form.querySelector('button[type=submit]'),error=document.getElementById('error');
  const title=document.getElementById('title'),desc=document.getElementById('desc'),note=document.getElementById('note');
  let role='';
  history.replaceState(null,'','/join');
@@ -44,7 +233,7 @@ if(location.pathname==='/join'){
    const owner=role==='owner',name=role==='operator'?'运营成员':'只读成员';
    title.textContent=owner?'注册独立商家':'加入团队 · '+name;
    desc.textContent=owner?'你将拥有独立工作空间，初始为 0 家店铺。请自行绑定自己的店铺。':'你将加入邀请人的工作空间，可查看和导出该空间全部店铺数据。若你是独立商家，请停止注册并索取独立商家链接。';
-   if(!owner)desc.style.color='#91410b';
+   if(!owner)desc.classList.add('caution');
    btn.textContent=owner?'创建独立工作空间':'确认以'+name+'身份加入';
    if(result.switchAccount)note.textContent='注册成功后，本浏览器会切换至新账号。';
    form.hidden=false;btn.disabled=false;
