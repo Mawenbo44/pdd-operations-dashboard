@@ -4,6 +4,20 @@
 
 无需在 GitHub 保存服务器密钥、安装自托管 Runner、开放新端口或建立私网。服务器必须能直接通过 HTTPS 访问 `github.com` 和 `api.github.com`。发布器不接受远程命令，不提供 SSH 会话。
 
+## 日常推送
+
+在仓库根目录使用已登录的 Git 和 GitHub CLI。短期分支基于最新的 `origin/main`，提交并复核本次改动、运行相关回归后，执行一次发布命令。
+
+```bash
+python3 -B -m deploy.ci.publish
+```
+
+命令将当前提交推到同名分支，创建或复用指向 `main` 的合并请求。GitHub 的 `Dashboard release checks` 通过后，命令复核分支、仓库、基线和目标提交，按该提交合并，再跟踪主线推送检查。服务器在下一轮检查时拉取通过的版本。普通功能分支单独推送和第三方合并请求不会自动上线。
+
+发布命令在发起方运行，需保持运行到检查完成。检查失败、目标变化或等待超时会停止。合并前中断可在原分支重跑。已合并时用 `python3 -B -m deploy.ci.publish --watch-main <完整合并提交号>` 继续核对。合并后关闭命令不会中止服务器的自动拉取。GitHub 通过表示候选版本可发布，实际切换结果以服务器版本登记、发布日志和健康检查为准。
+
+若变更包含登录服务、依赖或主机配置等人工升级路径，先按下文的发布范围拆分。只发布与当前服务兼容的部分。保留独立升级提交，待配套升级完成且本机发布器可识别后再整合。
+
 ## 首次启用
 
 适用于与仓库现有 [systemd 单元](../deploy/systemd/) 和 [Nginx 配置](../deploy/nginx/) 一致的主机。需要 Git 2.30 以上、系统 Python 3.10 以上、看板 Python 3.11 以上、Playwright、报表依赖与有效的域名证书。应用目录为 `/var/lib/pdd-dashboard/pdd-dashboard`，已有 `.runtime/bin/python` 和 `work/accounts/registry.db`。运行用户 `pdd-dashboard` 需要能写入上级数据目录和需变更的源码目录。
