@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'decision_api.dart';
 import 'desk_connection.dart';
+import 'order_checks.dart';
 import 'style.dart';
 
 /// In the decision sheet, keep the source and its exact period next to the
@@ -25,32 +26,79 @@ class _FindingEvidenceState extends State<FindingEvidence> {
   String? selected;
   int limit = 5;
   bool busy = false;
+  bool hidden = false;
+  bool ordersOpen = false;
   String? error;
   List<Json>? days, exceptions;
+  final statistics = <AfterSaleTable, Map<String, List<Json>>>{};
+  final loading = <AfterSaleTable>{};
+  final errors = <AfterSaleTable, String>{};
+
+  @override
+  void didUpdateWidget(FindingEvidence oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.card == widget.card && oldWidget.api == widget.api) return;
+    selected = null;
+    ordersOpen = false;
+    limit = 5;
+    days = exceptions = null;
+    busy = false;
+    error = null;
+    statistics.clear();
+    loading.clear();
+    errors.clear();
+  }
+
+  Future<void> loadStats(AfterSaleTable table) async {
+    final api = widget.api, card = widget.card;
+    final onExpired = widget.onExpired;
+    if (api == null ||
+        loading.contains(table) ||
+        statistics.containsKey(table)) {
+      return;
+    }
+    bool current() => mounted && widget.api == api && widget.card == card;
+    setState(() {
+      loading.add(table);
+      errors.remove(table);
+    });
+    try {
+      final values = await api.afterSaleStats(card, table);
+      if (current()) statistics[table] = values;
+    } catch (e) {
+      if (e is DeskError && e.signedOut) onExpired?.call(e.message);
+      if (!current()) return;
+      errors[table] = e is DeskError
+          ? e.message
+          : '暂时无法读取${table.title}，原有对账明细仍可查看。';
+    } finally {
+      if (current()) setState(() => loading.remove(table));
+    }
+  }
 
   Future<void> load({bool review = false}) async {
-    final api = widget.api;
+    final api = widget.api, card = widget.card;
+    final onExpired = widget.onExpired;
     if (api == null || busy) return;
+    bool current() => mounted && widget.api == api && widget.card == card;
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final rows = await api.refundDetails(widget.card, exceptions: review);
-      if (!mounted) return;
+      final rows = await api.refundDetails(card, exceptions: review);
+      if (!current()) return;
       if (review) {
         exceptions = rows;
       } else {
         days = rows;
       }
     } catch (e) {
-      if (!mounted) return;
-      if (e is DeskError && e.signedOut) {
-        widget.onExpired?.call(e.message);
-      }
+      if (e is DeskError && e.signedOut) onExpired?.call(e.message);
+      if (!current()) return;
       error = e is DeskError ? e.message : '暂时无法读取对账明细，请稍后重试';
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (current()) setState(() => busy = false);
     }
   }
 
@@ -203,6 +251,85 @@ class _FindingEvidenceState extends State<FindingEvidence> {
     ];
   }
 
+  String amount(int? cents) => hidden && cents != null ? '••••' : money(cents);
+
+  Widget refundCounts(Json item) {
+    final cases = item['退款笔数'], orders = item['退款订单数'];
+    final counts = [
+      cases == null ? '笔数待核' : '$cases 笔',
+      orders == null ? '单数待核' : '$orders 单',
+    ].join(' / ');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '$counts · ${amount(item['售后金额¥'])}',
+          style: type(13, color: muted),
+        ),
+        if (item['核验'] != '已核') hint(item['核验'] ?? '待核', warning: true),
+      ],
+    );
+  }
+
+  Widget dailyTable(AfterSaleTable table, String day) {
+    final daily = statistics[table]?[day];
+    return ExpansionTile(
+      key: ValueKey(table),
+      tilePadding: EdgeInsets.zero,
+      title: Text(
+        table.title,
+        style: type(15, color: pine, weight: FontWeight.bold),
+      ),
+      onExpansionChanged: (open) {
+        if (open) loadStats(table);
+      },
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (loading.contains(table))
+          const LinearProgressIndicator()
+        else if (errors[table] case final message?) ...[
+          hint(message, warning: true),
+          TextButton(
+            onPressed: () => loadStats(table),
+            child: const Text('重新读取'),
+          ),
+        ] else if (daily == null)
+          hint('$day 暂无${table.title}数据，待核。', warning: true)
+        else if (table == AfterSaleTable.stages) ...[
+          hint('$day · 以退款成功时的发货和确认收货记录分类。全额或部分按同单截至该笔的累计已核本金与买家实付比较。'),
+          hint('同一订单可能有多笔退款并跨类，订单数请看合计。'),
+          for (final item in daily)
+            ExpansionTile(
+              key: ValueKey((day, item['退款分类'])),
+              tilePadding: EdgeInsets.zero,
+              initiallyExpanded: item['退款分类'] == '合计',
+              title: Text(
+                item['退款分类'],
+                style: type(14, weight: FontWeight.bold),
+              ),
+              subtitle: refundCounts(item),
+              children: [
+                for (final name in ['售后金额', '已核本金', '退券扣账'])
+                  pair(name, amount(item['$name¥'])),
+                if (item['核验'] == '已核') pair('核验', '已核'),
+              ],
+            ),
+        ] else ...[
+          hint('$day · 订单优惠按成交日统计，优惠券和平台补贴按资金发生日统计。三项分列，已核金额无需再加到利润。'),
+          pair('订单平台优惠', amount(daily.single['订单平台优惠¥'])),
+          pair('订单核验', daily.single['订单核验'] ?? '待核'),
+          const Divider(color: line),
+          for (final name in ['优惠券入账', '退款退券', '券净额'])
+            pair(name, amount(daily.single['$name¥'])),
+          const Divider(color: line),
+          for (final name in ['平台补贴汇入', '平台补贴退回', '平台补贴净额'])
+            pair(name, amount(daily.single['$name¥'])),
+          pair('资金核验', daily.single['资金核验'] ?? '待核'),
+        ],
+      ],
+    );
+  }
+
   List<Widget> refundDays(List<Json> source) {
     if (source.isEmpty) return [hint('所选日期暂无可核对的售后日报。')];
     final row = source.firstWhere(
@@ -210,28 +337,45 @@ class _FindingEvidenceState extends State<FindingEvidence> {
     );
     final cases = exceptions?.where((r) => r['day'] == row['day']).toList();
     return [
-      dropdown([for (final r in source) r['day'] as String]),
+      Row(
+        children: [
+          Expanded(
+            child: dropdown([for (final r in source) r['day'] as String]),
+          ),
+          IconButton(
+            tooltip: hidden ? '显示金额' : '隐藏金额',
+            icon: Icon(
+              hidden
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+            ),
+            onPressed: () => setState(() => hidden = !hidden),
+          ),
+        ],
+      ),
+      dailyTable(AfterSaleTable.stages, row['day']),
+      dailyTable(AfterSaleTable.marketing, row['day']),
       heading('按退款完成日'),
-      pair('平台日报成功退款', money(row['reportedRefund'])),
-      pair('已采售后成功金额', money(row['detailRefund'])),
+      pair('平台日报成功退款', amount(row['reportedRefund'])),
+      pair('已采售后成功金额', amount(row['detailRefund'])),
       pair(
         '退款订单 / 售后笔数',
         '${row['refundOrders'] ?? '—'} 单 / ${row['refundCases'] ?? '—'} 笔',
       ),
-      pair('商家已核退款本金', money(row['debited'])),
-      pair('关联退券', money(row['refundCoupon'])),
-      pair('计入利润的退款', money(row['refund'])),
+      pair('商家已核退款本金', amount(row['debited'])),
+      pair('关联退券', amount(row['refundCoupon'])),
+      pair('计入利润的退款', amount(row['refund'])),
       pair('待匹配扣账', '${row['refundPending'] ?? '待核'}'),
       pair('流水号未分配', '${row['refundUnallocated'] ?? '待核'}'),
       if ((row['unallocatedCouponCases'] ?? 0) > 0)
         hint('有 ${row['unallocatedCouponCases']} 笔售后涉及整单退券。订单已扣一次，单笔金额未分配。'),
       heading('按资金发生日'),
-      pair('退款本金支出', money(row['cashRefund'])),
-      pair('退券支出', money(row['cashRefundCoupon'])),
-      pair('其中整单退券', money(row['orderCouponCash'])),
-      pair('售后补偿', money(row['serviceDebit'])),
-      pair('其中运费补偿', money(row['shippingCompensation'])),
-      pair('申诉补回收入', money(row['cashback'])),
+      pair('退款本金支出', amount(row['cashRefund'])),
+      pair('退券支出', amount(row['cashRefundCoupon'])),
+      pair('其中整单退券', amount(row['orderCouponCash'])),
+      pair('售后补偿', amount(row['serviceDebit'])),
+      pair('其中运费补偿', amount(row['shippingCompensation'])),
+      pair('申诉补回收入', amount(row['cashback'])),
       hint('扣账可能晚于退款。两组数据按不同日期归集，不能直接相减。申诉补回仅冲抵店铺其他扣款。'),
       if (cases == null && !busy)
         OutlinedButton(
@@ -245,9 +389,9 @@ class _FindingEvidenceState extends State<FindingEvidence> {
           const Divider(color: line),
           pair('售后编号', '${r['claim'] ?? '待核'}'),
           pair('订单号', '${r['order'] ?? '待核'}'),
-          pair('售后金额', money(r['amount'])),
-          pair('已核商家扣账', money(r['debited'])),
-          pair('当日待结扣账', money(r['provisional'])),
+          pair('售后金额', amount(r['amount'])),
+          pair('已核商家扣账', amount(r['debited'])),
+          pair('当日待结扣账', amount(r['provisional'])),
           pair('扣账日', '${r['booking'] ?? '待核'}'),
           pair('扣账编号', '${r['bill'] ?? '待核'}'),
           hint('${r['note'] ?? '待核'}', warning: true),
@@ -260,41 +404,75 @@ class _FindingEvidenceState extends State<FindingEvidence> {
   @override
   Widget build(BuildContext context) {
     final card = widget.card;
-    final refunds = card.id == 11 && widget.api != null && card.scope != null;
-    if (card.peer == null && card.competition == null && !refunds) {
+    final scope = card.scope, api = widget.api;
+    final refunds = card.id == 11 && api != null && scope != null;
+    final evidence = card.peer != null || card.competition != null || refunds;
+    final orders = card.supportsOrderChecks && api != null && scope != null;
+    if (!evidence && !orders) {
       return const SizedBox.shrink();
     }
-    final scope = card.scope;
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Material(
         color: canvas,
         borderRadius: BorderRadius.circular(14),
-        child: ExpansionTile(
-          title: Text(
-            refunds
-                ? '售后对账明细'
-                : card.id == 26
-                ? '同行同层逐日对比'
-                : '机会商品快照',
-            style: type(15, color: pine, weight: FontWeight.bold),
-          ),
-          onExpansionChanged: (expanded) {
-            if (expanded && refunds && days == null && !busy) load();
-          },
-          expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        child: Column(
           children: [
-            if (card.peer != null) ...peer(card.peer!),
-            if (card.competition != null) ...competition(card.competition!),
-            if (refunds && scope != null) ...[
-              hint('最新账台 · ${scope.first} 至 ${scope.last}'),
-              if (days != null) ...refundDays(days!),
-              if (busy) const LinearProgressIndicator(),
-              if (error != null) hint(error!, warning: true),
-              if (error != null && days == null && !busy)
-                TextButton(onPressed: () => load(), child: const Text('重新读取')),
-            ],
+            if (evidence)
+              ExpansionTile(
+                key: ValueKey((card, widget.api)),
+                title: Text(
+                  refunds
+                      ? '售后对账明细'
+                      : card.id == 26
+                      ? '同行同层逐日对比'
+                      : '机会商品快照',
+                  style: type(15, color: pine, weight: FontWeight.bold),
+                ),
+                onExpansionChanged: (expanded) {
+                  if (expanded && refunds && days == null && !busy) load();
+                },
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                children: [
+                  if (card.peer != null) ...peer(card.peer!),
+                  if (card.competition != null)
+                    ...competition(card.competition!),
+                  if (refunds) ...[
+                    hint('最新账台 · ${scope.first} 至 ${scope.last}'),
+                    if (days != null) ...refundDays(days!),
+                    if (busy) const LinearProgressIndicator(),
+                    if (error != null) hint(error!, warning: true),
+                    if (error != null && days == null && !busy)
+                      TextButton(
+                        onPressed: () => load(),
+                        child: const Text('重新读取'),
+                      ),
+                  ],
+                ],
+              ),
+            if (orders)
+              ExpansionTile(
+                key: ValueKey(('orderchecks', card, api)),
+                title: Text(
+                  '逐单对账',
+                  style: type(15, color: pine, weight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  '${scope.first} 至 ${scope.last}',
+                  style: type(13, color: muted),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                onExpansionChanged: (open) => setState(() => ordersOpen = open),
+                children: [
+                  if (ordersOpen)
+                    OrderChecks(
+                      card: card,
+                      api: api,
+                      onExpired: widget.onExpired,
+                    ),
+                ],
+              ),
           ],
         ),
       ),

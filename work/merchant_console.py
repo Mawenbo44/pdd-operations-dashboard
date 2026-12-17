@@ -348,7 +348,8 @@ def add_live_cash(tables,data,today):
 def refund_conflict_rows(tables,data):
     """Keep identifiers in the shop's drilldown, never in aggregate diagnostics."""
     days={d for d,r in data['incremental']['days'].items() if r.get('refundConflict')}
-    if not days:return
+    disputed=set()
+    if not days:return disputed
     claims={str(r[1]):r for r in tables['returns']['rows'] if r[10]=='退款成功'}
     book={str(r['ref']):r for r in data['refunds'] if r['status']=='退款成功'}
     rows=tables['exceptions']['rows']
@@ -359,6 +360,8 @@ def refund_conflict_rows(tables,data):
         official=(claim[16],claim[2],claim[5]) if claim else None
         posted=(record['day'],record['sn'],record['cents']) if record else None
         if official==posted and not record.get('conflict'):continue
+        if not any(v and v[0] in days for v in (official,posted)):continue
+        disputed.update(v[1] for v in (official,posted) if v and v[1])
         reason=('售后库缺少对应成功记录' if not claim else '利润账缺少对应成功记录' if not record else
                 '成功售后与利润记录不一致')
         for day,sn,amount in dict.fromkeys(v for v in (official,posted) if v and v[0] in days):
@@ -368,10 +371,11 @@ def refund_conflict_rows(tables,data):
             else:
                 rows.append([day,sn,ref,amount,None,None,None,None,reason])
             if official and posted and official[0]==posted[0]:break
+    return disputed
 
 
 def build(folder,mid,label):
-    report=collection_report.report(folder,mid,label)
+    report=collection_report.report(folder,mid,label,refund_facts=True)
     data=profit_store.data(folder,mid)
     tables=report['tables']
     add_live_cash(tables,data,report['last'])
@@ -406,7 +410,7 @@ def build(folder,mid,label):
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
             row['incomeEstimated']=True
     tables['payments']=payment_table(days)
-    refund_conflict_rows(tables,data)
+    disputed=refund_conflict_rows(tables,data)
     missing_refunds=refund_views(days,tables)
     tables['adproducts']=ad_tables(folder,mid,report,days)
     from decisions import profit_pending_reason
@@ -422,6 +426,15 @@ def build(folder,mid,label):
     # expense_table populates the two posting-date totals for this comparison.
     for day in days:
         day['refundTiming']=refund_timing(day,report.get('refundTiming',{}).get(day['day']))
+    # These are independent views of existing sales and cash entries, never new profit inputs.
+    import marketing_subsidies
+    import refund_analysis
+    tables.update(marketing_subsidies.build(days,tables))
+    disputed.update(sn for group in data['incremental'].get('saleConflicts',{}).values() for sn in group)
+    disputed.update(report['disputedOrders'])
+    tables.update(refund_analysis.build(days,tables,report['refundFacts'],conflicts=disputed))
+    # Retain private identifiers only in the internal cache, not in the summary.
+    data['orderCheckConflicts']=disputed
     state={}
     fp=folder/'sync-status.json'
     if fp.is_file():
@@ -627,6 +640,10 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                 info,tables,data=build(folder,int(mid),label)
                 hit=(sig,time.monotonic(),info,tables,data,{})
             _,created,info,tables,data,extra=hit
+            if section in ('orderchecks','export') and 'orderchecks' not in tables:
+                import order_checks
+                tables['orderchecks']=order_checks.build(info['days'],tables,today=info['today'],
+                                                         conflicts=data.get('orderCheckConflicts',()))
             if section in ('items','export','decisions') and not extra:
                 extra=item_tables(folder,int(mid),tables,data)
                 hit=(sig,created,info,tables,data,extra)

@@ -46,9 +46,21 @@
 | 交易与核验 | `trade`、`evidence`、`daily`、`orders`、`changes` |
 | 商品与流量 | `traffic`、`products`、`goods` |
 | 推广 | `adproducts`、`ads`、`adjustments` |
-| 退款与售后 | `returns`、`exceptions`、`care` |
-| 资金 | `cash`、`receipts`、`subsidies`、`pending`、`aging`、`balance`、`limits`、`fundchanges`、`deposits`、`moves`、`expenses` |
+| 退款与售后 | `returns`、`exceptions`、`care`、`refundstages`、`refundlinks` |
+| 资金 | `cash`、`receipts`、`subsidies`、`marketing`、`marketingflows`、`orderchecks`、`pending`、`aging`、`balance`、`limits`、`fundchanges`、`deposits`、`moves`、`expenses` |
 | 数据健康与任务 | `sources`、`history` |
+
+下列单店只读表通过现有 `GET /shop/{id}/desk/{section}` 提供。按登录成员在本工作空间内的店铺权限读取，覆盖近 90 个北京时间自然日。列名带 ¥ 的金额为整数分，原始编号按文本处理。旧版服务可能不提供这些表。客户端遇到缺表、缺店或缺日应提示不可核实，不补零。
+
+| 表 | 每行所指及核验范围 |
+| --- | --- |
+| `orderchecks` | 本店一个订单号一行，按需构建。返回核对日、状态、原因、成交与回款分项、退款与退券分项、补贴、售后编号及对账编号。无单号流水单独查 `marketingflows` |
+| `marketing` | 每日一行。订单优惠按成交日，券和平台补贴按入账日。`coverage[day]` 内 `orders`、`coupon`、`platform` 分别控制三项，`ledger` 表示资金日记录完整，`bills` 表示两种资金项目都可汇总 |
+| `marketingflows` | 一笔原始流水一行，金额保留正负号。同单售后编号只供追溯。缺少活动结算凭据时不标注具体活动 |
+| `refundstages` | 每日合计、五类成功退款和待核各一行。`coverage[day].refunds` 指成功售后的单数、金额与来源已核，已核本金与退券各自允许为空。合计不能再与分组相加 |
+| `refundlinks` | 每个窗口内有成功日的成功售后一行。按完成时点归类，同单累计本金可含窗口前已核售后。同单优惠与流水金额可在多行重复 |
+
+上述表在整店 ZIP 内固定为 27 退款分类、28 退款订单关联、29 营销补贴、30 补贴流水、31 逐单对账。CSV 金额为元。逐单数据沿用工作台整表接口，客户端按日期和单号筛选。核验汇总及 `/checks/data` 不新增这些逐单凭据。详见[核验规则](RECONCILIATION.md)。
 
 `days` 中单行的**部分字段示例**，合成数据表示已知成交为零，推广费已知，另有待核项。真实响应含更多字段。
 

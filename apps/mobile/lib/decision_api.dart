@@ -48,6 +48,14 @@ class Scope {
   }
   String get range =>
       first == last ? brief(first) : '${brief(first)} – ${brief(last)}';
+
+  bool includesDay(Object? day) {
+    if (day is! String || day.compareTo(first) < 0 || day.compareTo(last) > 0) {
+      return false;
+    }
+    final parsed = DateTime.tryParse(day);
+    return parsed != null && iso(parsed) == day;
+  }
 }
 
 void check(bool ok) {
@@ -108,10 +116,17 @@ class Finding {
     check(const ['待核', '关注', '增长', '稳定', '样本不足'].contains(status));
   }
 
+  bool get supportsOrderChecks => const {11, 14, 17}.contains(id);
+
   bool matches(String text) {
     if ('$name$label$fact$query'.contains(text)) return true;
+    if (supportsOrderChecks && '逐单对账逐单核验订单号回款差额待回款'.contains(text)) return true;
     if (id == 26 && '同行同层访客数浏览量成交转化率'.contains(text)) return true;
-    if (id == 11 && '售后退款对账退券运费补偿申诉补回'.contains(text)) return true;
+    if (id == 11 &&
+        ('售后退款对账退券运费补偿申诉补回退款分类营销补贴平台补贴优惠券'.contains(text) ||
+            AfterSaleTable.categories.any((name) => name.contains(text)))) {
+      return true;
+    }
     if (id != 27) return false;
     if ('竞品机会商品${competition?['keyword'] ?? ''}'.contains(text)) return true;
     final rows = competition?['rows'];
@@ -333,6 +348,82 @@ class Answer {
   }
 }
 
+// The gateway returns the full shop table. Keep the requested columns and
+// business days only, regardless of display order or optional extra columns.
+Iterable<Json> _scopedRows(Json raw, String names, Scope scope) sync* {
+  final fields = (raw['fields'] as List).cast<String>();
+  final columns = names.split(' ');
+  final indices = {for (final (index, name) in fields.indexed) name: index};
+  check(indices.length == fields.length && columns.every(indices.containsKey));
+  for (final row in (raw['rows'] as List).cast<List>()) {
+    check(row.length == fields.length);
+    final day = row[indices[columns.first]!] as String;
+    if (!scope.includesDay(day)) continue;
+    final data = <String, dynamic>{};
+    for (final field in columns) {
+      final value = row[indices[field]!];
+      if (field.endsWith('¥')) {
+        check(value == null || value is int);
+      } else if (const {'退款笔数', '退款订单数', '成功退款笔数'}.contains(field)) {
+        check(value == null || (value is int && value >= 0));
+      } else {
+        check(value == null || value is String);
+      }
+      data[field] = value;
+    }
+    yield data;
+  }
+}
+
+enum AfterSaleTable {
+  stages('refundstages', '退款分类', '退款成功日 退款分类 退款笔数 退款订单数 售后金额¥ 已核本金¥ 退券扣账¥ 核验'),
+  marketing(
+    'marketing',
+    '营销补贴',
+    '日期 订单平台优惠¥ 优惠券入账¥ 退款退券¥ 券净额¥ 平台补贴汇入¥ 平台补贴退回¥ 平台补贴净额¥ 订单核验 资金核验',
+  );
+
+  final String path, title, _columns;
+  const AfterSaleTable(this.path, this.title, this._columns);
+  static const categories = [
+    '合计',
+    '未发货退款',
+    '已发货全额退款',
+    '已发货部分退款',
+    '已收货全额退款',
+    '已收货部分退款',
+    '待核',
+  ];
+
+  // Project by column name. Never infer a missing amount or sum order counts
+  // across categories, since one order can have several successful claims.
+  Map<String, List<Json>> _read(Json raw, Scope scope) {
+    final result = <String, List<Json>>{};
+    for (final data in _scopedRows(raw, _columns, scope)) {
+      final day = data[this == stages ? '退款成功日' : '日期'] as String;
+      final daily = result.putIfAbsent(day, () => []);
+      check(
+        this == stages
+            ? categories.contains(data['退款分类']) &&
+                  !daily.any((item) => item['退款分类'] == data['退款分类'])
+            : daily.isEmpty,
+      );
+      daily.add(data);
+    }
+    if (this == stages) {
+      for (final daily in result.values) {
+        check(daily.length == categories.length);
+        daily.sort(
+          (a, b) => categories
+              .indexOf(a['退款分类'])
+              .compareTo(categories.indexOf(b['退款分类'])),
+        );
+      }
+    }
+    return result;
+  }
+}
+
 class DecisionApi {
   final Transport send;
   final Set<String> _allowed;
@@ -343,34 +434,66 @@ class DecisionApi {
     if (!_allowed.containsAll(scope.ids)) throw StateError('请重新选择有权限的店铺');
   }
 
+  static const orderStatuses = ['有差异', '待核', '待回款', '已核对'];
+  static const _orderColumns =
+      '核对日 订单号 核验状态 差异原因 成交日 买家实付¥ 订单回款¥ 回款差额¥ 平台优惠¥ 券入账¥ 券差额¥ '
+      '订单实收¥ 成功退款笔数 对照本金¥ 退款扣账¥ 本金差额¥ 应退券¥ 退券扣账¥ 退券差额¥ 补贴汇入¥ '
+      '补贴退回¥ 平台补贴净额¥ 售后编号 对账编号 核对建议';
+
+  Future<List<Json>> orderChecks(Finding card) async {
+    final scope = _detailScope(card, orders: true);
+    final raw = await send(
+      DeskRequest(Uri(path: '/shop/${card.shop}/desk/orderchecks')),
+    ).timeout(const Duration(seconds: 30));
+    final result = _scopedRows(raw, _orderColumns, scope).toList();
+    final seen = <String>{};
+    for (final row in result) {
+      final sn = row['订单号'];
+      check(sn is String && sn.trim().isNotEmpty && seen.add(sn.trim()));
+      check(orderStatuses.contains(row['核验状态']));
+    }
+    return result;
+  }
+
+  Scope _detailScope(Finding card, {bool orders = false}) {
+    final shop = card.shop, scope = card.scope;
+    if ((orders ? !card.supportsOrderChecks : card.id != 11) ||
+        scope == null ||
+        !scope.ids.contains(shop) ||
+        !_allowed.contains(shop)) {
+      throw StateError('请选择有权限的店铺及对账场景');
+    }
+    return scope;
+  }
+
+  Future<Map<String, List<Json>>> afterSaleStats(
+    Finding card,
+    AfterSaleTable table,
+  ) async {
+    final scope = _detailScope(card);
+    final raw = await send(
+      DeskRequest(Uri(path: '/shop/${card.shop}/desk/${table.path}')),
+    ).timeout(const Duration(seconds: 30));
+    return table._read(raw, scope);
+  }
+
   // Read the same reconciled values as the Web workbench. Retain only the
   // selected card's shop and dates, including cards opened from AI citations.
   Future<List<Json>> refundDetails(
     Finding card, {
     bool exceptions = false,
   }) async {
-    final shop = card.shop, scope = card.scope;
-    if (card.id != 11 ||
-        scope == null ||
-        !scope.ids.contains(shop) ||
-        !_allowed.contains(shop)) {
-      throw StateError('请选择有权限的店铺及退款场景');
-    }
+    final scope = _detailScope(card);
+    final shop = card.shop;
     final section = exceptions ? 'exceptions' : 'summary';
     final raw = await send(DeskRequest(Uri(path: '/shop/$shop/desk/$section')))
         .timeout(const Duration(seconds: 30));
-    bool within(dynamic d) =>
-        d is String &&
-        d.compareTo(scope.first) >= 0 &&
-        d.compareTo(scope.last) <= 0 &&
-        DateTime.tryParse(d) != null &&
-        iso(DateTime.parse(d)) == d;
     final selected = <Json>[];
     if (exceptions) {
       // The refund review report can contain multiple claims on one order.
       for (final row in raw['rows'] as List) {
         check(row is List && row.length >= 9);
-        if (!within(row[0])) continue;
+        if (!scope.includesDay(row[0])) continue;
         selected.add({
           'day': row[0],
           'order': row[1],
@@ -387,7 +510,7 @@ class DecisionApi {
       check(raw['label'] == card.label);
       final seen = <String>{};
       for (final day in (raw['days'] as List).cast<Json>()) {
-        if (!within(day['day'])) continue;
+        if (!scope.includesDay(day['day'])) continue;
         check(seen.add(day['day']));
         selected.add({
           'day': day['day'],

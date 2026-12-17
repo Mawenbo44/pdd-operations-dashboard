@@ -21,9 +21,12 @@ sys.path[:0] = [str(ROOT / p) for p in ("work", "deploy/login", "tests")]
 import account_manager
 import auth
 import decisions
+import marketing_subsidies
 import members
 import native_web
 import operator_analysis
+import order_checks
+import refund_analysis
 import shop_assistant
 import test_decisions
 
@@ -33,7 +36,9 @@ class FixtureSite(auth.Handler, native_web.Gateway):
         path = urlsplit(self.path).path
         if path == "/team/api":
             return super().do_GET()
-        if not re.fullmatch(r"/shop/[a-f0-9]{32}/desk/summary", path) and path not in (
+        if path in ("/shop/" + "d" * 32 + "/desk/" + name for name in ("marketing", "orderchecks")):
+            return self.reply(404)  # The legacy merchant lacks the optional table.
+        if not re.fullmatch(r"/shop/[a-f0-9]{32}/desk/(summary|refundstages|marketing|orderchecks)", path) and path not in (
             "/me", "/accounts/data", "/desk/v1/decisions", "/desk/v1/assistant"
         ):
             return self.reply(404)
@@ -57,6 +62,34 @@ class FixtureSite(auth.Handler, native_web.Gateway):
             del self.headers[key]
             self.headers[key] = value
         return native_web.Gateway.dispatch(self)
+
+
+def sample_after_sales(day, section, *, verified):
+    """Use the Web builders, including a second claim on the same order."""
+    day = dict(day, refundCases=2, reportedRefundOrders=1, detailRefund=day["refund"],
+               debited=day["refund"] if verified else None, refundCoupon=0 if verified else None)
+    d, income = day["day"], day["income"]
+    amounts = [100, day["refund"] - 100]
+    tables = {
+        "orders": {"rows": [[d, "s", None, None, None, 1, income - 100, 100, income, "已收货"]]},
+        "returns": {"rows": [
+            [d, ref, "s", "sku", 1, value, value, 0, None, "退款", "退款成功",
+             None, None, None, "已核", None, d, 0] for ref, value in enumerate(amounts, 1)
+        ]},
+        "cash": {"rows": [
+            [d, None, "s", "订单回款", income - (100 if verified else 101), "交易收入", "交易收入", "", "a"],
+            [d, None, "s", "订单退款", -day["refund"], "退款", "退款", "", "b"],
+            [d, None, "s", "优惠券补贴", 100, "优惠券结算", "优惠券补贴", "优惠券补贴", "c"],
+            [d, None, "s", "平台补贴退回", -3, "其他", "其他支出", "平台补贴-补贴退回", "r"],
+        ]},
+    }
+    tables.update(marketing_subsidies.build([day], tables))
+    facts = {1: dict(stage="未发货", extent="部分"), 2: dict(stage="已收货", extent="部分")}
+    tables.update(refund_analysis.build([day], tables, facts))
+    if section == "orderchecks":
+        today = str(dt.date.fromisoformat(d) + dt.timedelta(days=1))
+        return order_checks.build([day], tables, today=today)
+    return tables[section]
 
 
 def sample_report(folder, mall, label, section, window=None, *, question=""):
@@ -83,6 +116,8 @@ def sample_report(folder, mall, label, section, window=None, *, question=""):
             day["adRevenue"] += 100
     if section == "summary":
         return info
+    if section in ("refundstages", "marketing", "orderchecks"):
+        return sample_after_sales(info["days"][-1], section, verified=mall != 2)
     if section != "decisions":
         raise AssertionError("Unexpected report")
     report = decisions.analyze(info, tables, items, stock, window=window)
