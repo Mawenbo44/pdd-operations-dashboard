@@ -167,3 +167,34 @@ class CrossWindow(unittest.TestCase):
             self.assertEqual(self.run_collect(), dict(requested=1, matched=1, cases=2, remaining=2))
             self.assertEqual(self.run_collect()['requested'], 0)
         self.post.assert_called_once()
+
+    def test_late_second_refund_preserves_earlier_case_and_checks_all_debits(self):
+        self.bill()
+        self.result(self.row())
+        self.assertEqual(self.run_collect()['matched'],1)
+        self.bill(bid='late',value=-150,day=self.last)
+        with closing(ledger.connect(self.folder)) as db,db:
+            first=tuple(db.execute("select * from cases where ref='ref1'").fetchone())
+            db.execute("update refund_rechecks set checked=?",(str(self.last),))
+            self.assertIn(order(1),backfill.candidates(db,5,self.first,self.last))
+        second=self.row(id='r2',refundAmount=150,closeTime=midnight(self.last))
+        with self.assertRaisesRegex(ValueError,'未完整'):
+            backfill._save(self.folder,5,order(1),[second])
+        with self.assertRaisesRegex(ValueError,'冲突'):
+            backfill._save(self.folder,5,order(1),[self.row(goodsNumber=2),second])
+        self.assertEqual(backfill._save(self.folder,5,order(1),[self.row(),dict(second,refundAmount=151)]),0)
+        self.result(self.row(),second)
+        self.assertEqual(self.run_collect(),dict(requested=1,matched=1,cases=1,remaining=0))
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual(first,tuple(db.execute("select * from cases where ref='ref1'").fetchone()))
+            self.assertFalse(backfill.candidates(db,5,self.first,self.last))
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertEqual(db.execute('select count(*),sum(cents) from p_ref').fetchone(),(2,450))
+
+    def test_split_postings_fully_explained_do_not_trigger_rechecks(self):
+        self.bill(value=-180)
+        self.bill(value=-120,bid='late',day=self.last)
+        self.result(self.row())
+        self.assertEqual(self.run_collect()['matched'],1)
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertFalse(backfill.candidates(db,5,self.first,self.last))

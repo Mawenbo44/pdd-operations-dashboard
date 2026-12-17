@@ -1,6 +1,9 @@
 """Synthetic model replies only. No provider, database or configured key is used."""
 import json
+import sqlite3
 import ssl
+import tempfile
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -12,6 +15,20 @@ import shop_assistant as ai
 
 
 class ScopedEvidence(TestCase):
+    def test_period_and_metric_must_match_the_cited_amount(self):
+        card=next(c for c in dec.analyze(*sample())['cards'] if c['id']==13)
+        for fact in ('上期利润8400元，本期利润4900元，变化-3500元。',card['fact']):
+            facts=[dict(shop='店铺1',facts=[dict(index=1,fact=fact+'本期退款800元。')])]
+            for answer in ('本期利润4900元，上期利润8400元[1]。',
+                           '利润 ¥8400 → ¥4900[1]。本期退款800元[1]。'):
+                self.assertTrue(ai.supported(answer,facts,1),answer)
+            for answer in ('本期利润8400元，上期利润4900元[1]。',
+                           '利润 ¥4900 → ¥8400[1]。','利润从4900元升至8400元[1]。',
+                           '本期利润8400，上期利润4900[1]。','利润4900元 -> 8400元[1]。',
+                           '本期利润800元，本期退款4900元[1]。',
+                           '上期退款800元[1]。','本期利润-4900元[1]。'):
+                self.assertFalse(ai.supported(answer,facts,1),answer)
+
     def test_negative_amount_has_to_stay_negative(self):
         facts=[dict(index=1,shop='店铺1',evidence='利润 −¥3,500.00，转化率变化 -1.20 个百分点')]
         for amount in ('-3500元','−0.35万元','￥-3500','－￥3,500.00'):
@@ -37,6 +54,87 @@ class ScopedEvidence(TestCase):
         self.assertTrue(ai.supported('利润合计30元[1]。店铺1变化-15元[1]。店铺2变化+10元[1]。',data,1))
         for claim in ('店铺1利润30元[1]','店铺1变化+10元[1]','利润合计10元[1]'):
             self.assertFalse(ai.supported(claim,data,1))
+
+
+class FollowUpScope(TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base=Path(temp.name)
+        self.a,self.b,self.other='a'*32,'b'*32,'c'*32
+        self.ids=[self.a,self.b]
+        with closing(sqlite3.connect(self.base/'registry.db')) as db,db:
+            db.execute('create table accounts(id,label,mall,status,workspace)')
+            db.executemany('insert into accounts values(?,?,?,?,?)',[
+                (self.a,'甲店',1,'ready','mine'),(self.b,'乙店',2,'ready','mine'),
+                (self.other,'丙店',3,'ready','other')])
+        self.report=dec.analyze(*sample())
+        self.read=[]
+        for ctx in (patch.object(ai,'configured_key',return_value=''),
+                    patch.object(ai,'call_provider',side_effect=AssertionError('unexpected model'))):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def fetch(self,path,mall,label,section,window,question=''):
+        self.read.append((path.name,question))
+        return self.report
+
+    def ask(self,question,**kwargs):
+        body=dict(shops=self.ids,question=question)
+        body.update(kwargs)
+        return ai.respond(self.base,'mine',body,self.fetch)
+
+    def test_follow_ups_keep_shop_dates_and_sku_until_explicit_override(self):
+        query='甲店昨天二十斤利润多少'
+        result=self.ask(query)
+        yesterday=str(ai.dt.datetime.now(ai.TZ).date()-dec.DAY)
+        for next_q,target,token in [('那售后呢',self.a,'20斤'),('那推广呢',self.a,'20斤'),
+                                    ('那退款呢',self.a,'20斤'),('那乙店十斤呢',self.b,'10斤'),
+                                    ('那利润呢',self.b,'10斤'),('那全部规格呢',self.b,'')]:
+            result=self.ask(next_q,previous=query,context=result['context'])
+            self.assertEqual(result['context'],dict(shops=[target],selector=token,
+                                                    **{'from':yesterday,'to':yesterday}))
+            self.assertEqual((result['first'],result['last']),(yesterday,yesterday))
+            self.assertEqual({s['shop'] for s in result['sources']},{target})
+            query=next_q
+        result=self.ask('全部店铺的利润呢',previous=query,context=result['context'])
+        self.assertEqual(result['context']['shops'],self.ids)
+        self.assertEqual({s['shop'] for s in result['sources']},set(self.ids))
+        result=self.ask('那甲店前天退款呢',context=result['context'])
+        before=str(ai.dt.date.fromisoformat(yesterday)-dec.DAY)
+        self.assertEqual((result['first'],result['last']),(before,before))
+        self.assertEqual(result['context']['shops'],[self.a])
+
+    def test_selection_and_current_permissions_rechecked_every_time(self):
+        result=self.ask('乙店昨天利润多少',shops=[self.a])
+        self.assertEqual(result['sources'],[])
+        self.assertIn('不在选中范围',result['answer'])
+        self.assertEqual([key for key,_ in self.read],[self.a])
+        q='甲店昨天利润多少'
+        scope=self.ask(q)['context']
+        for invalid in (dict(scope,shops=[self.other]),dict(scope,shops=[]),
+                        dict(scope,selector='利润是多少'),dict(scope,facts=['0元'])):
+            with self.assertRaises((ValueError,LookupError)):
+                self.ask('那推广呢',previous=q,context=invalid)
+        with closing(sqlite3.connect(self.base/'registry.db')) as db,db:
+            db.execute("update accounts set status='expired' where id=?",(self.a,))
+        with self.assertRaises(LookupError):
+            self.ask('那推广呢',previous=q,context=scope)
+
+    def test_decision_and_answer_share_only_identical_evidence(self):
+        answer=self.ask('甲店昨天利润多少')
+        decisions=dec.dashboard(self.base,'mine',self.ids,(answer['first'],answer['last']),self.fetch)
+        source=answer['sources'][0]
+        card=next(c for c in decisions['shops'][0]['cards'] if c['id']==source['detailScene'])
+        digest=source['evidenceHash']
+        self.assertRegex(digest,r'^[0-9a-f]{64}$')
+        self.assertEqual(digest,card['evidenceHash'])
+        self.assertNotIn('evidenceHash',self.report['cards'][0])
+        for key in ('fact','sample','evidence','query','action'):
+            self.assertNotEqual(digest,dec.evidence_hash(dict(card,**{key:'变更'}),[self.a]))
+        self.assertNotEqual(digest,dec.evidence_hash(card,self.ids))
+        comparison=self.ask('昨天哪家店铺利润高')['sources'][0]
+        self.assertEqual(comparison['evidenceHash'],decisions['comparison']['evidenceHash'])
 
 
 def reply(model='gpt-6.3-astra',text='请核对经营周期',deepseek=False):
@@ -91,6 +189,33 @@ class ModelChecks(TestCase):
         self.assertIn('GPT 未连通',second['reason'])
         self.assertNotIn('隐藏字段',str(second))
         self.assertEqual(json.loads(backup.request.call_args.args[2])['thinking']['type'],'enabled')
+
+    def test_tool_queries_charge_each_request_with_workspace_isolation_and_expiry(self):
+        clock=SimpleNamespace(monotonic=lambda:0)
+        with patch.object(ai,'time',clock),patch.object(ai,'call_provider',
+                side_effect=['查证|实收变化','请核对经营周期']*5+['核对同店','再次核对']) as provider:
+            for _ in range(5):
+                self.assertEqual(self.ask()['provider'],'openai')
+            self.assertIn('繁忙',self.ask()['reason'])
+            self.assertEqual(provider.call_count,10)
+            isolated=ai.respond(Path('.'),self.id()+'.other',
+                                dict(shops=[self.shop['id']],question='利润怎么样',mode='deep'),None)
+            self.assertEqual(isolated['provider'],'openai')
+            clock.monotonic=lambda:60
+            self.assertEqual(self.ask()['provider'],'openai')
+            self.assertEqual(provider.call_count,12)
+
+    def test_last_attempt_cannot_trigger_backup_or_tool_beyond_limit(self):
+        for answer in ('查证|成交波动',ai.BeforeRequestError()):
+            with patch.object(ai,'_calls',ai.defaultdict(ai.deque)), \
+                    patch.object(ai,'_slots',ai.threading.BoundedSemaphore(1)), \
+                    patch.object(ai,'call_provider',side_effect=['核对周期']*9+[answer]) as provider:
+                for _ in range(9):
+                    self.assertEqual(self.ask()['provider'],'openai')
+                self.assertIn('繁忙',self.ask()['reason'])
+                self.assertEqual(provider.call_count,10)
+                self.assertTrue(ai._slots.acquire(blocking=False))
+                ai._slots.release()
 
     def test_unconfirmed_models_never_relabelled(self):
         for mode,identity in [('standard',None),('standard','wrong'),('standard','deepseek-flash-2026-13-32'),

@@ -87,6 +87,7 @@ Future<void> main(List<String> args) async {
         result.equal == (group == 'A' ? 21 : 6) &&
             result.unknown == 0 &&
             result.different == 0 &&
+            result.missingCards == 0 &&
             result.changing == 0,
         result.summary,
       );
@@ -98,6 +99,7 @@ Future<void> main(List<String> args) async {
           ids,
         ).load(Scope.recent(ids, DateTime.now()));
         require(b.total('profit') == 490700, '第二商家独立金额');
+        require(b.shops.single.cards.every((c) => c.id < 18), '兼容基础结构');
       }
     } finally {
       await site.logout();
@@ -115,17 +117,27 @@ Future<void> checkAnswers(DeskConnection site) async {
   final scope = Scope.recent(ids, DateTime.now());
   final report = await api.load(scope);
   await compareWeb(site, report);
+  bool hasInsights(ShopReport shop) {
+    final scenes = shop.cards.map((card) => card.id).toSet();
+    return scenes.containsAll([for (var id = 18; id <= 28; id++) id]);
+  }
   require(
-    report.all.length == 49 && report.total('profit') == 1470000,
+    report.shops.length == 3 &&
+        report.shops.every(hasInsights) &&
+        report.total('profit') == 1470000,
     '三店决策与合计',
   );
   final single = await api.load(Scope([ids.first], scope.first, scope.last));
-  require(single.all.length == 17, '单店决策');
+  require(hasInsights(single.shops.single), '单店扩展决策');
   final caps = await api.capabilities();
   require(!caps.standard && !caps.deep, '本地模式');
   for (final mode in ['auto', 'standard', 'deep']) {
     final answer = await api.ask(scope, '利润为什么变化？', mode);
-    require(answer.provider == 'local' && answer.sources.length == 3, mode);
+    final profitShops = answer.sources
+        .where((source) => source.scene == 13)
+        .map((source) => source.shop)
+        .toSet();
+    require(answer.provider == 'local' && profitShops.containsAll(ids), mode);
     for (final source in answer.sources) {
       require(answer.resolve(report, source) != null, '依据跳转');
     }
@@ -148,5 +160,24 @@ Future<void> checkAnswers(DeskConnection site) async {
         singleAnswer.sources.every((s) => s.shop == ids[1]),
     '只引用指定店铺',
   );
-  print('Viewer, shop scope, 49/17 findings, totals and local answers passed.');
+  const question = 'fixture-b 的 SKU:other-sku 每单赚多少？';
+  final sku = await api.ask(scope, question, 'standard');
+  final evidence = sku.sources.firstWhere((source) => source.scene == 25);
+  require(
+    evidence.shop == ids[1] &&
+        evidence.query == 'other-sku' &&
+        sku.resolve(report, evidence) == null,
+    '不能将问题中的指定规格跳转到默认主力规格',
+  );
+  final second = await api.ask(scope, '那推广呢？', 'standard',
+      previous: question, context: sku.context);
+  final third = await api.ask(scope, '那退款呢？', 'standard',
+      previous: '那推广呢？', context: second.context);
+  require(
+    third.sources.isNotEmpty &&
+        third.sources.every((source) => source.shop == ids[1]) &&
+        third.sources.any((source) => source.query == 'other-sku'),
+    '连续追问保留店铺和指定规格',
+  );
+  print('Viewer, shop scope, extended findings, totals and local answers passed.');
 }

@@ -77,8 +77,9 @@ class _AssistantViewState extends State<AssistantView> {
     });
     latest();
     try {
+      final previous = turns.lastOrNull;
       final answer = await widget.api.ask(widget.report.scope, question, mode,
-          previous: turns.lastOrNull?.question);
+          previous: previous?.question, context: previous?.answer.context);
       if (!mounted) return;
       setState(() {
         turns.add((question: question, answer: answer));
@@ -170,7 +171,7 @@ class _AssistantViewState extends State<AssistantView> {
     final card = answer.resolve(report, source);
     if (card == null) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('数据已变化，请重新核对这条判断')));
+          .showSnackBar(const SnackBar(content: Text('当前判断与引用的范围或数据不一致，请重新核对')));
       return;
     }
     widget.onEvidence(card);

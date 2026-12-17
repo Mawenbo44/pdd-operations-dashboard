@@ -2,9 +2,32 @@ from pathlib import Path
 from contextlib import closing
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET,csv,io,re
+import datetime as dt
+import json
+from profit_store import connect, cash, shop
 
+TZ = dt.timezone(dt.timedelta(hours=8))
 NO_DEAL_REFUND='未成交，退款成功'
 UNDATED=('待付款','已取消','待成交',NO_DEAL_REFUND)
+
+
+def verify_mall(row, mid):
+    """Session checks still apply when a platform response omits the shop ID."""
+    if not isinstance(row, dict):
+        raise ValueError('来源记录格式不符')
+    for key in ('mallId', 'mall_id', '店铺ID', '店铺id'):
+        if key in row and str(row[key]).strip() != str(mid):
+            raise ValueError('来源记录店铺不符')
+
+
+def beijing_time(value):
+    text = str(value or '').strip()
+    if text in ('', '-', '--'):
+        return None
+    moment = dt.datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=TZ)
+    return moment.astimezone(TZ).isoformat(timespec='seconds')
 
 
 def check_trade_date(row):
@@ -14,7 +37,23 @@ def check_trade_date(row):
         raise ValueError('缺少成交时间')
     if status==NO_DEAL_REFUND and (when or any(str(row.get(k) or '').strip() for k in ('发货时间','确认收货时间'))):
         raise ValueError('未成交退款与履约证据冲突')
-    return when
+    if when:
+        local = beijing_time(when)
+        if not local:
+            raise ValueError('成交时间格式无效')
+        return local
+    return ''
+
+
+def check_scope(mid, rows, lo, hi):
+    """CSV includes the two partial boundary days, but nothing beyond them."""
+    first = str(dt.date.fromisoformat(lo) - dt.timedelta(days=1))
+    last = str(dt.date.fromisoformat(hi) + dt.timedelta(days=1))
+    for row in rows:
+        verify_mall(row, mid)
+        when = check_trade_date(row)
+        if when and not first <= when[:10] <= last:
+            raise ValueError('订单成交日超出官方报表区间')
 
 
 def read_order_file(path):
@@ -63,21 +102,12 @@ def read(p):
    rows.append(vals)
   return [{name:r.get(k,'') for k,name in rows[0].items()} for r in rows[1:]]
 
-import datetime as dt
-import json
-from profit_store import connect, cash, shop
-
-TZ = dt.timezone(dt.timedelta(hours=8))
 
 
-def save_orders(orders, lo, hi, expected_mid):
-    """A completed CSV is usable independently of the after-sales report."""
-    dt.date.fromisoformat(lo)
-    dt.date.fromisoformat(hi)
-    if lo > hi:
-        raise ValueError('订单日期范围无效')
+def sale_rows(orders, expected_mid):
     full = {}
     for row in orders:
+        verify_mall(row, expected_mid)
         sn = row['订单号'].strip()
         if not sn or sn in full:
             raise ValueError('订单号为空或重复，需核对多行金额分摊')
@@ -90,15 +120,42 @@ def save_orders(orders, lo, hi, expected_mid):
             raise ValueError('已成交订单缺少商家实收或有效件数')
         full[sn] = (expected_mid,sn,sn,row['样式ID'].strip(),row['商品'],row['商品规格'],
                     day,qty,cash(amount) if amount else None,when or None,row['商品id'].strip(),status)
+    return full
+
+
+def sale_conflicts(db, mid, full, scope, excluded=()):
+    from import_conflicts import Conflict, SALE_REVISION
+    issues = []
+    for sn, line, day, sku, qty, income, gid in db.execute(
+            'select sn,line,day,sku,qty,income,goods_id from p_sale where mid=? and day is not null', (mid,)):
+        if sn in excluded or (day not in scope and sn not in full):
+            continue
+        new = full.get(sn)
+        if (not new or line != sn or (day, sku, qty, income) != (new[6], new[3], new[7], new[8])
+                or (gid and gid != new[10])):
+            issues.append(Conflict(sn, sn, {day, new[6] if new else None}, SALE_REVISION,
+                                   (day, qty, income), (new[6], new[7], new[8]) if new else None))
+    return issues
+
+
+def write_sales(db, full):
+    db.executemany("""insert or replace into p_sale
+        (mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status)
+        values (?,?,?,?,?,?,?,?,?,?,?,?)""", full.values())
+
+
+def save_orders(orders, lo, hi, expected_mid):
+    """Legacy single-file import. The browser flow commits both ledgers together."""
+    from business_ledger import dates
+    scope = set(dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi)))
+    full = sale_rows(orders, expected_mid)
     with closing(connect()) as db, db:
+        db.execute('begin immediate')
         if shop(db) != expected_mid:
             raise ValueError('订单报表店铺不符')
-        previous = {r[0] for r in db.execute('select sn from p_sale where mid=? and day between ? and ?', (expected_mid,lo,hi))}
-        if previous - full.keys() or any(not full[sn][6] for sn in previous):
-            raise ValueError('订单报表缺少历史成交单，保留上次快照')
-        db.executemany('''insert or replace into p_sale
-            (mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status)
-            values (?,?,?,?,?,?,?,?,?,?,?,?)''',full.values())
+        if sale_conflicts(db, expected_mid, full, scope):
+            raise ValueError('订单报表缺少历史成交单或金额变化，保留上次快照')
+        write_sales(db, full)
         db.execute('insert or replace into p_loaded values(?,?,?,?,?)',
                    (expected_mid,'orders',lo,hi,len(full)))
     print('官方订单行数',len(full),'已成交',sum(bool(x[6]) for x in full.values()),flush=True)
@@ -106,6 +163,7 @@ def save_orders(orders, lo, hi, expected_mid):
 
 def refund_row(mid, key, row):
     from incremental_profit import day_of
+    verify_mall(row, mid)
     sn = str(row.get('orderSn') or '').strip()
     status = str(row.get('afterSalesTitle') or '').split('，')[-1].strip()
     amount = row.get('refundAmount')

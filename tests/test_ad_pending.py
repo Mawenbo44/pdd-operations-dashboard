@@ -121,3 +121,20 @@ class AdReview(unittest.TestCase):
         with self.db as db:
             db.execute("update ad_flow set category='待分类'")
         self.assertEqual(self.read()[1]['adStatus'],'账户有未分类流水')
+
+    def test_reconciliation_distinguishes_morning_review_from_actual_delta(self):
+        import reconciliation_review
+        def notes():
+            ad,day,ready=self.read()
+            day['available']=dict(ads=ready,bills=True,refunds=True,debits=True,dealEvidence=True)
+            result=reconciliation_review.details([day],{},'2026-11-15',{})
+            return [r for r in result['rows'] if r[1]=='推广']
+        self.collect()
+        row,=notes()
+        self.assertIn(self.waiting,row[3])
+        self.assertNotIn('未核平',str(row))
+        self.assertNotIn('补采',row[-1])
+        self.collect('2026-11-15T11:35:00+08:00')
+        self.assertNotIn('未核平',str(notes()))
+        with self.db as db:db.execute('update promotion_report set amount=301')
+        self.assertIn('未核平',str(notes()))

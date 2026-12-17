@@ -104,18 +104,53 @@ def proven(rows,days):
     return result,good
 
 
+_SIZE=re.compile(r'(?<![\d.])(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半][零〇一二两三四五六七八九十百千万半点]*)(公斤|千克|斤|kg|克|g|毫升|升|ml)(?![a-z])')
+_CODE=re.compile(r'(?:sku|规格号|商品id)\s*[：:#]?\s*([a-z0-9_-]+)')
+_DIGITS=str.maketrans('零〇一二两三四五六七八九','001223456789')
+
+
+def _size_token(match):
+    amount,unit=match.groups()
+    if amount=='半':
+        amount='0.5'
+    elif not amount[0].isdigit():
+        # Parse the complete token. Unsupported forms keep their exact
+        # spelling, so a failed conversion cannot silently match all rows.
+        digits=amount.translate(_DIGITS)
+        if re.fullmatch(r'(?:[1-9]千)?(?:0?[1-9]百)?(?:0?[1-9]?十)?0?[1-9]?(?:点[0-9]+)?',digits):
+            whole,_,fraction=digits.partition('点')
+            parts=re.findall(r'([1-9]?)([千百十])',whole)
+            n=sum(int(v or '1')*{'千':1000,'百':100,'十':10}[k] for v,k in parts)
+            if whole and whole[-1].isdigit():
+                n+=int(whole[-1])
+            amount=str(n)+('.'+fraction if fraction else '')
+    if '.' in amount:
+        amount=amount.rstrip('0').rstrip('.')
+    return amount+unit
+
+
+def _filters(text):
+    text=text.lower()
+    # A SKU ending with a digit must not swallow the following size.
+    sizes=''.join(_CODE.sub('、',text).split())
+    return {_size_token(m) for m in _SIZE.finditer(sizes)},set(_CODE.findall(text))
+
+
+def selector(text):
+    """Canonical query filters only, with no merchant facts or free-form prose."""
+    sizes,codes=_filters(text)
+    return '、'.join(sorted(sizes)+['sku:'+code for code in sorted(codes)])
+
+
 def locate(rows,question):
     """Match explicit SKU, exact spec or independent weight tokens, never fuzzy-match another size."""
-    text=question.replace('两斤','2斤').replace('十斤','10斤').replace(' ','').lower()
-    sizes=set(re.findall(r'(?<![\d.])\d+(?:\.\d+)?(?:公斤|斤|kg|克|g|升|ml)',text))
-    codes=set(re.findall(r'(?:sku|规格号|商品id)[：:#]?([a-z0-9_-]+)',text))
+    sizes,codes=_filters(question)
     if not sizes and not codes:
         return rows,''
     def wanted(r):
-        spec=str(r[5] or '').replace(' ','').lower()
         if codes and not codes.intersection({r[2].lower(),r[3].lower()}):
             return False
-        return not sizes or any(re.search(r'(?<![\d.])'+re.escape(size)+r'(?![a-z])',spec) for size in sizes)
+        return not sizes or sizes.intersection(_filters(str(r[5] or ''))[0])
     return [r for r in rows if wanted(r)],'、'.join(sorted(sizes|codes))
 
 

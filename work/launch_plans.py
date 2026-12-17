@@ -142,14 +142,27 @@ def _observations(folder,mid,today,p,memory):
     # Test-spend guidance requires a verified own-store sale of the proposed
     # SKU plus attributable, net positive ad results for the same listing.
     days=set(facts.recent)
-    promoted={str(row[1]) for row in tables.get('adproducts',{}).get('rows',[])
-              if len(row)>6 and row[0] in days and evidence._number(row[4]) and row[4]
-              and evidence._number(row[6]) and row[6]}
+    net_by_goods=defaultdict(int)
+    incomplete=set()
+    for row in tables.get('adproducts',{}).get('rows',[]):
+        if row[0] not in days:
+            continue
+        gid=str(row[1])
+        if (len(row)<=6 or not evidence._number(row[6]) or
+                not evidence._number(row[5]) or row[6]>row[5] or
+                (len(row)>8 and row[6] and not (evidence._number(row[8]) and row[8]))):
+            incomplete.add(gid)
+        elif row[4]:
+            net_by_goods[gid]+=row[6]
     eligible=set()
     if str(today-evidence.DAY) in days and days<=facts.spend.keys():
-        for gid in promoted & known:
+        for gid in (net_by_goods.keys() & known) - incomplete:
             metrics=facts.measure(gid,dt.date.fromisoformat(min(days)),len(days))
-            if metrics['gross'] is not None and metrics['gross']>metrics['spend']>0:
+            # Use the listing's verified gross margin as a screening
+            # assumption only. Organic sales alone must not cover ad spend.
+            gross,spend,income=metrics['gross'],metrics['spend'],metrics['income']
+            if (income and gross is not None and gross>spend>0 and
+                    min(income,net_by_goods[gid])*min(gross,income)//income > spend):
                 eligible.add(gid)
     singles={(str(r[1]),str(r[2])):r[7] for r in stock}
     local=[]
@@ -306,11 +319,13 @@ def _suggest(p,mode,n,obs,rates):
     form=dict(cost=purchase if fractional else p['cost'],units=1 if fractional else n,
               targetBps=p['goal'] if p['goalType']=='rate' else 0,
               ad=p['ad'],**{k:p[k] for k in LABELS})
+    estimated=[]
     for key,field in (('shipping','freight'),('pack','pack')):
         if form[key] is None:
             estimates=[rates[str(s)][field] for s in obs['local'] if str(s) in rates]
             if estimates:
                 form[key]=_median(estimates)
+                estimated.append(key)
                 bits.append(f"{LABELS[key]}暂用在售同数量成本分项中位值 {cash(form[key])}，需复核")
     missing=[LABELS[k] for k in LABELS if form[k] is None]
     fee,promo=form['feeBps'],form['promo']
@@ -322,11 +337,16 @@ def _suggest(p,mode,n,obs,rates):
     # merchant coupons, delivery terms or ordinary checkout price for this store.
     reference=own
     stress=[]
+    paid=obs['adEvidence'] and not estimated
+    if estimated:
+        bits.append('履约费仍为估值，请核实并填写新品实际运费和包装费后再考虑付费推广')
     if not obs['adEvidence']:
         bits.append('缺少本规格成交或同款推广归因与正贡献依据，暂缓付费推广')
+    elif paid:
+        bits.append('按同款毛利率估算的净归因毛利高于推广费，仅用于筛选，不能证明广告带来增量')
     if not missing:
         base=purchase+form['shipping']+form['pack']+form['risk']
-        if form['ad'] is None and not obs['adEvidence']:
+        if form['ad'] is None and not paid:
             form['ad']=0
             bits.append('本次按自然成交试算，推广费设为零')
         if form['ad'] is None:
@@ -396,8 +416,8 @@ def _suggest(p,mode,n,obs,rates):
                 ad=form['ad'],shipping=form['shipping'],pack=form['pack'],promo=promo,risk=form['risk'],
                 feeBps=fee,requiredProfit=required,roi=roi,stress=stress,productInput=form,
                 reference=reference,buyerPrice=peer,knownFloor=floor,ready=not missing,missing=missing,
-                adEvidence=obs['adEvidence'],
-                review=bool(missing or obs['stopped'] or not reference or target>reference or peer or not obs['adEvidence']),
+                adEvidence=obs['adEvidence'],estimated=estimated,
+                review=bool(missing or obs['stopped'] or not reference or target>reference or peer or not paid),
                 reason='。'.join(bits)+'。')
 
 
@@ -459,6 +479,8 @@ def build(folder,mid,raw,memory=None):
     first=plans[1]['skus'][0]
     if not first['ready']:
         decision='先补齐成本。当前仅提供参考试价，无法判断目标利润能否实现。'
+    elif first['estimated']:
+        decision='暂缓投放。履约成本采用历史估值，请填写新品实际运费和包装费后重新试算。'
     elif not first['adEvidence']:
         decision='暂缓投放。先核实同规格成交、实际成本、售后与商品推广归因，并验证扣除推广后仍有结余。'
     elif first['review']:

@@ -279,6 +279,21 @@ def _same_listing(first, other):
             and all(first['match'][k] == other['match'][k] for k in _COMMON))
 
 
+def _bundle_label(specs):
+    # launch_plans emits integral pieces, or exact gram counts formatted
+    # to at most three decimal places in jin or kilograms.
+    for spec in specs:
+        if re.fullmatch(r'(?:[1-9][0-9]{0,3}|10000)件',spec):
+            continue
+        weight=re.fullmatch(r'(0|[1-9][0-9]{0,4})(?:\.(\d{1,3}))?(公斤|斤)',spec)
+        if not weight:
+            return ''
+        milli=int(weight[1])*1000+int((weight[2] or '').ljust(3,'0'))
+        if not 0<milli<=10000000 or weight[3]=='斤' and milli%2:
+            return ''
+    return ' / '.join(specs) if len(specs)>1 else ''
+
+
 def _bundle_copy(product):
     # The first SKU is a planning default. Do not advertise its weight as the
     # weight of *every* pack. Display each distinct choice in the description.
@@ -287,8 +302,8 @@ def _bundle_copy(product):
     titles, bullets, description = ops_product._compose(facts, ops_product._LAYOUTS, ops_product._BULLET)
     specs = [ops_product._facts(ops_product._clean(v['input']), []).get('sku', '') for v in product['variants']]
     description += '\n可选规格　' + '、'.join(specs)
-    if len(specs)>1 and all(re.fullmatch(r'[1-9][0-9]{0,4}(?:斤|公斤|件)',s) for s in specs):
-        label=' / '.join(specs)
+    label=_bundle_label(specs)
+    if label:
         name=facts['name']
         for t in (name+' '+label+' 可选',label+' 可选 '+name):
             if len(t)<=60:titles.append(t)
@@ -307,8 +322,9 @@ def _bundle_title(product, common):
     facts = ops_product._facts(common, [])
     values = {facts[k] for k in ops_product._TITLE if k != 'sku' and k in facts}
     specs=[v['input']['sku'] for v in product['variants']]
-    if all(re.fullmatch(r'[1-9][0-9]{0,4}(?:斤|公斤|件)',s) for s in specs):
-        values.add(' / '.join(specs)+' 可选')
+    label=_bundle_label(specs)
+    if label:
+        values.add(label+' 可选')
 
     def match(rest, available):
         for value in available:

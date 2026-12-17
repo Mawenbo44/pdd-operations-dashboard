@@ -45,7 +45,11 @@ def sync_one(port=None, shop=None):
                        'reason': 'missing_mall_id', 'action': {'type': 'notify_user',
                        'message': '店铺身份缺失，已停止入库，避免多店交易混合。'}}
 
-    doc = json.load(open(catalog))  # 固定路径覆盖写，用完不删（避免沙箱把 unlink 判成删除弹权限）
+    with open(catalog,encoding="utf-8") as src:
+        doc=json.load(src)
+    if (str(doc.get("mall_id"))!=str(col["mall_id"]) or not isinstance(doc.get("goods"),list)
+            or len(doc["goods"])!=col.get("collected") or doc.get("collected_at")!=col.get("collected_at")):
+        return False, {"ok":False,"stage":"store","reason":"catalog_mismatch"}
     doc["collected_at"] = col.get("collected_at")
     try:
         store.ensure_schema()
@@ -70,6 +74,7 @@ def sync_one(port=None, shop=None):
                                    "message": "数据写入失败。本地模式请检查磁盘；企业模式请检查 PDD_CH_URL 可达后重试"})}
     out = {"ok": True, "mall_id": col["mall_id"], "mall_name": col.get("mall_name"), "shop": shop,
            "collected": col["collected"], "collected_at": col["collected_at"],
+           "daily_pending": not res["daily_days"] or res["daily_days"]!=len(doc.get("day_list") or []),
            "daily_days": res.get("daily_days"), "commit_events": res.get("commit_events"),
            "pass_id_hours": col.get("pass_id_hours"), "health": col.get("health", {})}
     if col.get("action"):  # 登录保鲜预警等采集层提醒
@@ -121,7 +126,7 @@ def main():
             ok, r = sync_one(shop=s["name"])
             r.pop("stored", None)  # 汇总里瘦身
             results.append({k: r.get(k) for k in ("ok", "shop", "mall_id", "collected",
-                                                  "daily_days", "pass_id_hours", "reason", "kind", "stage", "endpoint", "note", "cooldown_s", "action")})
+                                                  "daily_days", "daily_pending", "pass_id_hours", "reason", "kind", "stage", "endpoint", "note", "cooldown_s", "action")})
             if not ok:
                 fails += 1
         out = {"ok": fails == 0, "mode": "all", "shops": len(shops), "failed": fails,

@@ -134,6 +134,20 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('退券待核 1 笔',cards[11]['evidence'])
         self.assertEqual(cards[11]['target'],'returns.exceptions')
 
+    def test_undisclosed_managed_spend_keeps_the_shop_report(self):
+        rows=self.tabs['adproducts']['rows']
+        rows.append([rows[-1][0],'h','商品二','全店托管',None,0,0])
+        for unknown in ['mixed','all']:
+            if unknown=='all':
+                for r in rows:r[4]=None
+            cards=self.cards()
+            self.assertEqual(cards[9]['status'],'待核')
+            self.assertIn('暂不排名',cards[9]['evidence'])
+            self.assertEqual(cards[9]['query'],'')
+            self.assertIn('¥4,900.00',cards[13]['fact'])
+        for d in self.data['days']:d['spend']=0
+        self.assertEqual(self.cards()[9]['status'],'样本不足')
+
     def test_date_guard_and_zero_baseline(self):
         today=dt.date(2026,1,15)
         self.assertEqual(dec.parse_window({},today),('2026-01-08','2026-01-14'))

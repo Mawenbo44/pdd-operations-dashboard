@@ -49,6 +49,11 @@ const money=v=>fmt(v,'money'), ok=Number.isFinite;
 const sum=arr=>arr.length&&arr.every(ok)?arr.reduce((a,b)=>a+b,0):null;
 const ratio=(a,b)=>ok(a)&&ok(b)&&b>0?a/b:null;
 const between=(d,lo=state.lo,hi=state.hi)=>d>=lo&&d<=hi;
+function profitView(row){
+ if(row?.profitConfirmed!==false)return row;
+ if(row.day===today()&&ok(row.profit))return {...row,estimated:true};
+ return {...row,profit:null,gaps:row.gaps?.length?row.gaps:[row.profitPendingReason||'利润待核']}
+}
 const DAY=86400000,shift=(d,n)=>new Date(Date.parse(d)+n*DAY).toISOString().slice(0,10);
 const today=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
 const days=(a,b)=>Array.from({length:Math.round((Date.parse(b)-Date.parse(a))/DAY)+1},(_,i)=>shift(a,i));
@@ -61,7 +66,7 @@ const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success'
  out.adROI=ratio(out.adRevenue,out.spend);out.netROI=ratio(out.adNet,out.spend);out.ctr=ratio(out.clicks,out.views);
  out.roas=ratio(out.income,out.spend);out.netRatio=ok(out.refund)&&ok(out.income)?ratio(out.income-out.refund,out.spend):null;
  out.incomeEstimated=list.some(x=>x?.incomeEstimated);out.estimated=list.some(x=>x?.estimated);out.incomplete=list.some(x=>!x||x.gaps?.length);return out};
-const slice=(list=chosen(),lo=state.lo,hi=state.hi)=>list.flatMap(s=>days(lo,hi).map(d=>byShop.get(s.id)?.map.get(d)));
+const slice=(list=chosen(),lo=state.lo,hi=state.hi)=>list.flatMap(s=>days(lo,hi).map(d=>profitView(byShop.get(s.id)?.map.get(d))));
 const summary=(list=chosen(),lo=state.lo,hi=state.hi)=>aggregate(slice(list,lo,hi));
 const period=()=>days(state.lo,state.hi);
 const drill=(label,page,tab='',extra='')=>`<button class="text" data-go="${page}" data-tab="${tab}" ${extra}>${esc(label)}${icon('right')}</button>`;
@@ -72,8 +77,9 @@ const panel=(title,body,control='')=>`<section class="panel"><div class="panelto
 const empty=(t,desc='')=>`<div class="empty"><h3>${esc(t)}</h3>${esc(desc)}</div>`;
 function toast(t){clearTimeout(toastTimer);$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,4000)}
 function dialog(title,content){$('dialogtitle').textContent=title;$('details').innerHTML=content;if(!$('dialog').open)$('dialog').showModal();$('dialog').scrollTop=0}
-async function request(path,body){
+async function request(path,body,signal){
  const opt=body?{method:'POST',headers:{'X-Dashboard':'sync','Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+ if(signal)opt.signal=signal;
  let res=await fetch(path,{...opt,cache:'no-store'});
  if(!body&&res.status===503&&path.includes('/desk/')){
   await new Promise(done=>setTimeout(done,800));
@@ -96,22 +102,28 @@ function params(){
  if(review&&!q.has('from')&&!q.has('to')){lo=shift(today(),-89);hi=today()}
  state.category=review?q.get('category')||'':'';
  state.status=review?q.get('status')||'':'';
+ state.match=q.get('gid')?['商品ID',q.get('gid')]:q.get('sn')?['订单号',q.get('sn')]:null;
  const valid=x=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&shift(x,0)===x;
  if(!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today()){lo=d;hi=d}
  const page=Object.hasOwn(pages,q.get('page'))?q.get('page'):'home',tab=q.get('tab');
- const ids=state.shops.map(s=>s.id).filter(id=>q.getAll('shop').includes(id));
- state.noAccess=q.has('shop')&&ids.length!==new Set(q.getAll('shop')).size;
- Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:ids.length?ids:state.shops.map(s=>s.id),view:q.get('q')||''})
+ const requested=new Set(q.getAll('shop')),ready=state.shops.map(s=>s.id);
+ const ids=requested.size?ready.filter(id=>requested.has(id)):ready;
+ state.noAccess=requested.size>0&&ids.length!==requested.size;
+ state.requested=[...requested];
+ Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:state.noAccess?[]:ids,view:q.get('q')||''})
 }
 function href(page,tab='',patch={}){
  if(page==='decisions'&&state.page!=='decisions'&&!patch.lo&&state.lo===state.hi&&state.hi===shift(today(),-1))patch={...patch,lo:shift(state.hi,-6)};
  const v={...state,page,tab,view:'',...patch},q=new URLSearchParams({page:v.page,from:v.lo,to:v.hi});
  if(v.tab)q.set('tab',v.tab);if(v.view)q.set('q',v.view);
+ if(patch.gid)q.set('gid',patch.gid);
+ if(patch.sn)q.set('sn',patch.sn);
  if(v.page==='health'&&v.tab==='reconciliation'){
   if(v.category)q.set('category',v.category);
   if(v.status)q.set('status',v.status)
  }
- if(v.ids.length<state.shops.length||v.ids.length===1)for(const k of v.ids)q.append('shop',k);
+ // Navigation must not silently widen an invalid or explicitly selected scope.
+ for(const k of patch.ids??state.requested??[])q.append('shop',k);
  return '/desk?'+q
 }
 function revealReport(){
@@ -137,7 +149,7 @@ function navigation(){
  $('nav').innerHTML=menu.map(([group,items])=>`<div class="group">${group}</div>`+items.map(([key,label,ic])=>`<a class="navlink ${state.page===key?'current':''}" ${state.page===key?'aria-current="page"':''} href="${esc(href(key))}" data-go="${key}">${icon(ic)}${label}</a>`).join('')).join('');
  $('title').textContent=$('crumb').textContent=pages[state.page];document.title=pages[state.page]+' ｜ 店账';
  const sel=chosen();
- $('shop').innerHTML=icon('store')+'<span>'+esc(sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
+ $('shop').innerHTML=icon('store')+'<span>'+esc(state.noAccess?'请重选店铺':sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
  $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row">${state.role==='owner'?'<a href="/accounts/manage">管理店铺</a>':'<span></span>'}<button id="shopsDone" class="primary">应用</button></div>`;
  $('dateBtn').innerHTML=icon('calendar')+esc(state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi);
  const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
@@ -406,7 +418,7 @@ function reviewForm(item){
  async function post(action){
   for(const b of form.querySelectorAll('button'))b.disabled=true;
   try{
-   const body={action,ref,revision,day:el.day.value,memo:el.memo.value,extra:Math.round(Number(el.extra.value)*100),recovery:replacement?0:Math.round(Number(el.recovery.value)*100)};
+   const body={action,ref,revision,signature:item.signature,day:el.day.value,memo:el.memo.value,extra:Math.round(Number(el.extra.value)*100),recovery:replacement?0:Math.round(Number(el.recovery.value)*100)};
    await request('/shop/'+item.shop+'/desk/care',body);
    $('dialog').close();await load();toast(action==='undo'?'登记已撤销，恢复为待核':'核算已更新，原始账单保持不变')
   }catch(e){form.querySelector('[role=alert]').textContent=e.message}
@@ -451,14 +463,14 @@ function renderTable(fields,list,onrow,initial=''){
   const linked=[['sales','items','成交订单'],['products','goods','SKU 日报'],['traffic','traffic','商品流量'],['ads','adproducts','商品推广']].filter(([,k])=>k!==state.tab);
   if(gid)detail+='<div class="row crosslinks">'+linked.map(([,k,label])=>`<button class="text" id="product-${k}">${label}</button>`).join('')+'</div>';
   dialog(label,detail);
-  if(gid)for(const [page,key] of linked)$('product-'+key).onclick=()=>go(page,key,{view:String(gid),ids:[item.shop]});
+  if(gid)for(const [page,key] of linked)$('product-'+key).onclick=()=>go(page,key,{gid,ids:[item.shop]});
   if(state.tab==='care')reviewForm(item);
   if(state.tab==='dailySales')$('dayPayments').onclick=()=>go('sales','payments',{ids:[item.shop],lo:item.cells[1],hi:item.cells[1]});
   if(state.tab==='refundTrend')for(const [id,key] of [['dayAfter','returns'],['dayCases','exceptions'],['dayCash','refundCash']]){
    $(id).onclick=()=>go('returns',key,{ids:[item.shop],lo:item.cells[1],hi:item.cells[1]})
   }
   if(item.service)purposeForm(item);
-  for(const [id,p,k] of [['relatedPay','funds','receipts'],['relatedRefund','returns','returns'],['relatedCash','funds','cash']])if($(id))$(id).onclick=()=>go(p,k,{view:item.order,ids:[item.shop],lo:shift(today(),-89),hi:today()})
+  for(const [id,p,k] of [['relatedPay','funds','receipts'],['relatedRefund','returns','returns'],['relatedCash','funds','cash']])if($(id))$(id).onclick=()=>go(p,k,{sn:item.order,ids:[item.shop],lo:shift(today(),-89),hi:today()})
  }
  $('heads').onclick=e=>{const btn=e.target.closest('button[data-sort]');if(!btn)return;const n=Number(btn.dataset.sort);t.asc=n===t.sort?!t.asc:false;t.sort=n;t.page=0;paint()};
  $('body').onclick=e=>{const tr=e.target.closest('[data-row]');if(tr)openRow(tr)};
@@ -498,7 +510,7 @@ function fullRows(d,k,daily){
   for(const gid of new Set([...items.keys(),...marketed.keys()])){
    const ads=marketed.get(gid)||[],sales=items.get(gid)||[];
    if(!sales.length&&!ads.some(x=>x[4]>0||x[5]>0||x[9]>0))continue;
-   const spend=covered?sum(daily.map(r=>Object.hasOwn(r.adByProduct,gid)?r.adByProduct[gid]:0)):null;
+   const spend=covered&&gid?sum(daily.map(r=>Object.hasOwn(r.adByProduct,gid)?r.adByProduct[gid]:0)):null;
    const amount=!covered?null:ads.length?add(ads,6):0;
    const income=!ordersReady?null:sales.length?add(sales,10):0;
    const charged=sales.length?sum(sales.map(x=>sum([x[14],x[15],x[16]]))):0;
@@ -507,7 +519,7 @@ function fullRows(d,k,daily){
    const maxSpend=ok(loss)?Math.max(0,loss):null;
    const margin=ok(loss)&&ok(spend)?loss-spend:null;
    const status=!covered||!ok(spend)?'推广消耗或归属待核':!ok(income)?'订单待核':!ok(charged)?'售后待核':!ok(cost)?'缺商品成本':margin<0?'推广后毛利为负':'可核对';
-   rows.push([sales[0]?.[4]||ads[0]?.[2]||gid,gid,income,spend,amount,ratio(amount,spend),charged,cost,maxSpend,ratio(income,maxSpend),margin,status])
+   rows.push([gid?sales[0]?.[4]||ads[0]?.[2]||gid:'商品待核',gid,income,spend,amount,ratio(amount,spend),charged,cost,maxSpend,ratio(income,maxSpend),margin,status])
   }
   rows.sort((a,b)=>(b[3]??-1)-(a[3]??-1));
   return {fields:['商品名称','商品ID','订单实收¥','推广花费¥','推广净交易额¥','推广净投产倍','退款及售后净扣¥','商品成本¥','可承受推广费上限¥','保本实收投产倍','推广后毛利¥','核算状态'],rows}
@@ -532,15 +544,15 @@ function fullRows(d,k,daily){
   const r=rows[0],orderIds=new Set(rows.map(x=>x[1])),refunds=[...orderIds].flatMap(sn=>perOrder.get(sn)||[]);
   const charged=add(rows,14),coupon=add(rows,15),extra=add(rows,16),received=add(rows,10),cost=add(rows,11),claims=new Set(refunds.map(x=>x[2])).size;
   const margin=[received,cost,charged,coupon,extra].every(ok)?received-cost-charged-coupon-extra:null;
-  result.push([r[4],r[2],...(k==='top'?[]:[r[3],r[5]]),add(rows,6),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,margin])
+  result.push([r[2]?r[4]:'商品待核',r[2],...(k==='top'?[]:[r[3],r[5]]),add(rows,6),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,margin])
  }
  return {fields:['商品名称','商品ID',...(k==='top'?[]:['SKU','规格']),'成交件数','订单数','订单实收¥','关联退款单数','退款率%','已核退款扣账¥','退券¥','售后净成本¥','成本¥','商品毛利¥'],rows:result.sort((a,b)=>(b.at(-8)??-1)-(a.at(-8)??-1))}
 }
 async function tableFor(shop,key){
  const a=byShop.get(shop.id);
  if(!a)throw Error('部分店铺数据未能读取，请刷新后重试');
- const daily=a.days.filter(x=>between(x.day));
- let f,rows,reviews;
+ const daily=a.days.filter(x=>between(x.day)).map(profitView);
+ let f,rows,reviews,signatures;
  if(dailyViews[key]){
   const [labels,keys]=dailyViews[key];f=columns(labels);
   rows=daily.map(d=>{const x={...d,adROI:ratio(d.adRevenue,d.spend),netROI:ratio(d.adNet,d.spend),ctr:ratio(d.clicks,d.views),adStatus:d.adStatus||'待补采',aov:ratio(d.gmv,d.reportedOrders),convert:ratio(d.buyers,d.uv),reason:d.gaps.join('、')||(d.estimated?'含预估':'已核算')};return keys.split(' ').map(k=>k.startsWith('payment.')?x.payment?.[k.slice(8)]:x[k])})
@@ -569,13 +581,13 @@ async function tableFor(shop,key){
   if(fullSet.has(key))tab=fullRows(await detail(shop,'items'),key,daily);
   else{
    const raw=await detail(shop,['charges','refundCash'].includes(key)?'cash':key);
-   reviews=raw.serviceReviews;
+   reviews=raw.serviceReviews;signatures=raw.signatures;
    tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources','stock'].includes(key)||between(x[0]))&&(key!=='refundCash'||['订单退款','退款退券','售后补偿','申诉补回'].includes(x[3]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('%')?col(k.slice(0,-1),'percent'):k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }
  const index=f.findIndex(c=>c.t==='订单号');
- if(key==='care')return {f:f.slice(0,-1),rows:rows.map(cells=>({shop:shop.id,order:cells[index],cells:[shop.label,...cells.slice(0,-1)],revision:cells.at(-1)}))};
+ if(key==='care')return {f:f.slice(0,-1),rows:rows.map(cells=>({shop:shop.id,order:cells[index],cells:[shop.label,...cells.slice(0,-1)],revision:cells.at(-1),signature:signatures?.[cells[1]]}))};
  return {f,rows:rows.map(cells=>({shop:shop.id,order:index>=0?cells[index]:null,service:reviews&&Object.hasOwn(reviews,cells[8])?reviews[cells[8]]:null,cells:[shop.label,...cells]}))}
 }
 const messages={
@@ -798,6 +810,7 @@ async function renderPage(){
  window.OpsArt?.destroy();
  const nonce=++seq,tab=state.tab,page=state.page,v=$('view');
  $('askOpen').disabled=state.noAccess||!chosen().length;
+ $('sync').disabled=!canSync();
  if(chartObserver)chartObserver.disconnect();
  navigation();
  $('nav').querySelector('[data-go="costs"]').hidden=state.role!=='owner';
@@ -806,7 +819,7 @@ async function renderPage(){
  if(!chosen().length||state.noAccess){
   $('info').replaceChildren();
   const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
-  v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
+  v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',state.noAccess?'原选择中有不可用的店铺，请在顶部重新选择后再操作。':first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
   return
  }
  if(page==='operator'){
@@ -847,8 +860,15 @@ async function renderPage(){
   if(nonce!==seq)return;
   const f=[col('店铺','text'),...result[0].f],rows=result.flatMap(t=>t.rows);
   if(['日期','成交日','发生日','归档日','入账日','入账日期','核算日','退款完成日','采集日期'].includes(f[1].t))rows.sort((a,b)=>String(b.cells[1]).localeCompare(String(a.cells[1])));
-  $('results').innerHTML=tableUI(opts[tab]);
-  renderTable(f,rows,null,state.view);
+  let scoped=rows,filter='';
+  if(state.match){
+   const [name,id]=state.match,index=f.findIndex(field=>field.t===name);
+   scoped=rows.filter(row=>index>=0&&String(row.cells[index]??'')===id);
+   filter='<div class="row">'+chip(name+' · '+id)+'<button class="text" id="clearMatch">清除关联筛选</button></div>'
+  }
+  $('results').innerHTML=tableUI(opts[tab],true,filter);
+  if(filter)$('clearMatch').onclick=()=>go(page,tab);
+  renderTable(f,scoped,null,state.view);
  }catch(e){if(nonce===seq)$('results').innerHTML=empty('明细未加载完整',e.message)}
 }
 
@@ -886,8 +906,9 @@ async function load(){
 }
 // A dashboard left open overnight should show the newly completed run without disturbing a review.
 let checking=false;
-function changeAccount(){
- ++seq;cache.clear();byShop.clear();document.body.replaceChildren();location.replace('/desk')
+function changeAccount(keepScope=false){
+ ++seq;cache.clear();byShop.clear();document.body.replaceChildren();
+ if(keepScope)location.reload();else location.replace('/desk')
 }
 window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')changeAccount()});
 const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy]));
@@ -897,7 +918,7 @@ async function checkUpdates(){
  try{
   const rows=await request('/accounts/data');
   if(seq!==initial||!Array.isArray(rows))return;
-  if(state.all.some(previous=>!rows.some(row=>row.id===previous.id)))return changeAccount();
+  if(state.all.some(previous=>!rows.some(row=>row.id===previous.id)))return changeAccount(true);
   if(state.loadedDay===today()&&byShop.size===state.shops.length&&runVersion(state.all)===runVersion(rows))return;
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
@@ -926,33 +947,80 @@ function syncResult(label,v){
   <ul>${v.notices.slice(sources?1:0).map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
   <details><summary>查看核验结果和未完整的步骤</summary>${verification}${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;
 }
+function canSync(shops=chosen()){
+ return !state.noAccess&&['owner','operator'].includes(state.role)&&shops.length>0&&
+  shops.length===state.ids.length&&shops.every(s=>state.ids.includes(s.id)&&state.shops.some(row=>row.id===s.id))
+}
 async function syncDialog(){
  const shops=chosen();
- if(!shops.length)return;
+ if(!canSync(shops))return;
  dialog('同步店铺数据',`<p>已选 ${shops.length} 家店铺。快速更新近期订单与交易，补采缺口会检查订单报表、资金、推广和流量，全量对账会重新核对官方报表。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
  const jobs=$('jobs'),controls=$('jobcontrols');
  const status=new Map();
  const paint=()=>{jobs.innerHTML=shops.map(s=>syncResult(s.label,status.get(s.id))).join('')};
- const current=async()=>{let busy=false;await Promise.all(shops.map(async s=>{try{const v=await request('/shop/'+s.id+'/status');if(v.busy)busy=true;status.set(s.id,v)}catch{status.set(s.id,'状态读取失败')}}));paint();return busy};
+ const read=async s=>{
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+  try{
+   const v=await request('/shop/'+s.id+'/status',undefined,controller.signal);
+   if(typeof v?.busy!=='boolean')throw Error('状态读取失败');
+   return v
+  }catch(e){
+   if(controller.signal.aborted)throw Error('状态读取超时');
+   throw e
+  }finally{clearTimeout(timeout)}
+ };
+ async function current(watched){
+  let busy=false,unknown=false;
+  await Promise.all(shops.map(async s=>{
+   if(watched&&!watched.has(s.id))return;
+   try{
+    const v=await read(s),previous=watched?.get(s.id);
+    if(v.busy)busy=true;
+    else if(Number.isInteger(previous)&&(!Number.isInteger(v.revision)||v.revision<=previous)){
+     unknown=true;status.set(s.id,'尚未读到本次同步结果');return
+    }
+    status.set(s.id,v)
+   }catch(e){unknown=true;status.set(s.id,e.message==='状态读取超时'?e.message:'状态读取失败')}
+  }));
+  paint();
+  return {busy,unknown}
+ }
  controls.onclick=async e=>{
   const job=e.target.dataset.job;if(!job||state.busy)return;
+  if(!canSync(shops)){toast('店铺范围已变化，请重新选择');return}
   state.busy=true;controls.hidden=true;
+  const watched=new Map();
   try{
    for(const s of shops){
     try{
-     const initial=await request('/shop/'+s.id+'/status');
-     if(initial.busy){status.set(s.id,'已有同步任务');paint();continue}
-     await request('/shop/'+s.id+job,{});status.set(s.id,'已启动');paint()
+     const initial=await read(s);
+     if(!canSync(shops)){toast('店铺范围已变化，已停止提交后续任务');return}
+     if(!initial.busy)await request('/shop/'+s.id+job,{});
+     watched.set(s.id,initial.revision);
+     status.set(s.id,initial.busy?'已有同步任务':'已启动');paint()
     }catch(e){status.set(s.id,e.message);paint()}
    }
+   if(!watched.size){toast('未能确认同步是否启动，请检查逐店状态');return}
    toast('可关闭面板，已启动的同步将在后台继续');
+   let misses=0;
    for(let attempt=0;attempt<480;attempt++){
     await new Promise(r=>setTimeout(r,5000));
-    if(!await current()){await load();toast('同步已结束，请查看逐店核验结果');break}
+    const {busy,unknown}=await current(watched);
+    if(!busy&&!unknown){
+     await load();
+     toast(watched.size===shops.length?'同步已结束，请查看逐店核验结果':'部分店铺未确认启动，请检查逐店状态');
+     return
+    }
+    misses=unknown&&!busy?misses+1:0;
+    if(misses>=3)break
    }
-  }finally{state.busy=false;controls.hidden=false}
+   toast('尚未确认同步结果，请稍后重新查看逐店状态')
+  }finally{
+   state.busy=false;controls.hidden=false;
+   if($('dialog').open&&$('jobcontrols')&&!controls.isConnected)await syncDialog()
+  }
  };
- controls.hidden=state.busy;await current()
+ controls.hidden=true;await current();controls.hidden=state.busy
 }
 $('help').innerHTML=icon('help')+'指标说明';$('manage').innerHTML=icon('store')+'店铺管理';
 for(const [key,ic] of Object.entries({open:'menu',notice:'bell',reload:'sync',dismiss:'close'}))$(key).innerHTML=icon(ic);

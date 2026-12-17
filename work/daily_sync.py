@@ -77,27 +77,26 @@ def main(argv=None):
     for index,row in enumerate(account_manager.listing(),1):
         if row['status']!='ready':
             continue
-        if repair=='review':
-            from morning_review import due
-            if not any(due(account_manager.BASE/row['id'],int(row['mall']),now.date()-dt.timedelta(days=1))):
-                continue
         try:
+            if repair=='review':
+                from morning_review import due
+                if not any(due(account_manager.BASE/row['id'],int(row['mall']),now.date()-dt.timedelta(days=1))):
+                    continue
             status=refresh(row['id'],repair)
-        except (ValueError,KeyError,OSError):
+        except (ValueError,KeyError,TypeError,OSError):
             status='error'
         print('店铺序号',index,status,flush=True)
         post_review(row['id'],status)
         if status=='busy':skipped.append((index,row['id']))
         if status not in ('ok','partial','busy'):
             failed=True
-        if status=='timeout':
-            break
-    if skipped and not failed:
+    # A timeout leaves that shop's task ambiguous. Only retry known busy shops.
+    if skipped:
         time.sleep(45)
         for index,key in skipped:
             try:
                 status=refresh(key,repair)
-            except (ValueError,KeyError,OSError):
+            except (ValueError,KeyError,TypeError,OSError):
                 status='error'
             print('忙碌店铺复查',index,status,flush=True)
             post_review(key,status)

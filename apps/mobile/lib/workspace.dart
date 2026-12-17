@@ -219,6 +219,7 @@ class _WorkspaceState extends State<Workspace> {
           report: current,
           role: widget.role,
           api: widget.api,
+          onExpired: leave,
         ),
       ),
     );

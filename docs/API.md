@@ -73,11 +73,17 @@
 | 后缀 | 输入及结果 |
 | --- | --- |
 | `/sync`、`/sync/full`、`/sync/today`、`/sync/repair` | 常规、完整、今日、补采。店主或操作员可发起。`202` 表示已受理，忙时返回 `409`。结束后检查分步状态与逐日覆盖 |
-| `/desk/care` | 店主提交 `ref`、`revision`、`action`、可选 `memo`。`post` 提交 `day`、`recovery`、`extra`，金额为非负整数分。`undo` 撤销 |
+| `/desk/care` | 店主提交 `ref`、`signature`、`revision`、`action`、可选 `memo`。签名取自当前店的 `care.signatures[ref]`，版本取自行末。`post` 提交 `day`、`recovery`、`extra`，金额为非负整数分。`undo` 撤销 |
 | `/desk/purpose` | 店主提交 `bid`、`signature`、`revision`、`action`、可选 `memo`。`post` 指定 `purpose` 为 `business` 或 `transfer`。`undo` 撤销 |
 | `/desk/costs` | 店主预览或确认成本版本，见下节 |
 
-售后和费用写入的请求体各限 4096 字节，成功返回 `{}`。应从最新明细读取版本和原始账单标识，冲突后重新加载核对。
+`/desk/care` 和 `/desk/purpose` 的请求体各限 4096 字节，成功返回 `{}`。提交和撤销都需要原始凭据的签名与人工版本。任一变化时需重新加载核对。售后签名包含售后编号、订单、类型、状态、完成日、申请日、件数、金额和退券。签名用于检查版本，权限由服务端核验。
+
+### 旧版单店净费用
+
+`GET /shop/{id}/profit/data` 的 `fees` 保持原结构，`feeRevisions[day]` 包含最新整数 `revision` 和布尔值 `canUndo`。查无版本时用 0。即使撤销后不再有手填金额，仍要使用最新版本号。旧库首笔改动以操作当时的手填金额为起点。
+
+店主使用同源 `POST /shop/{id}/profit/save`，请求体小于 8192 字节。传入 `kind=fee`、`day`、`amount`（元，允许负数，最多两位小数）、`revision` 和 `memo`（变更依据，去首尾空格后 1 至 200 字）。撤销最近一次手工登记时传 `kind=feeUndo` 并省略金额。成功返回 `{}`。缺版本、版本过期、重复撤销、账本与日志不符均返回 400。提交前核对店号、空间及操作锁。公网页面的操作者由网关根据已验证的工作空间及唯一店主确定，忽略请求体内的身份字段。旧页面需刷新后操作。
 
 ### 成本预览与保存
 
@@ -131,6 +137,10 @@
 `mode` 支持 `auto`、`standard`、`deep`，可选 `from`、`to` 和 `previous`。问题里明确的今天、昨天、近 7 天或近 30 天可覆盖筛选日期，客户端应显示实际返回的 `first` 和 `last`。响应含 `version`、`mode`、`provider`、`model`、`answer`、`reason`、`sources`。每条来源包含 `shop`（跨店为 `null`）、`scene`、`title` 和 `target`。回复只按纯文本展示。`provider=local` 表示本地分析，不代表模型调用成功。模型不可用、限流、范围不完整或今日未结时保留本地依据，禁止自动切换到另一计费模型。
 
 单店扩展 `insights` 提供 18 到 28 号判断，食糖相关店铺另有 29 号。卡片增加 `priority`、`owner`、`stop`，数值小者优先，100 不进入首屏推荐。`hold` 表示暂缓增长实验。`book` 含 `mall`、`revision`、`profile`、进行中的行动、最近 12 个结束行动、最近 100 条观察记录。来源保留旧 `scene`，新端优先取 `detailScene`，可读取 `query`。支持近 N 天、上月、上周、月份、完整 ISO 日期与上轮追问。
+
+助手解析出范围后返回 `context`。追问可同时传 `previous` 和上一轮的 `context`。后者只含本次提问选中店铺的子集 `shops`、实际起止日期 `from` 和 `to`、规格筛选字符串 `selector`（无筛选时为空串）。服务端每轮重新校验店铺权限，按问题明确指定的范围更新条件。需要澄清时可能没有 `context`。切换页面选店、日期或会话后清空追问状态。
+
+决策卡、跨店比较与助手来源增加 `evidenceHash`，为店铺集合与卡片依据的 SHA-256 小写十六进制摘要。客户端匹配卡片时同时核对选期、店铺、场景、目标、`query` 和摘要。摘要用于识别依据变化，不能作为权限凭证。详见[商品建议与问答复核](OPS_CHECKS.md)。
 
 `POST /desk/v1/action` 使用同源 JSON 与 `X-Dashboard: sync`，最多 8192 字节。必填 shop、mall、revision、op。服务端校验空间、登记与店铺号，比较最新版本。成功返回新版本，失败时先刷新。
 

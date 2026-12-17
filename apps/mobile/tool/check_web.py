@@ -23,6 +23,7 @@ import auth
 import decisions
 import members
 import native_web
+import operator_analysis
 import shop_assistant
 import test_decisions
 
@@ -70,6 +71,10 @@ def sample_report(folder, mall, label, section, window=None, *, question=""):
     adjusted = re.sub(r"\d{4}-\d{2}-\d{2}", shift, json.dumps(fixture))
     info, tables, items, stock = json.loads(adjusted)
     info.update(label=label, sync={"finished": info["today"] + "T03:00:00+08:00", "busy": False})
+    for day in info["days"]:
+        day["detailOrders"] = 1
+        day["available"]["dealEvidence"] = True
+    items[-1][3:6] = ["other-sku", "示例商品", "小装"]
     if mall == 4:
         # The two merchants share a display name, but have different receipts.
         for day in info["days"]:
@@ -80,7 +85,10 @@ def sample_report(folder, mall, label, section, window=None, *, question=""):
         return info
     if section != "decisions":
         raise AssertionError("Unexpected report")
-    return decisions.analyze(info, tables, items, stock, window=window)
+    report = decisions.analyze(info, tables, items, stock, window=window)
+    if mall == 4:
+        return report  # Keep a v1 merchant without optional insights.
+    return operator_analysis.extend(report, folder, mall, info, items, stock, question)
 
 
 def populate(base, team):

@@ -110,6 +110,35 @@ class TestLaunch(unittest.TestCase):
             with self.subTest(name=name),self.assertRaises(ops.Invalid):
                 self.call('plan',input=dict(self.raw,name=name,unit=unit,specs=specs),demo=True)
 
+    def test_complete_pack_weight_is_required_before_pricing(self):
+        base=dict(cost=200,goal=300,shipping=400,pack=40,risk=0,promo=0,feeBps=0)
+        for label in ['每箱5斤共2箱','总重10斤分2箱','500克×10袋','每盒0.5公斤共10盒','每箱5斤共计2箱']:
+            with self.subTest(label=label):
+                run=self.call('plan',input=dict(base,name='白砂糖'+label),demo=True)
+                sku=run['plans'][1]['skus'][0]
+                self.assertEqual((sku['units'],sku['purchase'],sku['price'],sku['net']),(10,2000,2740,300))
+        for label in ['500克×十袋','500g*2*10','每箱5斤共两箱','500克×2.5','500克送赠品','每袋5斤共2箱',
+                      '每袋5斤×2箱','每箱5斤共2','每篓5斤共2篓','500克乘10']:
+            with self.subTest(label=label),self.assertRaises(ops.Invalid):
+                self.call('plan',input=dict(base,name='白砂糖'+label),demo=True)
+
+    def test_generated_fractional_title_roundtrips_through_preview(self):
+        today=launch.stamp()[:10]
+        stock=[[today,'1',key,'白砂糖',spec,'在售',5,1600,1400,0]
+               for key,spec in [('A','4斤'),('B','750克')]]
+        for unit,choices in [('斤',[4,1.5]),('公斤',[2,0.75])]:
+            with self.subTest(unit=unit),patch.object(launch.insight,'_read',return_value=(stock,{}, {},[])):
+                run=self.call('plan',demo=True,input=dict(self.raw,name='白砂糖',unit=unit,specs=[]))
+                chosen=self.call('selectPlan',id=run['id'],plan='balanced',units=choices)
+                variants=[dict(units=v['units'],stock=5) for v in chosen['variants']]
+                draft=self.call('launchDraft',id=run['id'],variants=variants)
+                self.assertIn(str(choices[1])+unit,chosen['copy']['title'])
+                self.assertNotIn('多规格共用标题',str(draft['preview']['blockers']))
+                product=draft['product']
+                fake='白砂糖 10斤 / 1.5斤 可选'
+                product.update(title=fake,titles=[fake])
+                self.assertFalse(launch.publish._bundle_title(product,product['input']))
+
     def test_dry_run_never_writes_to_marketplace(self):
         r=self.choose(self.plan())
         with self.assertRaisesRegex(ops.Invalid,'演练方案'):

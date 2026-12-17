@@ -28,9 +28,10 @@ def coverage(db,mid):
 
 def sale_totals(db,mid,parts,closed,*,conflicts=None):
     """Match order evidence to the sales ledger independently of the payment date."""
-    rows=((sn,r['day'],r['received']) for sn,lines in parts.items() for r in lines)
+    rows=((sn,r) for sn,lines in parts.items() for r in lines)
     totals,disputed=reconcile_sales(db,mid,rows,closed,attached=True)
-    if conflicts is not None:conflicts.update(disputed)
+    if conflicts is not None:
+        for d,orders in disputed.items():conflicts.setdefault(d,set()).update(orders)
     return totals
 
 
@@ -305,9 +306,15 @@ def build(db,mid,label,official,choices=None,payments=None):
             elif not success_count[sn]:entry[9]='未见对应成功售后，扣账待核'
             elif sn in unresolved:entry[9]='售后与扣账未唯一对应，待核'
             else:entry[9]='同单金额已核，流水号未分配'
-    conflicts={}
+    import import_conflicts
+    receipt_changes={}
+    rejected=import_conflicts.read(db,mid,receipt_changes=receipt_changes)
+    conflicts=rejected['orders']
+    unverified_openings.update(rejected['refunds'])
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)},
                                      conflicts=conflicts)
+    for d in conflicts:
+        result['saleTotals'].pop(d,None)
     history_start=start
     while str(history_start-dt.timedelta(days=1)) in settled:history_start-=dt.timedelta(days=1)
     last_gap=max((d for d in span if d<hi and d not in settled),default='')
@@ -343,6 +350,7 @@ def build(db,mid,label,official,choices=None,payments=None):
         if sn in unresolved or sn in unknown_orders:
             note+='，退款扣账待核'
         if sn in conflicts.get(d,()):note+='，'+SALE_CONFLICT
+        if (d,sn) in receipt_changes:note+='，'+receipt_changes[d,sn]
         if d and lo<=d<=hi and sn and len(lines)==1 and due:
             fresh=checked.get(sn)
             state=fresh['status'] if fresh else None
@@ -571,7 +579,10 @@ def build(db,mid,label,official,choices=None,payments=None):
         if rc is None and complete('refunds',d):detail.append(f'已采到 {seen} 单成功退款')
         # A subtotal from the linked claims cannot represent the entire day.
         # A verified zero needs both sources and an independently verified report.
-        if d in unverified_openings:
+        if d in rejected['refunds']:
+            detail.append('售后复采记录冲突，退款待核')
+            missing[d].append(detail[-1])
+        elif d in unverified_openings:
             detail.append('售后申请日未核，退款明细待核')
             missing[d].append('售后申请日未核，退款明细待核')
         # When the case includes a returned coupon, the raw case amount may
@@ -599,7 +610,7 @@ def build(db,mid,label,official,choices=None,payments=None):
             missing[d].append(f'支付 {paid} 单，成交 {order_count[d]} 单，差异待核')
         refcount=len({x[0] for x in refunds[d]})
         if complete('refunds',d) and rc is not None and rc!=refcount:missing[d].append(f'退款差 {refcount-rc:+d} 单')
-        comparable=(d not in unverified_openings and not coupon_pending and complete('refunds',d)
+        comparable=(d in day_ok and d not in unverified_openings and not coupon_pending and complete('refunds',d)
                     and rc==refcount and rf is not None)
         known=sum(x[2] if x[2] is not None else x[1] for x in refunds[d]) if comparable else None
         if comparable and known!=rf:missing[d].append('退款差 %+.2f 元'%((known-rf)/100))

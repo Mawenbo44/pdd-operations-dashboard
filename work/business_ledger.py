@@ -315,32 +315,36 @@ SALE_CONFLICT='成交订单与实收账本不一致'
 
 
 def reconcile_sales(db,mid,parts,closed,*,attached=False):
-    """Compare the two complete deal exports by order, never by day total alone.
-
-    A missing source is distinct from a confirmed conflict. Both queries are
-    scoped to one shop. parts yields (order number, deal date, amount in fen).
-    """
+    """Compare the order, amount and cost basis on every jointly covered day."""
     from collections import defaultdict
     schema='mainshop' if attached else 'main'
     if not closed or not db.execute(f"select 1 from {schema}.sqlite_master where name='p_loaded'").fetchone():
         return {},{}
-    spans=list(db.execute(f"select lo,hi from {schema}.p_loaded where mid=? and kind='orders'",(mid,)))
+    counts=any(r[1]=='rows' for r in db.execute(f'pragma {schema}.table_info(p_loaded)'))
+    valid=" and typeof(rows)='integer' and rows>=0" if counts else ''
+    spans=list(db.execute(f"select lo,hi from {schema}.p_loaded where mid=? and kind='orders'"+valid,(mid,)))
     eligible={d for d in closed if any(lo and hi and lo<=d<=hi for lo,hi in spans)}
     if not eligible:return {},{}
+    # Legacy ledgers contain only amounts. Compare all identity columns that
+    # the ledger actually stores, including missing values in modern rows.
+    columns={r[1] for r in db.execute(f'pragma {schema}.table_info(p_sale)')}
+    fields=[k for k in ('goods_id','sku','qty') if k in columns]
     conflicts=defaultdict(set)
     def index(rows):
         result=defaultdict(dict)
         seen={}
-        for sn,d,value in rows:
+        for sn,d,value,*identity in rows:
             if d not in eligible:continue
             if not sn or type(value) is not int or value<0 or sn in seen:
                 conflicts[d].add(sn)
                 if sn in seen:conflicts[seen[sn]].add(sn)
             seen[sn]=d
-            result[d][sn]=value
+            result[d][sn]=(value,*identity)
         return result
-    source=index(parts)
-    posted=index(db.execute(f'select sn,day,income from {schema}.p_sale where mid=? and day between ? and ?',
+    source=index((sn,r['day'],r['received'],*(r['gid' if k=='goods_id' else k] for k in fields))
+                 for sn,r in parts)
+    projection=','.join(['sn','day','income',*fields])
+    posted=index(db.execute(f'select {projection} from {schema}.p_sale where mid=? and day between ? and ?',
                             (mid,min(eligible),max(eligible))))
     totals={}
     for d in eligible:
@@ -348,7 +352,7 @@ def reconcile_sales(db,mid,parts,closed,*,attached=False):
         if left!=right:
             conflicts[d].update(left.keys()^right.keys())
             conflicts[d].update(sn for sn in left.keys()&right.keys() if left[sn]!=right[sn])
-        if d not in conflicts:totals[d]=(len(left),sum(left.values()))
+        if d not in conflicts:totals[d]=(len(left),sum(v[0] for v in left.values()))
     return totals,dict(conflicts)
 
 
@@ -474,10 +478,18 @@ def enrich(cache,folder,mid,*,sales_db=None):
                 and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}
         out['uncertain_refund_coupons']={r['day'] for r in cases if r['coupon']
                 and r['sn'] not in out['principal_orders']}
+        import import_conflicts
+        rejected=import_conflicts.read(db,mid)
+        out['rejected_refunds']=rejected['refunds']
+        for orders in rejected['refunds'].values():
+            out['pending_refund_orders'].update(orders)
+        out['sale_conflicts']=rejected['orders']
         if sales_db is not None:
-            _,out['sale_conflicts']=reconcile_sales(sales_db,mid,db.execute(
-                'select sn,day,received from parts where mid=? and day between ? and ?',(mid,start,str(today))),
-                closed_orders & window)
+            rows=db.execute('select sn,day,received,gid,sku,qty from parts where mid=? and day between ? and ?',
+                            (mid,start,str(today)))
+            _,disputed=reconcile_sales(sales_db,mid,((r['sn'],r) for r in rows),closed_orders & window)
+            for d,orders in disputed.items():
+                out['sale_conflicts'].setdefault(d,set()).update(orders)
         care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
                     db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
                     complete,closed_orders,closed_applications)

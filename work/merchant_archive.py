@@ -63,6 +63,8 @@ def package(summary,tables):
         archive.writestr('00 说明.txt',note.encode('utf-8-sig'))
         daily=[]
         for day in summary['days']:
+            if day.get('profitConfirmed') is False and day['day']<end:
+                day=dict(day,profit=None,gaps=[day['profitPendingReason']])
             state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
                          +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS])

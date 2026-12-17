@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 
 import account_manager as am
+import profit_store
 from business_ledger import TZ
 
 FILES=('pdd.db','collection.db','incremental-v1.json','incremental-status.json','sync-status.json','jobs.db','aftercare.db','decisions.db','operations.db')
@@ -41,6 +42,19 @@ def digest(path):
     return h.hexdigest()
 
 
+def bound_shops(reg):
+    """A failed login can leave a bound shop in retry with both ledgers intact."""
+    shops={}
+    for key,mid,status in reg.execute('select id,mall,status from accounts order by id'):
+        check(status!='binding','绑定进行中，请稍后备份')
+        if status=='retry' and mid in (None,''):
+            continue  # An initial scan has not established a shop identity.
+        check(status in ('ready','retry') and STORE_ID.fullmatch(key) and
+              re.fullmatch('[1-9][0-9]*',str(mid)), '店铺登记状态或标识错误')
+        shops[key]=mid
+    return shops
+
+
 def validate_dir(root,manifest):
     check(manifest.get('format')==FORMAT and 'registry.db' in manifest['files'],'备份格式错误')
     for name,checksum in manifest['files'].items():
@@ -54,20 +68,21 @@ def validate_dir(root,manifest):
             if name.endswith('/incremental-v1.json'):
                 check(str(data['mid'])==str(manifest['shops'][name.split('/')[0]]),'增量店铺不一致')
     with closing(database(root/'registry.db')) as reg:
-        ready=dict(reg.execute("select id,mall from accounts where status='ready'"))
-    check(ready==manifest['shops'],'注册表与店铺清单不一致')
-    for key,mid in ready.items():
-        check(STORE_ID.fullmatch(key) and str(mid).isdigit(),'店铺标识错误')
+        bound=bound_shops(reg)
+    check(bound==manifest['shops'],'注册表与店铺清单不一致')
+    for key,mid in bound.items():
         if key+'/operations.db' in manifest['files']:
             with closing(database(root/key/'operations.db')) as db:
                 seen={str(x[0]) for x in db.execute('select mid from items union select mid from journal')}
                 check(not seen or seen=={str(mid)},'商品运营数据归属不一致')
-        for name,table,field in [('pdd.db','detail_daily','mall_id'),('collection.db','source_days','mid')]:
+        for name in ('pdd.db','collection.db'):
             check(key+'/'+name in manifest['files'],'缺少已绑定店铺账簿')
-            with closing(database(root/key/name)) as db:
-                seen={str(x[0]) for x in db.execute(f'select distinct {field} from {table} where {field}>0')}
-                check(not seen or seen=={str(mid)},'店铺数据不一致')
-    return len(ready)
+        with closing(database(root/key/'pdd.db')) as db:
+            check(str(profit_store.shop(db))==str(mid),'主账店铺数据不一致')
+        with closing(database(root/key/'collection.db')) as db:
+            seen={str(x[0]) for x in db.execute('select distinct mid from source_days where mid>0')}
+            check(not seen or seen=={str(mid)},'采集店铺数据不一致')
+    return len(bound)
 
 
 def restore_copy(archive,target):
@@ -100,16 +115,13 @@ def create(destination=None,*,base=None,now=None):
     with tempfile.TemporaryDirectory(dir=root,prefix='.snapshot-') as tmp:
         staging=Path(tmp)/'source';staging.mkdir(mode=0o700)
         with closing(database(base/'registry.db')) as db:
-            registered=db.execute('select id,mall,status from accounts order by id').fetchall()
-        check(all(s!='binding' for _,_,s in registered),'绑定进行中，请稍后备份')
-        ready={k:m for k,m,s in registered if s=='ready'}
-        check(all(STORE_ID.fullmatch(k) for k in ready),'店铺标识错误')
+            bound=bound_shops(db)
         with ExitStack() as locks:
-            for key in ready:
+            for key in bound:
                 check(not (base/key).is_symlink(),'店铺路径异常')
                 locks.enter_context(am.account_operation(base/key))
             db_copy(base/'registry.db',staging/'registry.db')
-            for key in ready:
+            for key in bound:
                 (staging/key).mkdir(mode=0o700)
                 for name in FILES:
                     src=base/key/name
@@ -118,7 +130,7 @@ def create(destination=None,*,base=None,now=None):
                     if name.endswith('.db'):db_copy(src,staging/key/name)
                     else:shutil.copyfile(src,staging/key/name)
         files={x.relative_to(staging).as_posix():digest(x) for x in staging.rglob('*') if x.is_file()}
-        manifest=dict(format=FORMAT,stamp=now.isoformat(timespec='seconds'),shops=ready,files=files)
+        manifest=dict(format=FORMAT,stamp=now.isoformat(timespec='seconds'),shops=bound,files=files)
         archive=Path(tmp)/'backup.zip'
         with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for name in files:z.write(staging/name,name)

@@ -8,7 +8,7 @@ import sqlite3
 
 import business_ledger as ledger
 from order_evidence import REFUND_FIELDS, case_row
-from profit_import import upsert_refunds
+from profit_import import upsert_refunds, verify_mall
 from profit_store import shop, has_table
 from refund_links import reconcile, verified_order_ids
 
@@ -29,12 +29,24 @@ def candidates(db, mid, first, last):
             select b.* from bills b
             where b.mid=? and b.day between ? and ? and b.kind='退款' and b.detail='退款'
             and b.amount<0 and b.sn<>'' and b.bid<>''
-            and not exists (select 1 from cases c where c.mid=b.mid and c.sn=b.sn
-                            and c.status='退款成功' and c.day is not null)
             order by b.day,b.sn""", (mid, str(first), str(last))):
         if (row['day'] in closed and type(row['amount']) is int and not ledger.is_shipping_compensation(row)
                 and re.fullmatch(r'[0-9]{6}-?[0-9]{12,20}', row['sn'])):
             pending.setdefault(row['sn'], row['day'])
+    # An earlier successful case may explain only one of several postings.
+    # Match the whole retained order, including prior-window debits, before
+    # spending any of the daily lookup budget. Do not split a verified refund.
+    keys=list(pending)
+    for i in range(0,len(keys),400):
+        batch=keys[i:i+400]
+        scope=' where mid=? and sn in ('+','.join('?'*len(batch))+')'
+        cases=list(db.execute('select * from cases'+scope+" and status='退款成功'",(mid,*batch)))
+        if not cases:continue
+        bills=list(db.execute('select * from bills'+scope+" and (kind='退款' or detail='退款退优惠券')",
+                              (mid,*batch)))
+        links=reconcile(cases,bills,closed)
+        for sn in verified_order_ids(cases,bills,links,closed):
+            pending.pop(sn,None)
     return pending
 
 
@@ -46,6 +58,7 @@ def _save(folder, mid, sn, items):
     records = {}
     cases = []
     for item in items:
+        verify_mall(item,mid)
         ref = str(item.get('id') or '').strip()
         if not ref or ref in records or item.get('orderSn') != sn:
             raise ValueError('跨期售后编号或订单号不匹配')
@@ -65,35 +78,47 @@ def _save(folder, mid, sn, items):
         db.execute('begin immediate')
         if shop(db) != mid or not has_table(db, 'p_ref'):
             raise ValueError('跨期售后店铺或账本不符')
-        confirmed = {r[0] for r in db.execute("""select ref from p_ref where mid=? and sn=?
-                          and status='退款成功' and day is not null""", (mid, sn))}
-        if confirmed - success.keys():
+        confirmed = {ref:(day,cents) for ref,day,cents in db.execute(
+            """select ref,day,cents from p_ref where mid=? and sn=?
+               and status='退款成功' and day is not null""", (mid, sn))}
+        history={r[0] for r in db.execute("""select ref from evidence.cases where mid=? and sn=?
+                           and status='退款成功' and day is not null""",(mid,sn))}
+        if (confirmed.keys() | history) - success.keys():
             raise ValueError('对应订单的历史成功售后未完整返回')
-        if db.execute("""select 1 from evidence.cases where mid=? and sn=? and status='退款成功'
-                         and day is not null""", (mid, sn)).fetchone():
-            return 0
+        additions=[]
         for row in cases:
-            old = db.execute("select sn,opened,day from evidence.cases where mid=? and ref=?", row[:2]).fetchone()
-            if old and (tuple(old[:2]) != row[2:4] or old['day'] is not None):
+            if row[1] in confirmed and confirmed[row[1]] != row[4:6]:
+                raise ValueError('已确认退款发生变化，保留上次快照并等待复核')
+            old = db.execute("""select sn,opened,day,amount,qty,kind,status,coupon
+                                from evidence.cases where mid=? and ref=?""", row[:2]).fetchone()
+            if old and (tuple(old[:2]) != row[2:4] or
+                        (old['day'] is not None and tuple(old)!=row[2:7]+row[9:12])):
                 raise ValueError('原售后单与跨期证据冲突')
+            if not old or old['day'] is None:
+                additions.append(row)
+        new_refs=success.keys()-(confirmed.keys() & history)
+        if not new_refs:
+            return 0
         closed = {day for day, in db.execute("""
             select day from evidence.source_days s where s.mid=? and s.source='bills'
             and s.status='complete' and substr(s.stamp,1,10)>s.day
             and s.n=(select count(*) from evidence.bills b where b.mid=s.mid and b.day=s.day)""", (mid,))}
         bills = list(db.execute("select * from evidence.bills where mid=? and sn=?", (mid, sn)))
-        db.executemany("insert or replace into evidence.cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", cases)
+        db.executemany("insert or replace into evidence.cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", additions)
         saved = list(db.execute("""select * from evidence.cases where mid=? and sn=?
                 and status='退款成功'""", (mid, sn)))
         links = reconcile(saved, bills, closed)
         if sn not in verified_order_ids(saved, bills, links, closed):
             db.rollback()
             return 0
-        count = upsert_refunds(db, mid, success)
+        # Preserve previously verified rows, timestamps and original payloads.
+        upsert_refunds(db, mid, {ref:row for ref,row in success.items() if ref not in confirmed})
         db.execute("""create table if not exists profit_source(shop integer,kind text,id text,data text,
                      primary key(shop,kind,id))""")
         db.executemany("insert or replace into profit_source values(?,'refunds',?,?)",
-                       ((mid, ref, json.dumps(record, ensure_ascii=False)) for ref, record in success.items()))
-        return count
+                       ((mid, ref, json.dumps(record, ensure_ascii=False)) for ref, record in success.items()
+                        if ref in new_refs))
+        return len(new_refs)
 
 
 def _lookup(cdp, mid, sn):
@@ -104,7 +129,9 @@ def _lookup(cdp, mid, sn):
                   lambda r: isinstance(r, dict) and isinstance(r.get('list'), list) and type(r.get('total')) is int)
     resolve_mall_id(cdp, [], mid)
     # Stop immediately if the filter is ignored. Never page through unrelated orders.
+    verify_mall(result,mid)
     rows = result['list']
+    for row in rows:verify_mall(row,mid)
     if not 0 <= result['total'] == len(rows) <= 50 or any(r.get('orderSn') != sn for r in rows):
         raise ValueError('售后查询未返回限定订单的完整结果')
     return rows

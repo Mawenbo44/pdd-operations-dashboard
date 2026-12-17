@@ -1,0 +1,402 @@
+"""Synthetic SQLite and Chromium checks. Browser requests never leave the test."""
+from contextlib import closing
+import csv
+import datetime as dt
+from importlib.util import find_spec
+import io
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlsplit
+import zipfile
+
+WORK=Path(__file__).resolve().parents[1]/'work'
+sys.path.insert(0,str(WORK))
+import business_ledger as ledger
+import collect_phase
+import decision_book
+import detail_store
+import incremental_profit
+import merchant_console as desk
+import merchant_exports
+import native_web
+import profit_store
+import test_reconciliation_guards as guards
+
+
+class DeskLedger(unittest.TestCase):
+    def quick(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder=self.folder=Path(tmp.name)
+        d=self.day=str(dt.datetime.now(ledger.TZ).date())
+        with patch.object(profit_store,'DB',folder/'pdd.db'):
+            profit_store.connect().close()
+            with closing(detail_store.connect(profit_store.DB)) as db,db:
+                detail_store.save_daily(db,1,[dict(stateDate=d,payOrdrCnt=2,payOrdrAmt=30,
+                    sucRfOrdrAmt1d=7,sucRfOrdrCnt1d=1)])
+                for item in ('11','22'):
+                    db.execute('insert into detail_goods(mall_id,goods_id,goods_name) values(1,?,?)',
+                               (item,'商品'+item))
+                    db.execute('insert into detail_skus(mall_id,goods_id,sku_id,spec) values(1,?,?,?)',
+                               (item,'sku'+item,'蓝'))
+                    db.execute('insert into p_cost(mid,sku,since,cents) values(1,?,?,300)',('sku'+item,d))
+        collect_phase.initialize(folder)
+        self.bills={'shipping':[d,'B',-80,'退款','退款','售后费用-运费补偿'],
+                    'refund':[d,'A',-700,'退款','退款','']}
+        incremental_profit.save_cache(folder,dict(mid=1,since=d,through=d,stamp=ledger.stamp(),
+            ads={d:0},ad_days=[d],order_days=[d],refund_days=[d],bill_days=[d],
+            sales={'A':[d,1000,'11','蓝',1],'B':[d,2000,'22','蓝',1]},
+            refunds={'return':[d,d,'A',700,'退款成功']},bills=self.bills))
+
+    def save_bills(self,rows):
+        date=dt.date.fromisoformat(self.day)
+        with closing(ledger.connect(self.folder)) as db:
+            ledger.save_bills(db,1,date,date,rows,{bid:{} for bid in rows})
+
+    def test_quick_then_official_then_repeat(self):
+        self.quick()
+        for stage in ('quick','official','repeat'):
+            if stage=='official':
+                with closing(ledger.connect(self.folder)) as db,db:
+                    db.executemany("""insert into parts(mid,sn,line,day,gid,sku,spec,qty,paid,received,status,checked)
+                        values(1,?,1,?,?,?,'蓝',1,?,?,'已收货',?)""",
+                        [(sn,self.day,gid,'sku'+gid,n,n,ledger.stamp())
+                         for sn,gid,n in [('A','11',1000),('B','22',2000)]])
+            if stage!='quick':self.save_bills(self.bills)
+            summary,tables,data=desk.build(self.folder,1,'样例')
+            items=desk.item_tables(self.folder,1,tables,data)['items']['rows']
+            self.assertEqual(sorted((r[1],r[2],r[10]) for r in items),[('A','11',1000),('B','22',2000)])
+            self.assertTrue(all(r[12]==('成交估算' if stage=='quick' else '已收货') for r in items))
+            self.assertEqual(len(tables['cash']['rows']),2)
+            day=next(r for r in summary['days'] if r['day']==self.day)
+            self.assertEqual((day['other'],day['cashRefund'],day['shippingCompensation']),(80,700,80))
+            expense=next(r for r in tables['expenses']['rows'] if r[0]==self.day)
+            self.assertEqual((expense[5],expense[13],expense[16]),(-80,'当日增量，待结账',-80))
+            self.assertEqual(next(r for r in items if r[1]=='B')[18:20],[80,1620])
+            self.assertIsNone(next(r for r in items if r[1]=='A')[19])
+
+    def test_conflicting_shipping_charge_is_pending(self):
+        self.quick()
+        self.bills['shipping'][2]=-90
+        self.save_bills(self.bills)
+        summary,tables,data=desk.build(self.folder,1,'样例')
+        day=next(r for r in summary['days'] if r['day']==self.day)
+        self.assertIn('今日增量与资金流水不一致',day['gaps'])
+        self.assertIsNone(day['shippingCompensation'])
+        items=desk.item_tables(self.folder,1,tables,data)['items']['rows']
+        self.assertIsNone(next(r for r in items if r[1]=='B')[19])
+
+    def test_different_ids_cannot_duplicate_statement_and_increment(self):
+        self.quick()
+        self.save_bills({'another-id':self.bills['shipping'],'refund':self.bills['refund']})
+        _,tables,_=desk.build(self.folder,1,'样例')
+        self.assertEqual(len(tables['cash']['rows']),2)
+        expense=next(r for r in tables['expenses']['rows'] if r[0]==self.day)
+        self.assertIsNone(expense[5])
+        self.assertIn('待核',expense[13])
+
+    def test_legacy_totals_are_labelled_as_references(self):
+        self.quick()
+        with patch.object(profit_store,'DB',self.folder/'pdd.db'):
+            single=profit_store.data()
+        result=native_web.overview(self.day,rows=[])
+        for payload in (single,result):
+            self.assertTrue(payload['profitReferenceOnly'])
+            self.assertIn('推广账户',payload['profitNote'])
+
+    def test_week_requires_verified_promotion_for_profit(self):
+        fixture=guards.ReconciliationGuards()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        f=fixture.f
+        merchant_exports.init(f.ledger)
+        today=dt.datetime.now(ledger.TZ).date()
+        f.days=[str(today-dt.timedelta(days=n)) for n in range(9,2,-1)]
+        f.a,f.c=f.days[0],f.days[-1]
+        with f.db:f.db.execute('update p_loaded set lo=?,hi=?',(f.a,f.c))
+        for d in f.days:
+            f.report(d,0,0)
+            detail_store.save_promotion_day(f.db,1,dt.date.fromisoformat(d),[],'test')
+        fixture.sale_rows([('A',1000,1000)])
+
+        def check(ready):
+            summary=desk.fetch(f.root,1,'样例','summary')
+            row=next(d for d in summary['days'] if d['day']==f.a)
+            self.assertIs(row['profitConfirmed'],ready)
+            self.assertIs(row['profitPendingReason'] is None,ready)
+            decision=desk.fetch(f.root,1,'样例','decisions',(f.a,f.c))['totals']['current']['profit']
+            baseline=decision_book.measure(summary,'profit',dt.date.fromisoformat(f.a))
+            self.assertEqual(decision,500 if ready else None)
+            self.assertEqual(baseline,decision)
+            with zipfile.ZipFile(io.BytesIO(desk.fetch(f.root,1,'样例','export'))) as archive:
+                rows=csv.DictReader(io.StringIO(archive.read('01 经营日报.csv').decode('utf-8-sig')))
+                daily=next(x for x in rows if x['日期']==f.a)
+                self.assertEqual(daily['经营利润（元）'],'5.00' if ready else '')
+                self.assertEqual(daily['核算状态'],'已核算' if ready else row['profitPendingReason'])
+
+        check(False)  # Complete zero-spend listing, no account or daily report.
+        with f.ledger:
+            ledger.record(f.ledger,1,'ad_account',dict.fromkeys(f.days,0))
+        check(False)
+        with f.ledger:
+            f.ledger.executemany('insert into promotion_report values(1,?,0,?,?)',
+                                 [(d,ledger.stamp(),'proof') for d in f.days])
+        check(True)
+        with f.ledger:f.ledger.execute('update promotion_report set amount=1 where day=?',(f.a,))
+        check(False)
+
+
+CHROME=shutil.which('chromium') or shutil.which('google-chrome') or shutil.which('chromium-browser')
+
+
+@unittest.skipUnless(CHROME and find_spec('playwright'),'需要本机 Chromium 和 Python Playwright')
+class DeskBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+        pw=sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser=pw.chromium.launch(executable_path=CHROME)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.page=self.browser.new_page(viewport={'width':1366,'height':900})
+        self.addCleanup(self.page.close)
+        self.page.set_default_timeout(5000)
+        self.page.add_init_script("""const realTimeout=window.setTimeout;
+          window.setTimeout=(fn,ms,...args)=>realTimeout(fn,ms===5000?15:ms,...args);""")
+        self.rows=[dict(id=x*32,label='店铺'+x,status='ready') for x in ('a','b')]
+        self.a,self.b=[r['id'] for r in self.rows]
+        self.role='owner'
+        self.posts=[]
+        self.failures={}
+        self.stale=set()
+        self.hung=set()
+        self.polls={}
+        self.items={}
+        self.cash={}
+        self.days=[]
+        self.page.route('**/*',self.simulate)
+
+    def simulate(self,route):
+        path=urlsplit(route.request.url).path
+        if path=='/desk':return route.fulfill(path=WORK/'desk.html')
+        if path=='/me':return route.fulfill(json=dict(role=self.role,primary=True))
+        if path=='/accounts/data':return route.fulfill(json=self.rows)
+        if path.endswith('/desk/items'):return route.fulfill(json=self.items)
+        if path.endswith('/desk/cash'):return route.fulfill(json=self.cash)
+        if path.endswith('/desk/summary'):
+            return route.fulfill(json=dict(days=self.days,sync={},signals=[],unposted={}))
+        if path.endswith('/status'):
+            shop=path.split('/')[2]
+            revision=sum(1 for k,_ in self.posts if k==shop)
+            if revision:
+                n=self.polls[shop]=self.polls.get(shop,0)+1
+                if shop in self.hung:return  # Wait for the browser to abort the request.
+                if n<=self.failures.get(shop,0):
+                    return route.fulfill(status=503,json={})
+                if shop in self.stale:revision=0
+            return route.fulfill(json=dict(busy=False,revision=revision))
+        if route.request.method=='POST':
+            self.posts.append(tuple(path.split('/',3)[2:]))
+            return route.fulfill(status=202,json={})
+        if path.startswith('/desk/') and path.endswith(('.css','.js')):
+            return route.fulfill(path=WORK/Path(path).name.replace('app.','desk.'))
+        return route.fulfill(status=404,json={})
+
+    def open(self,query=''):
+        self.page.goto('http://offline.invalid/desk?'+query)
+        self.page.locator('#view .panel').first.wait_for()
+
+    def sync(self,job):
+        self.page.locator('#sync').click()
+        self.page.locator(f'[data-job="/{job}"]').click()
+        self.page.locator('#jobcontrols').wait_for()
+        return self.page.locator('#toast').text_content()
+
+    def test_bad_link_must_be_reselected_before_sync(self):
+        p=self.page
+        for query in ('shop='+'c'*32,'shop='+self.a+'&shop='+'c'*32,'shop='):
+            self.open(query)
+            self.assertTrue(p.locator('#sync').is_disabled())
+            p.evaluate('syncDialog()')
+            self.assertFalse(p.locator('#dialog').is_visible())
+            p.locator('[data-go="profit"]').first.click()
+            self.assertTrue(p.locator('#sync').is_disabled())
+        p.locator('#shop').click()
+        p.locator('#shopmenu input').last.check()
+        p.locator('#shopsDone').click()
+        self.assertIn('同步已结束',self.sync('sync/full'))
+        self.assertEqual(self.posts,[(self.b,'sync/full')])
+        self.open('shop='+self.a)
+        p.locator('#sync').click()
+        p.evaluate("history.pushState({},'', '/desk?shop=removed');params()")
+        p.locator('[data-job="/sync"]').click()
+        self.assertEqual(self.posts,[(self.b,'sync/full')])
+
+    def test_removing_selected_shop_does_not_redirect_to_all(self):
+        self.open('shop='+self.a)
+        self.rows=self.rows[1:]
+        with self.page.expect_navigation():
+            self.page.evaluate('checkUpdates()')
+        self.page.get_by_text('当前店铺不可用',exact=True).wait_for()
+        self.assertTrue(self.page.locator('#sync').is_disabled())
+        self.assertEqual(self.posts,[])
+
+    def test_viewer_cannot_start_a_sync(self):
+        self.role='viewer'
+        self.open()
+        self.assertFalse(self.page.locator('#sync').is_visible())
+        self.page.evaluate('syncDialog()')
+        self.assertFalse(self.page.locator('#dialog').is_visible())
+        self.assertEqual(self.posts,[])
+
+    def test_mobile_all_shops_and_poll_recovery(self):
+        self.page.set_viewport_size({'width':390,'height':850})
+        self.role='operator'
+        self.failures={self.a:1}
+        self.open()
+        self.assertIn('同步已结束',self.sync('sync'))
+        self.assertEqual(self.posts,[(self.a,'sync'),(self.b,'sync')])
+        self.assertGreaterEqual(self.polls[self.a],2)
+
+    def test_poll_failure_is_not_success(self):
+        self.failures={self.a:10,self.b:10}
+        self.open()
+        self.assertIn('尚未确认',self.sync('sync/repair'))
+        self.assertEqual(self.page.locator('#jobs').inner_text().count('状态读取失败'),2)
+        self.assertEqual(len(self.posts),2)
+
+    def test_stale_status_is_not_success(self):
+        self.stale.add(self.b)
+        self.open()
+        self.assertIn('尚未确认',self.sync('sync'))
+        self.assertIn('尚未读到本次同步结果',self.page.locator('#jobs').inner_text())
+        self.assertEqual(self.polls[self.b],3)
+        self.assertEqual(len(self.posts),2)
+
+    def test_hung_status_times_out_without_duplicate_post(self):
+        self.hung.add(self.a)
+        self.open('shop='+self.a)
+        self.page.evaluate("""() => {
+          const prior=window.setTimeout,request=window.fetch;
+          let sent=false;
+          window.fetch=(url,options)=>{
+            if(options?.method==='POST')sent=true;
+            return request(url,options);
+          };
+          window.setTimeout=(fn,ms,...args)=>prior(fn,sent&&ms===15000?300:ms,...args);
+        }""")
+        self.assertIn('尚未确认',self.sync('sync'))
+        self.assertIn('状态读取超时',self.page.locator('#jobs').inner_text())
+        self.assertEqual(self.posts,[(self.a,'sync')])
+        self.assertEqual(self.polls[self.a],3)
+
+    def test_today_estimate_and_unconfirmed_history(self):
+        p=self.page
+        p.set_viewport_size({'width':390,'height':850})
+        today=p.evaluate("new Date(Date.now()+28800000).toISOString().slice(0,10)")
+        yesterday=str(dt.date.fromisoformat(today)-dt.timedelta(days=1))
+        self.days=[dict(day=today,profit=123,profitConfirmed=False,gaps=[],estimated=True),
+                   dict(day=yesterday,profit=500,profitConfirmed=False,profitPendingReason='推广待核',gaps=[])]
+        self.open('shop='+self.a)
+        self.assertIn('待核算',p.locator('#body').inner_text())
+        p.locator('[data-metric="profit"]').click()
+        p.get_by_text('推广待核',exact=True).first.wait_for()
+        self.assertNotIn('¥5.00',p.locator('#body').inner_text())
+        p.locator('#shortcuts [data-span="今天"]').click()
+        p.get_by_text('含预估',exact=True).first.wait_for()
+        self.assertIn('¥1.23',p.locator('[data-metric="profit"]').inner_text())
+
+    def test_product_click_export_and_free_search(self):
+        p=self.page
+        today=p.evaluate("new Date(Date.now()+28800000).toISOString().slice(0,10)")
+        rows=[[today,'A','7100131','sku11','商品甲','蓝',1,None,None,None,1000],
+              [today,'B','22','7100131','商品乙','蓝',1,None,None,None,2000],
+              [today,'C','','sku3','未知款','蓝',1,None,None,None,3000]]
+        self.items=dict(items=dict(fields='成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥'.split(),rows=rows),
+                        returns=dict(rows=[]),catalog=dict(rows=[]))
+        self.open(f'page=products&tab=top&shop={self.a}&from={today}&to={today}')
+        p.get_by_text('商品待核',exact=True).first.wait_for()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),3)
+        p.locator('#body tr').filter(has_text='商品甲').click()
+        p.locator('#product-items').click()
+        p.locator('#clearMatch').wait_for()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),1)
+        self.assertIn('商品甲',p.locator('#body').inner_text())
+        with p.expect_download() as download:p.locator('#download').click()
+        exported=download.value.path().read_text(encoding='utf-8-sig')
+        self.assertIn('商品甲',exported)
+        self.assertNotIn('商品乙',exported)
+        p.locator('#clearMatch').click()
+        p.locator('#query').fill('7100131')
+        self.assertEqual(p.locator('#body tr[data-row]').count(),2)
+
+    def test_related_order_matches_order_column_and_full_value_only(self):
+        p=self.page
+        today=p.evaluate("new Date(Date.now()+28800000).toISOString().slice(0,10)")
+        self.cash=dict(fields='入账日期 订单号 业务描述'.split(),
+            rows=[[today,'AA-100','订单甲'],[today,'AA-1008','同号前缀'],[today,'BB-1','关联 AA-100']])
+        self.open(f'page=funds&tab=cash&shop={self.a}&from={today}&to={today}')
+        p.locator('#body tr').filter(has_text='订单甲').click()
+        p.locator('#relatedCash').click()
+        p.locator('#clearMatch').wait_for()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),1)
+        self.assertIn('订单甲',p.locator('#body').inner_text())
+
+    def test_aftercare_submits_the_visible_source_and_manual_version(self):
+        import aftercare
+        page=self.page
+        today=page.evaluate("new Date(Date.now()+28800000).toISOString().slice(0,10)")
+        case=[today,'ref','A','退货待核','退款成功',700,0,None,None,'回收价值与额外成本待核','',4]
+        posted=[]
+        def care(route):
+            if route.request.method=='POST':
+                posted.append(route.request.post_data_json)
+                return route.fulfill(status=400,json={'error':'原始售后已变化'})
+            route.fulfill(json=dict(fields=aftercare.FIELDS,rows=[case],signatures={'ref':'source-v1'}))
+        page.route('**/desk/care',care)
+        self.open(f'page=returns&tab=care&shop={self.a}&from={today}&to={today}')
+        page.locator('#body tr[data-row]').first.click()
+        form=page.locator('form.review')
+        form.locator('[name=recovery]').fill('1.01')
+        form.locator('[name=extra]').fill('0')
+        form.locator('[type=submit]').click()
+        form.get_by_text('原始售后已变化').wait_for()
+        self.assertEqual(len(posted),1)
+        self.assertEqual((posted[0]['revision'],posted[0]['signature'],posted[0]['recovery']),(4,'source-v1',101))
+
+    def test_legacy_manual_fee_form_roundtrip(self):
+        import test_fee_history
+        fixture=test_fee_history.FeeHistory()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        prefix='/shop/'+self.a
+        page=self.page
+        html=native_web.web_html((WORK/'profit.html').read_text(encoding='utf8'),prefix,18000)
+        def profit(route):
+            path=urlsplit(route.request.url).path
+            if path==prefix+'/profit':return route.fulfill(content_type='text/html; charset=utf-8',body=html)
+            if path==prefix+'/profit/data':return route.fulfill(json=profit_store.data())
+            self.assertEqual(path,prefix+'/profit/save')
+            profit_store.save(route.request.post_data_json,expected_mid=1)
+            route.fulfill(json={})
+        page.route('**/profit**',profit)
+        page.goto('http://offline.invalid'+prefix+'/profit')
+        page.wait_for_function("document.getElementById('feeDay').value.length===10")
+        self.assertTrue(page.locator('#feeUndo').is_disabled())
+        page.locator('#fee').fill('-0.25')
+        page.locator('#feeMemo').fill('费用冲回')
+        page.locator('#feeSave').click()
+        page.wait_for_function("!document.getElementById('feeUndo').disabled")
+        self.assertEqual(fixture.db.execute('SELECT cents FROM p_fee').fetchone()[0],-25)
+        page.once('dialog',lambda dialog:dialog.accept())
+        page.locator('#feeMemo').fill('撤销冲回')
+        page.locator('#feeUndo').click()
+        page.wait_for_function("document.getElementById('feeUndo').disabled")
+        self.assertFalse(fixture.db.execute('SELECT * FROM p_fee').fetchall())
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM p_fee_log').fetchone()[0],2)

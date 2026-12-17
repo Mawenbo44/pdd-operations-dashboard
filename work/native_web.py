@@ -83,6 +83,7 @@ def overview(day,rows=None):
         items.append(item)
     ready=bool(items) and all(type(r['profit']) is int and not r['gaps'] for r in items)
     return dict(day=day,shops=items,total=sum(r['profit'] for r in items) if ready else None,
+                profitReferenceOnly=True,profitNote=profit_store.REFERENCE_NOTE,
                 estimated=any(r['estimated'] for r in items))
 
 
@@ -414,6 +415,9 @@ class Gateway(BaseHTTPRequestHandler):
             conn = http.client.HTTPConnection("127.0.0.1",port,timeout=30)
             try:
                 headers = {"Origin": f"http://127.0.0.1:{port}", "X-Dashboard":"sync","Content-Type":"application/json"}
+                if public and post and endpoint=='/profit/save':
+                    # Membership enforces a single owner per workspace.
+                    headers['X-Pdd-Fee-Owner']=workspace
                 conn.request(self.command,endpoint,body,headers)
                 response = conn.getresponse()
                 body = response.read()

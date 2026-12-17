@@ -104,4 +104,9 @@ class ReadApi(unittest.TestCase):
             detail_store.save_daily(db, 42, [dict(stateDate="2026-01-02", payOrdrCnt=0,
                                                   payOrdrAmt=0, sucRfOrdrAmt1d=0)])
             row = self.client.get(self.path).json()["sources"][0]
+            self.assertEqual((row["kind"], row["status"], row["row_count"]), ("daily", "partial", 1))
+            # Only the provider can distinguish zero refunds from an absent count.
+            detail_store.save_daily(db, 42, [dict(stateDate="2026-01-02", payOrdrCnt=0,
+                                                  payOrdrAmt=0, sucRfOrdrAmt1d=0, sucRfOrdrCnt1d=0)])
+            row = self.client.get(self.path).json()["sources"][0]
             self.assertEqual((row["kind"], row["status"], row["row_count"]), ("daily", "complete", 1))

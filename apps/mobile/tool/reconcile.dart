@@ -7,6 +7,7 @@ const names = {'profit': '经营利润', 'income': '订单实收', 'gmv': '支�
 /// A sample contains no shop names, IDs, account names or monetary amounts.
 class Result {
   int equal = 0, unknown = 0, different = 0, changing = 0;
+  int missingCards = 0;
   final details = <String>[];
 
   void compare(int? app, int? web, String label) {
@@ -27,7 +28,8 @@ class Result {
   }
 
   String get summary =>
-      '相同 $equal 项，待核 $unknown 项，差异 $different 项，暂缓 $changing 处';
+      '相同 $equal 项，待核 $unknown 项，差异 $different 项，暂缓 $changing 处'
+      '${missingCards == 0 ? "" : "，缺少基础判断 $missingCards 项"}';
 }
 
 typedef Daily = Map<String, Json>;
@@ -77,11 +79,17 @@ Future<Result> reconcile(
     }
     if (web['label'] != shop.label ||
         shop.priorFirst != priorFirst ||
-        shop.priorLast != priorLast ||
-        shop.cards.length != 16) {
+        shop.priorLast != priorLast) {
       out.different++;
-      out.defer('$prefix 店铺、期间或判断数量不一致');
+      out.defer('$prefix 店铺或期间不一致');
       continue;
+    }
+    // Check the v1 base scenes independently of optional insights and money.
+    final ids = shop.cards.map((card) => card.id).toSet();
+    final missing = [for (var id = 2; id <= 17; id++) if (!ids.contains(id)) id];
+    if (missing.isNotEmpty) {
+      out.missingCards += missing.length;
+      out.details.add('$prefix 缺少基础判断编号 ${missing.join("、")}');
     }
     final rows = web['days'] as List;
     final daily = {for (final day in rows) day['day'] as String: day as Json};

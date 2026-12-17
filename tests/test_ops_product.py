@@ -104,6 +104,19 @@ class Drafts(unittest.TestCase):
             self.assertNotIn('联系测试人员',draft['description'])
             self.assertIn('暂不采用',str(draft['checks']))
 
+    def test_draft_model_shares_workspace_quota_with_questions(self):
+        for _ in range(10):
+            self.assertTrue(assistant.permit('shop-team'))
+            assistant._slots.release()
+        blocked=ops.build(product(),ai=True,workspace='shop-team')
+        self.assertEqual(blocked['generator'],'local')
+        self.connect.assert_not_called()
+        self.reply(dict(titles=[['name','sku']],bullets=['origin']))
+        other=ops.build(product(),ai=True,workspace='other-team')
+        self.assertEqual(other['generator'],'deepseek')
+        self.assertEqual(len(assistant._calls['other-team']),1)
+        self.connect.assert_called_once()
+
     def test_ai_only_selects_layout_and_never_receives_sensitive_fields(self):
         self.reply(dict(titles=[['name','origin'],['sku','name']],bullets=['origin','brand']),
                    model='deepseek-flash-2026-11-01')

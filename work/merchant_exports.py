@@ -56,10 +56,18 @@ def parse_performance(rows):
     fields=['交易额(元)','净交易额(元)','结算交易额(元)','成交笔数','净成交笔数','结算成交笔数','曝光量','点击量']
     if not all(rows[0].count(k)==1 for k in fields):return {}
     idx=[rows[0].index(k) for k in fields]
+    def count(raw):
+        # xlrd returns number cells as floats. Never truncate a fractional count.
+        if type(raw) is float:
+            require(raw.is_integer() and 0<=raw<2**53,'推广笔数或流量不是有效整数')
+            return int(raw)
+        text=str(raw).strip()
+        require(re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)',text),'推广笔数或流量不完整')
+        digits=text.replace(',','')
+        require(len(digits)<=16,'推广笔数或流量超出范围')
+        return int(digits)
     def metrics(row):
-        values=[str(row[j]).strip().replace(',','') for j in idx]
-        require(all(re.fullmatch('[0-9]{1,16}',v) for v in values[3:]),'推广笔数或流量不完整')
-        return [cash(v) for v in values[:3]]+[int(v) for v in values[3:]]
+        return [cash(str(row[j]).strip().replace(',','')) for j in idx[:3]]+[count(row[j]) for j in idx[3:]]
     parsed={row[0]:metrics(row) for row in rows[1:-1]}
     require([sum(col) for col in zip(*parsed.values())]==metrics(rows[-1]),'推广效果分天合计不符')
     return parsed
@@ -84,10 +92,20 @@ def save_promotion(db,mid,file,start,end):
         for day,amount in db.execute('select day,amount from promotion_report where mid=? and day between ? and ?',
                                      (mid,str(start),str(end))):
             require(parsed[day]==amount,'推广报表修订，保留旧值待复核')
-        db.executemany('insert or replace into promotion_report values(?,?,?,?,?)',
-                       [(mid,d,amount,stamp(),digest) for d,amount in parsed.items()])
-        db.executemany('insert or replace into ad_performance values(?,?,?,?,?,?,?,?,?,?,?,?)',
-                       [(mid,d,*metrics,stamp(),digest) for d,metrics in performance.items()])
+        now=stamp()
+        # Keep the last jointly verified pair and its timestamp. Spend alone can
+        # still cover new days but cannot replace the digest of an existing pair.
+        if performance:
+            db.executemany('insert or replace into ad_performance values(?,?,?,?,?,?,?,?,?,?,?,?)',
+                           [(mid,d,*metrics,now,digest) for d,metrics in performance.items()])
+            record(db,mid,'ad_performance',dict.fromkeys(parsed,1))
+        else:
+            db.executemany('''insert into source_days values(?,'ad_performance',?,'partial',null,null,?)
+                on conflict(mid,source,day) do update set status='partial',attempt=excluded.attempt''',
+                [(mid,d,now) for d in parsed])
+        db.executemany('''insert into promotion_report values(?,?,?,?,?)
+            on conflict(mid,day) do update set checked=excluded.checked,digest=excluded.digest
+            where ?''',[(mid,d,amount,now,digest,bool(performance)) for d,amount in parsed.items()])
     return len(parsed)
 
 

@@ -237,6 +237,7 @@ Future<Json> demoTransport(DeskRequest request) async {
     sources.add({
       'shop': c.shop,
       'scene': c.id,
+      'query': c.query,
       'title': '${c.label} · ${c.name}',
       'target': c.target
     });

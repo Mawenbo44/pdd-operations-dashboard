@@ -213,7 +213,7 @@ def promotion_amounts(cache, db, today):
     return amounts
 
 
-def summarize(cache, db):
+def summarize(cache, db, *, pending_orders=None):
     mid = cache['mid']
     today = dt.datetime.now(TZ).date().isoformat()
     day = dt.date.fromisoformat(cache['since'])
@@ -238,6 +238,19 @@ def summarize(cache, db):
     confirmed=confirmed_principal(cache,records)
     closed_days=cache.get('closed_bill_days',())
     official=cache.get('case_evidence',{})
+    if pending_orders is not None:
+        # A successful claim can reach the profit book or the live cache before
+        # the official claims and cash tables. Empty posting lists do not prove
+        # a zero loss, even when the order predates the current reporting day.
+        observed={r['sn'] for r in records if r['status']=='退款成功' and r['sn']}
+        observed.update(sn for sn,_,_ in official.values() if sn)
+        observed.update(sn for _,_,sn,_,status in cache['refunds'].values()
+                        if status=='退款成功' and sn)
+        pending_orders.update(observed-confirmed)
+    for date in cache.get('rejected_refunds',{}):
+        if date in days:
+            days[date]['refundGap']=True
+            days[date]['gaps'].append('售后复采记录冲突，退款待核')
     # The official case can survive a missing or stale profit import. Flag its
     # own completion day as well as the conflicting row's day, even if the
     # statement posts later and a placeholder daily report happens to show zero.
@@ -325,7 +338,11 @@ def summarize(cache, db):
         elif detail in ('技术服务费', '技术服务费返还') or desc == '技术服务费-技术服务费':
             d['fee'] -= amount
         elif kind == '扣款':
-            d['other'] -= amount
+            purpose=category(kind,detail,desc)
+            if purpose.startswith('平台扣款') or purpose in ('售后补偿','平台运费补贴与服务费','平台活动服务费'):
+                d['other'] -= amount
+            elif purpose!='非经营划转':
+                d['unclassified']=True
         elif (kind,detail,desc)==('其他服务','其他服务','服务支出-消费者体验提升计划') and amount<0:
             d['experience_fee']-=amount
             d['other']-=amount
@@ -444,6 +461,7 @@ def summarize(cache, db):
             d['refundGap']=True
             gaps.append('售后申请日未核，退款明细待核')
         if date in conflicting_claims:
+            d['refundConflict']=True
             gaps.append('成功售后与退款记录不一致')
         if date in cache.get('refund_without_receipt',()):
             d['refundGap']=True
@@ -549,7 +567,10 @@ def financials(db,mid,directory,cache=None,proof=None):
     from business_ledger import enrich
     augmented=enrich(cache,directory,mid,sales_db=db)
     if augmented and proof:augmented=dict(augmented,trade_proof=proof)
-    return dict(days=summarize(augmented,db) if augmented else {},care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
+    pending={sn for sn in (augmented or {}).get('pending_refund_orders',()) if sn}
+    days=summarize(augmented,db,pending_orders=pending) if augmented else {}
+    return dict(days=days,care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
                 saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in (augmented or {}).get('sale_conflicts',{}).items()},
-                pendingRefundOrders=sorted((augmented or {}).get('pending_refund_orders',())),
+                rejectedRefundDays=sorted((augmented or {}).get('rejected_refunds',{})),
+                pendingRefundOrders=sorted(pending),
                 error=status.get('error','') if status.get('mid')==mid else '')

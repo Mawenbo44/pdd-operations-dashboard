@@ -17,7 +17,7 @@ YESTERDAY = DAY - dt.timedelta(days=1)
 
 
 def daily(day=DAY, **changes):
-    row = dict(stateDate=day.isoformat(), payOrdrCnt=0, payOrdrAmt=0, sucRfOrdrAmt1d=0)
+    row = dict(stateDate=day.isoformat(), payOrdrCnt=0, payOrdrAmt=0, sucRfOrdrAmt1d=0, sucRfOrdrCnt1d=0)
     return {**row, **changes}
 
 
@@ -43,6 +43,16 @@ class CollectionTests(unittest.TestCase):
 
     def scalar(self, sql):
         return self.c.execute(sql).fetchone()[0]
+
+    def test_legacy_coverage_without_refund_count_needs_recheck(self):
+        store.save_daily(self.c,1,[daily()])
+        self.c.execute("UPDATE detail_coverage SET updated_at='2025-12-11T05:00:00+08:00'")
+        def pending():
+            return store.pending_days(self.c,1,'daily',DAY,DAY,0,gaps_only=True)
+        self.assertFalse(pending())
+        for malformed in (daily(sucRfOrdrCnt1d=None),daily(mallId=2),daily(stateDate=str(YESTERDAY)),[]):
+            self.c.execute("UPDATE detail_daily SET payload=?",(json.dumps(malformed),))
+            self.assertEqual(pending(),{DAY})
 
     def test_promotion_unit_replacement_and_explicit_zero_are_scoped(self):
         store.save_promotion_day(self.c,1,DAY,[ad('A',1), ad('B',2)],'api')

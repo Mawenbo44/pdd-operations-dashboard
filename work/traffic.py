@@ -168,15 +168,20 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                 data=post(cdp,'新店铺',GOODS,dict(goodsId=int(gid)),
                           lambda x:isinstance(x,dict) and isinstance(x.get('dayGoodsDetailList'),list))
                 resolve_mall_id(cdp,[],mid)
-                if data.get('goodsId') and str(data['goodsId'])!=gid:raise ValueError('商品不符')
                 items=data['dayGoodsDetailList']
+                # Even a delayed window must belong to the requested shop and product.
+                if any(k in row and str(row[k])!=str(v) for row in [data,*items]
+                       for k,v in (('mallId',mid),('goodsId',gid))):
+                    raise ValueError('商品流量与店铺或商品不符')
                 if not matches_latest(items,last):
-                    with db:product_payment_check.mark_stale(db,mid,gid,first,last)
-                    mark(directory,mid,'product_traffic','waiting','商品流量尚未更新至昨日，保留上次结果，待补采。')
-                    return
-                save(db,mid,gid,items,first,last)
-                if db.execute('select status from product_checks where mid=? and gid=?',(mid,gid)).fetchone()[0]=='partial':
+                    with db:
+                        product_payment_check.mark_stale(db,mid,gid,first,last)
+                        db.execute("insert or replace into product_checks values(?,?,?,'partial')",(mid,gid,stamp()))
                     pending+=1
+                else:
+                    save(db,mid,gid,items,first,last)
+                    if db.execute('select status from product_checks where mid=? and gid=?',(mid,gid)).fetchone()[0]=='partial':
+                        pending+=1
                 time.sleep(.65)
             except Exception:
                 with db:
@@ -189,4 +194,4 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
             mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。')
         else:
             mark(directory,mid,'product_traffic','ok','')
-        print('商品流量核验',len(ids),flush=True)
+        print('商品流量核验',len(ids)-pending,'待复查',pending,flush=True)

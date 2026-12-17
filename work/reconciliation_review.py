@@ -73,6 +73,7 @@ def payments_to_cash(targets,orders,receipts):
 
 
 def details(days,tables,today,products):
+    from collection_report import AD_REVIEW_PENDING
     rows=[]
     def lines(k):return tables.get(k,{}).get('rows',[])
     def add(d,category,status,proof,value,next_step):
@@ -119,7 +120,7 @@ def details(days,tables,today,products):
         if a.get('dealConflict') or not a.get('dealEvidence'):
             conflict=a.get('dealConflict')
             add(d,'成交','待核' if conflict else '缺资料',
-                '成交订单集合或逐单实收冲突。' if conflict else '缺少已核成交明细。','实收待核',
+                '成交订单、商品规格、件数或逐单实收冲突。' if conflict else '缺少已核成交明细。','实收待核',
                 '重取成交报表，按订单号核实。不要用回款日替代成交日。')
         if not a.get('bills'):
             add(d,'账单','缺资料','资金流水尚未完整核验。','待核','补采当日资金，等待整日账单核齐。')
@@ -141,7 +142,8 @@ def details(days,tables,today,products):
             if no_receipt:msg+=f'{no_receipt} 笔原单也未见回款。'
             if a.get('unmatchedRefundPosting'):msg+='有扣账未能关联唯一售后。'
             if not missing and not a.get('unmatchedRefundPosting'):
-                msg+=next((t for t in day.get('audit','').split('；') if '退款' in t or '售后' in t),'核对申请日、成功日及资金覆盖。')
+                notes=list(day.get('gaps',()))+day.get('audit','').split('；')
+                msg+=next((t for t in notes if '退款' in t or '售后' in t),'核对申请日、成功日及资金覆盖。')
             add(d,'退款','待核' if group or a.get('unmatchedRefundPosting') else '缺资料',msg,'实际承担待核',
                 '按原订单查成功售后、回款、退款和退券。未核部分不当零，也不按成功金额推定扣款。')
         ambiguous=sum(r[6] is not None and not r[20] for r in group)
@@ -160,7 +162,11 @@ def details(days,tables,today,products):
             kind='服务消费' if all(r[5]=='服务消费' for r in unknown[d]) else '未分类流水'
             add(d,'费用','待核',f'账单有 {len(unknown[d])} 笔{kind}，缺少用途依据。',
                 money(sum(r[4] for r in unknown[d])),'对照平台服务订单或发票确认用途后归类。')
-        if not a.get('ads') or day.get('adDelta') not in (None,0):
+        if day.get('adDelta') is None and AD_REVIEW_PENDING in (day.get('adStatus') or ''):
+            add(d,'推广','待核',AD_REVIEW_PENDING+'。','等待复核','等待当日定时复核，暂不重复申请报表。')
+        elif not a.get('ads') and day.get('adDelta') is None:
+            add(d,'推广','缺资料',day.get('adStatus') or '推广账户或分天报表待核。','差额待核','核对来源覆盖和最近采集时间。')
+        elif day.get('adDelta') not in (None,0):
             add(d,'推广','待核','推广账户与分天报表未核平。',money(day.get('adDelta')),'补采账户流水和分天报表。')
         elif day.get('unassigned'):
             add(d,'推广','已解释' if d in managed and day.get('adStatus')=='部分费用未分商品' else '待核',

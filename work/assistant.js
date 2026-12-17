@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
- let mode='auto',scope='',previous='',limit=0,turn=0,caps=null;
+ let mode='auto',scope='',previous='',context,limit=0,turn=0,caps=null;
  const labels={standard:'常规',deep:'深度'};
  // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
  const viewport=window.visualViewport;
@@ -33,7 +33,7 @@
   return current?chosen().filter(x=>x.id===current):chosen()
  }
  function reset(){
-  ++turn;limit=0;previous='';send.disabled=false;input.value='';
+  ++turn;limit=0;previous='';context=undefined;send.disabled=false;input.value='';
   turns.innerHTML='<div class="ask-intro"><div class="ask-star">✦</div><h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div>';
   for(const prompt of ['近7天最该先做什么？','竞品价格有参考价值吗，应该跟价吗？','上月哪个规格快速退款变化最大？','上月双件每单省3元划算吗？','近30天推广还能加预算吗？','上周的行动达标了吗？']){
    const b=document.createElement('button');b.type='button';b.className='ask-suggest';b.textContent=prompt;
@@ -74,9 +74,9 @@
   turns.append(user,reply);scroll();
   const ids=selectedShops().map(x=>x.id);
   try{
-   const res=await request('/desk/v1/assistant',{shops:ids,from:state.lo,to:state.hi,question:q,mode,previous});
+   const res=await request('/desk/v1/assistant',{shops:ids,from:state.lo,to:state.hi,question:q,mode,previous,context});
    if(key!==turn)return;
-   previous=q;
+   previous=q;context=res.context;
    const source=res.provider==='local'?'本地分析':res.model;
    const depth=res.mode==='deep'?(res.provider==='local'?'深度请求':'深度思考'):'常规';
    reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${depth} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
@@ -85,7 +85,7 @@
     btn.onclick=()=>{
      const [page,tab]=r.target.split('.');
      if(!tabs[page]?.[tab]||r.shop&&!ids.includes(r.shop))return;
-     pane.close();go(page,tab,{ids:r.shop?[r.shop]:ids,lo:res.first,hi:res.last,view:r.query||''})
+     pane.close();go(page,tab,{ids:r.shop?[r.shop]:(res.context?.shops||ids),lo:res.first,hi:res.last,view:r.query||''})
     };
     reply.querySelector('.ask-refs').append(btn)
    })

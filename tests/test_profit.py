@@ -59,8 +59,10 @@ class ProfitTests(unittest.TestCase):
         profit_store.save(dict(kind='cost', sku='sku', day='2024-03-19', cost='5.45'))
         self.assertEqual(self.result()['cost'], 400)
         profit_store.save(dict(kind='cost', sku='sku', day=self.day, cost='1.01'))
-        profit_store.save(dict(kind='fee', day=self.day, amount='-0.50'))
+        profit_store.save(dict(kind='fee', day=self.day, amount='-0.50', revision=0, memo='对账冲回'))
         self.assertEqual(self.result()['profit'], 598)
+        profit_store.save(dict(kind='feeUndo', day=self.day, revision=1, memo='撤销冲回'))
+        self.assertEqual(self.result()['profit'], 498)
 
     def test_blank_amount_distinct_from_zero(self):
         with self.db:
@@ -200,7 +202,7 @@ class ProfitTests(unittest.TestCase):
                     refunds={'return':[date, date, 'a', 125, '退款成功']},
                     bills={'pay':[date, 'a', 1000, '交易收入', '', ''],
                            'fee':[date, 'a', -35, '扣款', '技术服务费', ''],
-                           'deduct':[date, 'a', -20, '扣款', '其他扣款', ''],
+                           'deduct':[date, 'a', -20, '扣款', '其他扣款', '延迟发货'],
                            'refund':[date, 'a', -125, '退款', '', '']})
         data.update(overrides)
         incremental_profit.save_cache(profit_store.DB.parent, data)

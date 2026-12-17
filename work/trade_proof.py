@@ -59,6 +59,19 @@ def derive(main,db,mid):
         return any(k==kind and a<=d<=b for k,a,b in loaded)
     sales={x[0] for x in main.execute('select distinct day from p_sale where mid=?',(mid,))}
     sales.update(x[0] for x in db.execute('select distinct day from parts where mid=?',(mid,)))
+    # A payment can precede the deal or end in a refund without a deal.
+    # Either the exported payment count or an individual row rules out zero.
+    tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+    paid=set()
+    if any(col[1]=='sold' for col in db.execute('pragma table_info(traffic)')):
+        paid.update(d for d, in db.execute("""select distinct day from traffic
+            where mid=? and day>=? and day<? and gid<>'' and sold>0""",(mid,lo,hi)))
+    if 'payment_orders' in tables:
+        paid.update(d for d, in db.execute(
+            "select distinct substr(paid_at,1,10) from payment_orders where mid=? and paid_at is not null",(mid,)))
+    if 'payment_days' in tables:
+        paid.update(d for d, in db.execute(
+            "select day from payment_days where mid=? and paid_n is not 0",(mid,)))
     cases=list(db.execute("select * from cases where mid=? and status='退款成功'",(mid,)))
     successful={x['day'] for x in cases}
     successful.update(x[0] for x in main.execute("select distinct day from p_ref where mid=? and status='退款成功'",(mid,)))
@@ -77,8 +90,9 @@ def derive(main,db,mid):
         and c.status='partial' and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",(mid,lo,hi)):
         if day not in display or day not in bills:continue
         raw=json.loads(payload)
-        if raw.get('stateDate')!=day:continue
-        pay=day in orders and covered('orders',day) and day not in sales
+        if not isinstance(raw,dict) or raw.get('stateDate')!=day:continue
+        if any(raw.get(k) is not None and str(raw[k])!=str(mid) for k in ('mallId','mall_id')):continue
+        pay=day in orders and covered('orders',day) and day not in sales and day not in paid
         ref=(day in refunds and covered('refunds',day) and None not in successful and day not in successful
              and day not in unknown)
         item=resolve(raw,display[day],uv.get(day),pay,ref)

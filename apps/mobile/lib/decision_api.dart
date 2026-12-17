@@ -65,7 +65,9 @@ String money(int? cents, {bool delta = false}) {
 }
 
 class Finding {
+  static const lastSupportedScene = 29;
   final String? shop;
+  final String? evidenceHash;
   final Scope? scope;
   final Json? peer, competition;
   final String label;
@@ -84,7 +86,8 @@ class Finding {
   final String owner, stop;
   final int priority;
   Finding(this.shop, this.label, Json data, {this.scope})
-    : peer = data['id'] == 26 ? data['peer'] as Json? : null,
+    : evidenceHash = data['evidenceHash'] as String?,
+      peer = data['id'] == 26 ? data['peer'] as Json? : null,
       competition = data['id'] == 27 ? data['competition'] as Json? : null,
       owner = data['owner'] ?? '',
       stop = data['stop'] ?? '',
@@ -101,7 +104,7 @@ class Finding {
       target = data['target'],
       query = data['query'] ?? '',
       impact = data['impact'] {
-    check(shop == null ? id == 1 : (id >= 2 && id <= 29));
+    check(shop == null ? id == 1 : (id >= 2 && id <= lastSupportedScene));
     check(const ['待核', '关注', '增长', '稳定', '样本不足'].contains(status));
   }
 
@@ -138,8 +141,12 @@ class ShopReport {
       prior = metrics(row['totals']['prior']),
       book = row['book'] as Json?,
       cards = [
-        for (final c in [...row['cards'], ...?row['insights']])
+        for (final c in row['cards'])
           Finding(row['id'], row['label'], c, scope: scope),
+        // New optional v1 insights must not prevent reconciliation on old clients.
+        for (final c in row['insights'] ?? const [])
+          if ((c['id'] as int) <= Finding.lastSupportedScene)
+            Finding(row['id'], row['label'], c, scope: scope),
       ] {
     check(
       scope.ids.contains(id) &&
@@ -246,10 +253,18 @@ class Report {
   }
 }
 
-typedef Source = ({String? shop, int scene, String title, String target});
+typedef Source = ({
+  String? shop,
+  int scene,
+  String title,
+  String target,
+  String query,
+  String? evidenceHash,
+});
 
 class Answer {
   final String text, provider, model, mode, reason, first, last;
+  final Json? context;
   final List<Source> sources;
   Answer(Scope scope, Json data)
     : text = data['answer'],
@@ -257,6 +272,7 @@ class Answer {
       model = data['model'],
       mode = data['mode'],
       reason = data['reason'] ?? '',
+      context = data['context'] as Json?,
       first = data['first'],
       last = data['last'],
       sources = [
@@ -266,6 +282,8 @@ class Answer {
             scene: (s['detailScene'] ?? s['scene']) as int,
             title: s['title'] as String,
             target: s['target'] as String,
+            query: s['query'] as String? ?? '',
+            evidenceHash: s['evidenceHash'] as String?,
           ),
       ] {
     check(
@@ -277,7 +295,9 @@ class Answer {
       check(
         s.shop == null
             ? s.scene == 1
-            : scope.ids.contains(s.shop) && s.scene >= 2 && s.scene <= 29,
+            : scope.ids.contains(s.shop) &&
+                s.scene >= 2 &&
+                s.scene <= Finding.lastSupportedScene,
       );
     }
     check(
@@ -285,6 +305,18 @@ class Answer {
           iso(DateTime.parse(last)) == last &&
           first.compareTo(last) <= 0,
     );
+    if (context case final previous?) {
+      final shops = previous['shops'];
+      check(
+        shops is List &&
+            shops.isNotEmpty &&
+            shops.toSet().length == shops.length &&
+            shops.every(scope.ids.contains) &&
+            previous['selector'] is String &&
+            previous['from'] == first &&
+            previous['to'] == last,
+      );
+    }
   }
   Finding? resolve(Report report, Source source) {
     if (first != report.scope.first || last != report.scope.last) return null;
@@ -293,7 +325,9 @@ class Answer {
           (f) =>
               f.id == source.scene &&
               f.shop == source.shop &&
-              f.target == source.target,
+              f.target == source.target &&
+              f.query == source.query &&
+              f.evidenceHash == source.evidenceHash,
         )
         .firstOrNull;
   }
@@ -440,6 +474,7 @@ class DecisionApi {
     String question,
     String mode, {
     String? previous,
+    Json? context,
   }) async {
     _authorize(scope);
     final q = question.trim();
@@ -456,6 +491,7 @@ class DecisionApi {
       'question': q,
       'mode': mode,
       if (previous != null) 'previous': previous,
+      if (previous != null && context != null) 'context': context,
     });
     return Answer(
       scope,

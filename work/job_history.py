@@ -35,6 +35,14 @@ def finish(folder,job,num,outcome):
     write(folder,"update job_log set finished=?,outcome=? where job=? and step=?",(stamp(),outcome,job,num))
 
 
+def interrupt(folder,job):
+    """Close this attempt only, keeping terminal outcomes of previous steps."""
+    write(folder,"""update job_log set finished=?, outcome=case
+        when step=0 and not exists(select 1 from job_log where job=? and step>0)
+        then '准备失败' else '中断' end
+        where job=? and outcome='进行中'""",(stamp(),job,job))
+
+
 def read(folder):
     path=Path(folder)/'jobs.db'
     result=[]

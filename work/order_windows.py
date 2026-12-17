@@ -1,14 +1,13 @@
 """Recheck whole business days when a rolling order count shifts during export."""
-from collections import defaultdict
+from collections import defaultdict, Counter
 from contextlib import closing
 import datetime as dt
-import json
 import sqlite3
 
 import business_ledger as ledger
 import order_evidence as evidence
-from profit_calc import count,yuan
-from profit_import import check_trade_date
+from payment_evidence import _daily
+from profit_import import beijing_time, check_trade_date, check_scope
 
 
 def candidate_days(rows):
@@ -31,6 +30,13 @@ def signature(row):
             *(evidence.money(row,k) for k in fields))
 
 
+def payment_signature(snapshot):
+    # signature indices 4 and 5 are buyer payments and platform coupons.
+    # Keep all source values so a receipt revision still blocks replacement.
+    return {sn: (*sig, sig[4]+sig[5] if None not in sig[4:6] else None)
+            for sn,sig in snapshot.items()}
+
+
 def decide(previous,rows,official,verified):
     """Never accept a partial export as a replacement for a known order or amount."""
     if not official or None in official:
@@ -46,8 +52,9 @@ def decide(previous,rows,official,verified):
 
 def outside_count(folder,mid,rows,lo,hi,expected):
     """Use the existing order file only after the normal whole-file checks have run."""
-    from profit_import import save_orders
+    from ledger_import import order_snapshot
     if type(expected) is not int or expected<0:raise ValueError('全店订单笔数无效')
+    check_scope(mid, rows, lo, hi)
     with closing(ledger.connect(folder)) as db:
         evidence.init(db)
         states=dict(db.execute('select sn,status from parts where mid=?',(mid,)))
@@ -55,41 +62,50 @@ def outside_count(folder,mid,rows,lo,hi,expected):
         by_sn={r['订单号'].strip():r for r in rows}
         if expected in (len(rows),len(by_sn)) and all(x[0] in by_sn for x in prior if x[1] and lo<=x[1]<=hi):
             return False
-        days=candidate_days(rows)
+        # Aggregate payment totals cannot prove a different set of deals.
+        # Only a one-to-one, same-day export can fill a rolling-count gap.
+        ambiguous = set()
+        seen = Counter(r['订单号'].strip() for r in rows)
+        for row in rows:
+            deal = check_trade_date(row)[:10]
+            paid = (beijing_time(row.get('支付时间')) or '')[:10]
+            if paid != deal or seen[row['订单号'].strip()] > 1:
+                ambiguous.update((deal, paid))
+        days=candidate_days([r for r in rows if seen[r['订单号'].strip()]==1])
         previous=defaultdict(dict)
         known={}
         for sn,d,*values in prior:
             if not d:continue
-            if sn in known:raise ValueError('原单多行，保留上次核验结果')
+            if sn in known:ambiguous.update((known[sn], d))
             known[sn]=d
             previous[d][sn]=tuple(values)
         verified={d for d,s in ledger.verified_days(db,mid,'orders').items() if s[:10]>d}
-        raw={}
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as main:
-            for day,payload in main.execute("""select d.state_date,d.payload from detail_daily d join detail_coverage c
-              on c.mall_id=d.mall_id and c.day=d.state_date and c.kind='daily' where d.mall_id=?
-              and c.row_count=1 and c.status in ('partial','complete') and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",(mid,)):
-                info=json.loads(payload)
-                if info.get('stateDate')==day:raw[day]=(count(info.get('payOrdrCnt')),yuan(info.get('payOrdrAmt')))
+            raw = _daily(main, mid, lo, hi, folder)
             ledger_rows=defaultdict(dict)
             for sn,d,amount in main.execute('select sn,day,income from p_sale where mid=? and day between ? and ?',(mid,lo,hi)):
-                if sn in ledger_rows[d]:raise ValueError('原单重复，保留上次核验结果')
+                if sn in ledger_rows[d]:ambiguous.add(d)
                 ledger_rows[d][sn]=amount
         results=defaultdict(list)
         for d in ledger.dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)):
             new={sn:signature(r) for sn,r in days[d].items()}
-            if (any(known.get(sn,d)!=d or None in sig or sig[2]<=0 for sn,sig in new.items())
+            if (d in ambiguous or any(known.get(sn,d)!=d or None in sig or sig[2]<=0 for sn,sig in new.items())
                     or {sn:x[-1] for sn,x in previous[d].items()}!=ledger_rows[d]):
                 results['待核'].append(d)
                 continue
-            result=decide(previous[d],new,raw.get(d),d in verified)
+            if d in verified and new.keys() < previous[d].keys() and all(
+                    previous[d][sn] == value for sn, value in new.items()):
+                # The new file omits old deals. Retain the verified snapshot
+                # without claiming that this export verified the missing lines.
+                results['沿用'].append(d)
+                continue
+            result=decide(payment_signature(previous[d]),payment_signature(new),raw.get(d),d in verified)
             if result=='一致' and any(states.get(sn)!=r['订单状态'].strip() for sn,r in days[d].items()):
                 result='可补'
             results[result].append(d)
-            if result=='可补':
-                subset=list(days[d].values())
-                save_orders(subset,d,d,mid)
-                evidence.parts(db,mid,subset,d,d)
+    if rows or results['可补']:
+        has_payment = bool(rows) and all('支付时间' in row for row in rows)
+        order_snapshot(folder, mid, rows, lo, hi, payments=has_payment, covered=results['可补'])
     unresolved=results['待核']
     retained=results['保留']+results['沿用']
     note=f"滚动列表 {expected} 笔，导出 {len(rows)} 笔。逐日一致 {len(results['一致'])} 天，补齐 {len(results['可补'])} 天。"

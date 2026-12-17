@@ -24,6 +24,7 @@ chrome_manager.py — 多店铺 Chrome 会话层：注册表 + 按需拉起 + �
 import os, sys, json, time, shutil, subprocess
 
 import urllib.request
+import tempfile
 
 # 零第三方依赖：HTTP 走标准库 urllib；pyyaml 可选（没装用内置极简 fallback）。
 # 原则：缺任何可选库，模块本身必须能 import 成功——否则上层守卫没机会给结构化提示。
@@ -87,16 +88,29 @@ def _load_yaml(text):
 def load_shops():
     if not os.path.exists(SHOPS_FILE):
         return []
-    return (_load_yaml(open(SHOPS_FILE, encoding="utf-8").read()) or {}).get("shops", [])
+    with open(SHOPS_FILE, encoding="utf-8") as f:
+        return (_load_yaml(f.read()) or {}).get("shops", [])
+
 
 def save_shops(shops):
-    """就地截断写（非 原子替换）：os.replace 的 unlink 步骤会被 Agent 沙箱判成
-    "删除文件"弹权限。fsync 把就地写的损坏窗口压到最小。"""
+    """Only replace the registry once a complete private copy is on disk."""
+    payload = _dump_yaml({"shops": shops})
+    if (_load_yaml(payload).get("shops") or []) != shops:
+        raise ValueError("店铺配置无法完整保存，请核对登记信息")
     os.makedirs(DATA_DIR, exist_ok=True)
-    with open(SHOPS_FILE, "w", encoding="utf-8") as f:
-        f.write(_dump_yaml({"shops": shops}))
-        f.flush()
-        os.fsync(f.fileno())
+    temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA_DIR, delete=False)
+    try:
+        with temp:
+            temp.write(payload)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, SHOPS_FILE)
+    finally:
+        try:
+            os.unlink(temp.name)
+        except FileNotFoundError:
+            pass
+
 
 def find_shop(name):
     """按 name/label/mall_id 模糊寻址（agent 说显示名的一部分也能命中别名）。"""

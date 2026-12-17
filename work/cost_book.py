@@ -179,17 +179,21 @@ def persist(db,mid,changes,kind,memo,impact,undo=None):
 def cost_orders(data,rates):
     from aftercare import no_fulfilment
     exempt=data.get('incremental',{}).get('care',{}).get('exempt',{})
+    conflicts=data.get('incremental',{}).get('saleConflicts',{})
+    disputed={sn for keys in conflicts.values() for sn in keys}
     sold=[r for r in data['sales'] if r.get('day') and r.get('sn')]
     counts=Counter(r['sn'] for r in sold)
     for x in sold:
         sn,sku,qty,d=x['sn'],str(x.get('sku') or ''),x.get('qty'),x['day']
         waived=counts[sn]==1 and x.get('status')!='成交估算' and no_fulfilment(exempt,sn,d,x.get('income'),qty)
-        locked=('发货前全额退款' if waived else '多行订单待分摊' if counts[sn]>1 else
+        conflict=sn in disputed or (d in conflicts and not conflicts[d])
+        locked=('成交凭据冲突，待核' if conflict else
+                '发货前全额退款' if waived else '多行订单待分摊' if counts[sn]>1 else
                 'SKU 或件数待核' if not sku or type(qty)!=int or qty<=0 else
                 '待官方报表' if x.get('status')=='成交估算' else '')
         override=rates.orders.get(sn)
         total=0 if waived else rates.resolve(sn,sku,d,qty)
-        if counts[sn]>1:total=None
+        if counts[sn]>1 or conflict:total=None
         yield x,dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
 
 

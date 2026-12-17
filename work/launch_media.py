@@ -61,9 +61,10 @@ def refresh(folder,mid,photos):
             if len(seen)>=8:break
             seen.add(url)
             keep.append(gid)
-            old=db.execute('select photo from launch_media where mid=? and url=?',(mid,url)).fetchone()
+            old=db.execute('select photo,digest from launch_media where mid=? and url=?',(mid,url)).fetchone()
             try:
-                data=old[0] if old else _download(url)
+                reuse=old and kind(old[0]) and hashlib.sha256(old[0]).hexdigest()==old[1]
+                data=old[0] if reuse else _download(url)
             except (OSError,http.client.HTTPException,ValueError):
                 continue
             if not kind(data):continue

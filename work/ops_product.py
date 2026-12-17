@@ -234,11 +234,11 @@ def _ask(outline,deadline):
     return layouts,order,actual
 
 
-def _recommend(facts):
+def _recommend(facts,workspace):
     import shop_assistant as assistant
     import time
     deadline=time.monotonic()+20
-    if not assistant.permit('ops-product-drafts'):raise ValueError()
+    if not assistant.permit(workspace):raise ValueError()
     pending=None
     try:
         pending=assistant._online.submit(_ask,_outline(facts),deadline)
@@ -248,7 +248,7 @@ def _recommend(facts):
         else:pending.add_done_callback(lambda _,release=assistant._slots.release:release())
 
 
-def build(data:dict,*,ai=False)->dict:
+def build(data:dict,*,ai=False,workspace='ops-product-drafts')->dict:
     """Draft from submitted attributes only. Optional AI can order fields, never invent copy."""
     if type(ai)!=bool:raise ValueError('请明确选择是否使用 AI')
     p=_clean(data)
@@ -258,7 +258,7 @@ def build(data:dict,*,ai=False)->dict:
     layouts,order,model=(),(),None
     if ai and len(facts)>1:
         try:
-            layouts,order,model=_recommend(facts)
+            layouts,order,model=_recommend(facts,workspace)
         except (WaitTimeout,OSError,http.client.HTTPException,LookupError,ValueError,TypeError,
                 AttributeError,RuntimeError):
             checks.append('未得到可核验的 AI 方案，已保留本地标题和卖点。')

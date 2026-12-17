@@ -8,18 +8,8 @@ import sqlite3
 
 import business_ledger as ledger
 from profit_calc import count, yuan
-from profit_import import NO_DEAL_REFUND, check_trade_date
+from profit_import import NO_DEAL_REFUND, check_trade_date, beijing_time, verify_mall
 from profit_store import cash, shop
-
-
-def _time(value):
-    text = str(value or '').strip()
-    if text in ('', '-', '--'):
-        return None
-    moment = dt.datetime.fromisoformat(text)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=ledger.TZ)
-    return moment.astimezone(ledger.TZ).isoformat(timespec='seconds')
 
 
 def _amount(row, name):
@@ -34,10 +24,10 @@ def _order(row):
     status = row['订单状态'].strip()
     if not sn or not status or '支付时间' not in row:
         raise ValueError('支付报表缺少订单号、状态或支付时间列')
-    paid = _time(row['支付时间'])
-    deal = _time(check_trade_date(row))
-    shipped = _time(row.get('发货时间'))
-    received = _time(row.get('确认收货时间'))
+    paid = beijing_time(row['支付时间'])
+    deal = check_trade_date(row) or None
+    shipped = beijing_time(row.get('发货时间'))
+    received = beijing_time(row.get('确认收货时间'))
     if paid and deal and paid > deal:
         raise ValueError('订单支付晚于成交')
     if not deal and (shipped or received):
@@ -52,51 +42,72 @@ def _open(folder):
     return db
 
 
+def init(db):
+    db.executescript("""
+        create table if not exists payment_orders(
+          mid integer not null,sn text not null,paid_at text,deal_at text,status text,
+          buyer integer,platform integer,instant integer,income integer,shipped text,received text,
+          checked text,primary key(mid,sn));
+        create table if not exists payment_days(
+          mid integer not null,day text not null,paid_n integer,deal_n integer,checked text,
+          primary key(mid,day));
+    """)
+
+
+def prepare(mid, rows):
+    orders = {}
+    for raw in rows:
+        verify_mall(raw, mid)
+        row = _order(raw)
+        if orders.setdefault(row[0], row) != row:
+            raise ValueError('同一订单的支付、成交或金额字段冲突')
+    return orders
+
+
+def conflicts(db, mid, orders):
+    from import_conflicts import Conflict, PAYMENT_CONFLICT
+    result = []
+    for old in db.execute("select * from payment_orders where mid=?", (mid,)):
+        new = orders.get(old['sn'])
+        if not new:
+            continue
+        # The order can mature from pending to confirmed or cancelled.
+        if ((old['paid_at'] and old['paid_at'] != new[1]) or
+                (old['deal_at'] and (old['deal_at'], old['income']) != (new[2], new[7])) or
+                (old['paid_at'] and any(old[k] is not None and old[k] != new[i]
+                                        for k, i in (('buyer', 4), ('platform', 5)))) or
+                (old['status'] == NO_DEAL_REFUND and new[3] != NO_DEAL_REFUND)):
+            days = {v[:10] for v in (old['paid_at'], old['deal_at'], new[1], new[2]) if v}
+            result.append(Conflict(new[0], new[0], days, PAYMENT_CONFLICT,
+                                   (old['buyer'], old['platform'], old['income']), (new[4], new[5], new[7])))
+    return result
+
+
+def write(db, mid, orders, days):
+    checked = ledger.stamp()
+    if any(d >= checked[:10] for d in days):
+        raise ValueError('只接收完整自然日的支付报表')
+    paid = Counter(row[1][:10] for row in orders.values() if row[1])
+    deals = Counter(row[2][:10] for row in orders.values() if row[2])
+    db.executemany("insert or replace into payment_orders values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ((mid, *row, checked) for row in orders.values()))
+    db.executemany("insert or replace into payment_days values(?,?,?,?,?)",
+                   ((mid, day, paid[day], deals[day], checked) for day in days))
+
+
 def save(folder, mid, rows, lo, hi):
     """Caller has verified the shop, full export, original header and whole-day bounds."""
-    first, last = map(dt.date.fromisoformat, (lo, hi))
-    checked = ledger.stamp()
-    if last >= dt.date.fromisoformat(checked[:10]):
-        raise ValueError('只接收完整自然日的支付报表')
-    days = ledger.dates(first, last)
+    days = ledger.dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi))
     with closing(_open(folder)) as source:
         if shop(source) != mid:
             raise ValueError('支付报表店铺不符')
-    orders = {}
-    for raw in rows:
-        row = _order(raw)
-        # A repeated order-level amount must never be multiplied by quantity or SKU count.
-        if orders.setdefault(row[0], row) != row:
-            raise ValueError('同一订单的支付、成交或金额字段冲突')
-    paid = Counter(row[1][:10] for row in orders.values() if row[1])
-    deals = Counter(row[2][:10] for row in orders.values() if row[2])
+    orders = prepare(mid, rows)
     with closing(ledger.connect(folder)) as db, db:
-        db.executescript("""
-            create table if not exists payment_orders(
-              mid integer not null,sn text not null,paid_at text,deal_at text,status text,
-              buyer integer,platform integer,instant integer,income integer,shipped text,received text,
-              checked text,primary key(mid,sn));
-            create table if not exists payment_days(
-              mid integer not null,day text not null,paid_n integer,deal_n integer,checked text,
-              primary key(mid,day));
-        """)
+        init(db)
         db.execute('begin immediate')
-        for old in db.execute("select * from payment_orders where mid=?", (mid,)):
-            new = orders.get(old['sn'])
-            if not new:
-                continue
-            # The order can mature from pending to confirmed or cancelled. Never erase an
-            # observed payment, change a confirmed receipt, or move it to a different day.
-            if ((old['paid_at'] and old['paid_at'] != new[1]) or
-                    (old['deal_at'] and (old['deal_at'], old['income']) != (new[2], new[7])) or
-                    (old['paid_at'] and any(old[k] is not None and old[k] != new[i]
-                                            for k, i in (('buyer', 4), ('platform', 5)))) or
-                    (old['status'] == NO_DEAL_REFUND and new[3] != NO_DEAL_REFUND)):
-                raise ValueError('已记录的支付或成交证据发生变化，保留旧记录')
-        db.executemany("insert or replace into payment_orders values(?,?,?,?,?,?,?,?,?,?,?,?)",
-                       ((mid, *row, checked) for row in orders.values()))
-        db.executemany("insert or replace into payment_days values(?,?,?,?,?)",
-                       ((mid, day, paid[day], deals[day], checked) for day in days))
+        if conflicts(db, mid, orders):
+            raise ValueError('已记录的支付或成交证据发生变化，保留旧记录')
+        write(db, mid, orders, days)
     return len(orders)
 
 
