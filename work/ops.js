@@ -11,7 +11,11 @@ window.OpsDesk=(()=>{
  const pct=n=>ok(n)?(n/100).toFixed(2)+'%':'—';
  const when=s=>esc(s?.slice(0,16).replace('T',' ')||'暂无');
  const section=(heading,body,tail='')=>`<section class="panel op-section"><div class="paneltop"><h2>${esc(heading)}</h2>${tail}</div>${body}</section>`;
- const tag=s=>`<span class="op-tag ${['blocked','rejected','refused','uncertain'].includes(s)?'op-bad':''}">${esc(names[s]||s)}</span>`;
+ const tag=s=>{
+  const blocked=['blocked','rejected','refused','uncertain','stop'].includes(s);
+  const waiting=['pending','draft','reviewing','adjust','尚未开通'].includes(s);
+  return `<span class="op-tag ${blocked?'op-bad':waiting?'op-wait':''}">${esc(names[s]||s)}</span>`
+ };
  const action=(key,title,id='',cls='')=>`<button type="button" class="${cls}" data-op="${key}" data-id="${esc(id)}">${esc(title)}</button>`;
  const links=(tab,title,cls='')=>`<button type="button" data-go="operator" data-tab="${tab}" class="${cls}">${esc(title)}</button>`;
  const lineItems=entries=>`<div class="op-numbers">${entries.map(([a,b])=>`<span>${esc(a)}<b>${esc(b)}</b></span>`).join('')}</div>`;
@@ -107,8 +111,10 @@ window.OpsDesk=(()=>{
  function tasks(x,all){
   const b=x.budget;
   const summary=section('各店任务与日限额',`<p>预算按批准日占用，次日重置。这里只控制本系统的任务额度，不会替你支付、采购或调整广告。</p>
-   ${all.map(s=>`<button type="button" data-op="pick" data-id="${s.shop}" class="op-shop ${s.shop===x.shop?'selected':''}">
-    <b>${esc(s.label)}</b><span>${s.tasks.filter(t=>t.state==='pending').length} 项任务待批 · ${s.drafts.filter(t=>t.state==='pending').length} 件商品待批</span><span>可用 ${money(s.budget.available)} / ${money(s.budget.limit)}</span></button>`).join('')}
+   ${all.map(s=>`<button type="button" data-op="pick" data-id="${s.shop}" aria-pressed="${s.shop===x.shop}" class="op-shop ${s.shop===x.shop?'selected':''}">
+    <b>${icon('store')}${esc(s.label)}</b><span>${s.tasks.filter(t=>t.state==='pending').length} 项任务待批 · ${s.drafts.filter(t=>t.state==='pending').length} 件商品待批</span>
+    <span class="op-limit">可用 ${money(s.budget.available)} / ${money(s.budget.limit)}
+      ${ok(s.budget.limit)&&s.budget.limit>0&&ok(s.budget.available)?`<meter aria-label="可用额度占比" value="${s.budget.available}" max="${s.budget.limit}"></meter>`:''}</span></button>`).join('')}
    ${lineItems([['本店审批占用',money(b.reserved)],['待批金额',money(b.pending)],['自动复核',b.auto?'已开启':'未开启']])}
    ${owner()?`<form id="opBudget" class="op-controls">${currency('limit','本店每日审批上限',b.limit)}
    <label><input type="checkbox" name="auto" ${b.auto?'checked':''}> 同步后生成测款复核任务</label><button class="primary">保存设置</button></form>`:''}`,
@@ -164,7 +170,7 @@ window.OpsDesk=(()=>{
  }
  function approval(title,info,button,question=''){
   return new Promise(resolve=>{
-   dialog(title,`<form id="opApproval" class="op-root"><p>${esc(info)}</p>
+   dialog(title,`<form id="opApproval" class="op-root"><p>${icon('file')}<span>${esc(info)}</span></p>
      ${question?input('value',question,'text','','maxlength="220" autocomplete="off" required'):''}
      <div class="op-controls"><button type="button" id="opAbort">取消</button><button class="primary">${esc(button)}</button></div></form>`);
    const modal=$('dialog');
@@ -307,10 +313,10 @@ window.OpsDesk=(()=>{
   const body={market:()=>window.OpsMarket.market(x),launch:()=>window.OpsLaunch.show(x),intel:()=>window.OpsIntel.show(x),supply:()=>window.OpsMarket.supply(x),studio:()=>studio(x,data),drafts:()=>drafts(x),tasks:()=>tasks(x,loaded),trials:()=>trials(x,data)};
   const tabsUI=Object.entries(tabs.operator).map(([k,t])=>links(k,t,tab===k?'active':'')).join('');
   try{
-   v.innerHTML=`<div class="op-root">
+   v.innerHTML=`<div class="op-root" data-op-view="${esc(tab)}">
    ${missing.length?note('暂无法读取 '+missing.map(s=>s.label).join('、')+'，未计入下方结果。'):''}
    <div class="op-switch"><div class="tabs" aria-label="商品运营">${tabsUI}</div>
-   <label>操作店铺<select id="opPicker" aria-label="操作店铺">${shops.map(s=>`<option value="${s.id}" ${s.id===x.shop?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label></div>
+   <label>${icon('store')}操作店铺<select id="opPicker" aria-label="操作店铺">${shops.map(s=>`<option value="${s.id}" ${s.id===x.shop?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label></div>
    ${body[tab]()}</div>`;
    const root=v.firstElementChild;
    root.querySelector('.op-switch .tabs .active')?.setAttribute('aria-current','page');

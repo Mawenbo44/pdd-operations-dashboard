@@ -32,12 +32,35 @@
   const current=state.page==='operator'?$('opPicker')?.value:null;
   return current?chosen().filter(x=>x.id===current):chosen()
  }
+ // Concentric strokes keep the assistant mark crisp at either drawer width.
+ const halo=`<svg class="ask-halo" viewBox="-150 -56 300 112" aria-hidden="true" fill="none">
+  <defs>
+   <linearGradient id="askSpectrum" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#ecfffd"/><stop offset=".24" stop-color="#6cf9dd"/><stop offset=".58" stop-color="#58bcff"/><stop offset="1" stop-color="#bc93ff"/>
+   </linearGradient>
+   <radialGradient id="askGlow"><stop stop-color="#19dcb9" stop-opacity=".4"/><stop offset=".62" stop-color="#247acc" stop-opacity=".15"/><stop offset="1" stop-color="#348de9" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse rx="128" ry="56" fill="url(#askGlow)"/>
+  <g stroke="url(#askSpectrum)" opacity=".5">
+    <path d="M-143 0H-83L-74-9H-56M143 0H83L74 9H56M-118 6H-72L-64 14H-55M118-6H72L64-14H55"/>
+    <circle cx="-103" cy="6" r="2" fill="#91d8ff"/><circle cx="103" cy="-6" r="2" fill="#82f5ec"/>
+  </g>
+  <circle class="ask-ring" r="50" stroke="#73cffb" stroke-width="1.5" stroke-dasharray="1 5.28 1 5.28" opacity=".55"/>
+  <g class="ask-core" stroke="url(#askSpectrum)">
+   ${Array.from({length:15},(_,i)=>`<ellipse rx="44" ry="23" transform="rotate(${i*12})" stroke-width=".85" opacity=".75"/>`).join('')}
+  </g>
+  <path d="M0-17Q1-2 17 0Q1 1 0 17Q-1 1-17 0Q-1-2 0-17" fill="url(#askSpectrum)"/>
+ </svg>`;
  function reset(){
   ++turn;limit=0;previous='';context=undefined;send.disabled=false;input.value='';
-  turns.innerHTML='<div class="ask-intro"><h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div>';
-  for(const prompt of ['近7天最该先做什么？','竞品价格有参考价值吗，应该跟价吗？','上月哪个规格快速退款变化最大？','上月双件每单省3元划算吗？','近30天推广还能加预算吗？','上周的行动达标了吗？']){
-   const b=document.createElement('button');b.type='button';b.className='ask-suggest';b.textContent=prompt;
-   b.onclick=()=>{input.value=prompt;input.focus()};turns.append(b)
+  turns.innerHTML=`<div class="ask-intro">${halo}<h3>今天想先看什么？</h3><p>我会依据当前店铺的经营报表回答。可以直接说“昨天”或“近7天”切换分析日期。</p></div><div class="ask-suggestions"></div>`;
+  const prompts=[['chart','近7天最该先做什么？'],['store','竞品价格有参考价值吗，应该跟价吗？'],
+   ['back','上月哪个规格快速退款变化最大？'],['box','上月双件每单省3元划算吗？'],
+   ['ad','近30天推广还能加预算吗？'],['check','上周的行动达标了吗？']];
+  const suggestions=turns.querySelector('.ask-suggestions');
+  for(const [symbol,prompt] of prompts){
+   const b=document.createElement('button');b.type='button';b.className='ask-suggest';b.innerHTML=icon(symbol)+'<span>'+esc(prompt)+'</span>';
+   b.onclick=()=>{input.value=prompt;input.focus()};suggestions.append(b)
   }
  }
  $('askOpen').onclick=async()=>{

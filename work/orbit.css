@@ -1,4 +1,4 @@
-/* Full-width landing stage. The reporting area below it stays on the light surface. */
+/* Full-width landing stage. */
 body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--controls:71px}
 .landing #header,.landing #toolbar{background:var(--night);color:#f2f9ff}
 .landing #header{border-color:#ccdfff25}
@@ -199,9 +199,6 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
  .orbit-hero{min-height:0}
  .orbit-sky{width:clamp(860px,175vw,1100px);top:202px;left:58%;transform:translate(-76%,-50%);animation:none}
  .orbit-stage:after{background:linear-gradient(#071528 0%,#071528a6 14%,transparent 25%,transparent 32%,#040b16e0 48%,#040b16 63%)}
- .landing #header #wordmark{display:flex}
- .landing #header #wordmark svg{width:22px;height:24px}
- .landing #header #wordmark strong{display:none}
  .orbit-sky{top:234px}
  .orbit-copy{width:100%;padding-block:16px 24px}
  .orbit-copy .kpis{max-width:100%;width:100%}
@@ -239,5 +236,4 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
  .orbit-actions button{font-size:13px}
  .store-name .i{display:none}
 }
-@media(max-width:349px){.landing #header #wordmark{display:none}}
 @media(prefers-reduced-motion:reduce){.orbit-hero *{animation:none!important;transition:none!important}}

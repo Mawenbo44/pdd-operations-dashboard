@@ -22,7 +22,7 @@ const paths={
  team:'M9 3a4 4 0 100 8 4 4 0 100-8M2 21v-2a7 5 0 0114 0v2M16 4a4 4 0 010 7m2 4q4 1 4 6',
 };
 const icon=k=>' <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>';
-const palettes=[['#067568','#dcf2eb'],['#456ecd','#eaf0ff'],['#9b631c','#fff1db'],['#b34c51','#fce9e9'],['#7054b5','#efeafa']];
+const palette=['#59f5d3','#68b8ff','#ffbe78','#ff8e91','#b59cff','#eefe75','#6cefff'];
 const menu=[
  ['经营概览',[['home','经营总览','home'],['decisions','经营决策','check'],['operator','商品运营','box'],['compare','多店对比','chart']]],
  ['经营分析',[['sales','交易订单','file'],['products','商品与 SKU','box'],['traffic','流量分析','flow'],['ads','推广分析','ad'],['returns','售后分析','back']]],
@@ -181,6 +181,9 @@ function dateSpans(){
 function navigation(){
  $('nav').innerHTML=menu.map(([group,items])=>`<div class="group">${group}</div>`+items.map(([key,label,ic])=>`<a class="navlink ${state.page===key?'current':''}" ${state.page===key?'aria-current="page"':''} href="${esc(href(key))}" data-go="${key}">${icon(ic)}${label}</a>`).join('')).join('');
  const heading=state.tab==='orderchecks'?'逐单对账':state.page==='compare'?'多店分析':pages[state.page];
+ const group=menu.find(([,items])=>items.some(([key])=>key===state.page))?.[0];
+ const report=tabs[state.page]?.[state.tab];
+ $('sectionPath').innerHTML=esc(group)+(report&&report!==heading?'<i></i><span>'+esc(report)+'</span>':'');
  $('title').textContent=$('crumb').textContent=heading;document.title=heading+' ｜ 店账';
  const sel=chosen();
  $('shop').innerHTML=icon('store')+'<span>'+esc(state.noAccess?'请重选店铺':sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
@@ -198,7 +201,7 @@ const measures={adRevenue:['推广交易额','money','money','ads'],adNet:['推�
 };
 function metrics(keys,cur,prev){
  return `<div class="kpis" style="--cols:${keys.length}">`+keys.map((k,i)=>{
-  const [label,ic,type,page,unit]=measures[k],v=cur[k],prior=prev[k],[fg,bg]=palettes[i%5];
+  const [label,ic,type,page,unit]=measures[k],v=cur[k],prior=prev[k],fg=palette[i%palette.length];
   let change='上期暂无数据',direction='';
   if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
   else if(state.hi>=today())change='当日尚未结账';
@@ -215,7 +218,7 @@ function metrics(keys,cur,prev){
     change+='　'+(v>prior?'+':'−')+money(Math.abs(v-prior))
    }
   }
-  return `<button class="kpi" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile" style="background:${bg};color:${fg}">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
+  return `<button class="kpi" style="--tint:${fg};--order:${i}" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
  }).join('')+'</div>'
 }
 
@@ -247,7 +250,7 @@ function drawColumns(chart,labels,series,type,compare){
  const compact=v=>Math.abs(v)>=10000?(v/10000).toFixed(1)+'万':v.toLocaleString('zh-CN',{maximumFractionDigits:2});
  const start=labels[0],end=labels.at(-1),count=labels.length;
  const signed=series.length===1&&min<0;
- const tone=(s,v)=>signed&&v<0?'#c65d46':s.color;
+ const tone=(s,v)=>signed&&v<0?'#ff8b76':s.color;
  const swatch=color=>`<i class="dotkey" style="background:${color}"></i>`;
  const name=(s,k,i)=>s.title+(compare&&k?' '+shift(labels[i],-count):'');
  $('legend').innerHTML=series.map((s,i)=>`<span title="${esc(s.title)}">${swatch(tone(s,max||min))}${esc(s.title)}${compare&&i?' '+shift(start,-count)+' 至 '+shift(start,-1):''}</span>`).join('')+
@@ -383,9 +386,9 @@ function mountTrend(){
   const compare=sel.value==='periodGmv',metric=compare?'gmv':sel.value;
   const keys=metric.split(',');
   const dates=compare?days(startDate(30),end):labels;
-  const series=compare?['本期','上期'].map((title,i)=>({title,color:i?'#91a8bf':'#008e80',values:periods.map(v=>v[i])})):
-   multi?sets.map(([title],i)=>({title,color:palettes[i]?.[0]||'#78899c',values:storeValues.map(arr=>arr[i][metric])})):
-   keys.map((key,i)=>({title:measures[key][0],color:palettes[i][0],values:totalValues.map(row=>row[key])}));
+  const series=compare?['本期','上期'].map((title,i)=>({title,color:i?'#669dec':'#53eed3',values:periods.map(v=>v[i])})):
+   multi?sets.map(([title],i)=>({title,color:palette[i]||'#8daecf',values:storeValues.map(arr=>arr[i][metric])})):
+   keys.map((key,i)=>({title:measures[key][0],color:palette[i],values:totalValues.map(row=>row[key])}));
   const title=compare?'支付金额 · '+dates.length+' 天':multi?'各店趋势':'经营趋势';
   if(multi){
    c.closest('.split').classList.toggle('period-chart',compare);
@@ -400,7 +403,7 @@ function mountTrend(){
 }
 function bars(list,style='money'){
  const max=Math.max(0,...list.map(r=>r[1]).filter(ok));
- return '<div class="mix">'+list.map(([label,v,more,color],i)=>`<div class="rank"><label><span>${esc(label)}</span><b>${fmt(v,style)}</b></label><div class="bar"><i style="background:${color||palettes[i%5][0]};width:${max&&ok(v)?100*Math.max(v,0)/max:0}%"></i></div>${more?'<small>'+esc(more)+'</small>':''}</div>`).join('')+'</div>'
+ return '<div class="mix">'+list.map(([label,v,more,color],i)=>`<div class="rank"><label><span>${esc(label)}</span><b>${fmt(v,style)}</b></label><div class="bar"><i style="background:${color||palette[i%palette.length]};width:${max&&ok(v)?100*Math.max(v,0)/max:0}%"></i></div>${more?'<small>'+esc(more)+'</small>':''}</div>`).join('')+'</div>'
 }
 function refundTimingPanel(a){
  const shops=chosen(),dates=period(),title='跨期扣账核对';
@@ -501,7 +504,7 @@ function paymentPanel(){
 function secondary(a){
  if(state.page==='sales')return paymentPanel();
  if(state.page==='home'&&chosen().length>1||state.page==='compare'){
-  const list=chosen().map((s,i)=>[s.label,summary([s]).income,null,palettes[i]?.[0]||'#78899c']).sort((a,b)=>(b[1]??-1)-(a[1]??-1));
+  const list=chosen().map((s,i)=>[s.label,summary([s]).income,null,palette[i]||'#8daecf']).sort((a,b)=>(b[1]??-1)-(a[1]??-1));
   return panel('店铺实收分布',`<div class="mixsum"><b>${money(a.income)}</b><small>合计实收</small></div>`+bars(list)+`<p class="caption" style="margin-top:22px">按成交日汇总，货款到账另列。${a.incomeEstimated?'含预估数据。':''}</p>`,state.page==='compare'?drill('回总览','home'):drill('对比','compare'))
  }
  if(state.page==='traffic')return panel('访问与支付',line('浏览量 PV',fmt(a.pv))+line('访客数 UV（每日合计）',fmt(a.uv))+line('支付买家（每日合计）',fmt(a.buyers))+line('支付转化率',fmt(a.convert,'percent'),'total')+note('转化率按每天的支付买家数之和除以访客数之和计算。跨天、跨店未去重。'));

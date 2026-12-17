@@ -3,7 +3,7 @@ window.showCosts=async function(nonce){
  const v=$('view'),tab=state.tab,shops=chosen();
  const options=state.shops.map(s=>`<option value="${esc(s.id)}" ${shops.length===1&&s.id===shops[0].id?'selected':''}>${esc(s.label)}</option>`).join('');
  const picker=`<select id="costShop" aria-label="成本维护店铺">${shops.length===1?'':'<option value="">选择一家店铺</option>'}${options}</select>`;
- const top=`<div class="cb-head"><div><strong>核算店铺</strong>${picker}</div><small>按成交日匹配生效版本，调价只影响当前店铺</small></div>`;
+ const top=`<div class="cb-head"><div>${icon('store')}<strong>核算店铺</strong>${picker}</div><small>按成交日匹配生效版本，调价只影响当前店铺</small></div>`;
  const choose=id=>go('costs',tab,{ids:[id]});
  function mount(html){
   v.innerHTML=top+html;
@@ -40,7 +40,10 @@ window.showCosts=async function(nonce){
  const count=orders.filter(r=>r.cost===null).length;
  const nav=Object.entries(tabs.costs).map(([k,t])=>`<button class="${k===tab?'active':''}" data-go="costs" data-tab="${k}">${t}${k==='missing'?' ('+missing.length+')':''}</button>`).join('');
  const priced=catalog.filter(r=>r.rate).length;
- const metric=(k,t,n,txt)=>`<button data-go="costs" data-tab="${k}" class="cb-metric"><span>${t} ${icon('right')}</span><b>${n}</b><small>${txt}${k==='catalog'&&catalog.length?`<i class="cb-coverage" aria-hidden="true" style="--cb-width:${100*priced/catalog.length}%"></i>`:''}</small></button>`;
+ const metricIcon={catalog:'box',missing:'alert',orders:'file',history:'calendar'};
+ const metric=(k,t,n,txt)=>`<button data-go="costs" data-tab="${k}" class="cb-metric" ${k===tab?'aria-current="page"':''}>
+   <span>${icon(metricIcon[k])}${t}${icon('right')}</span><b>${n}</b>
+   <small>${txt}${k==='catalog'&&catalog.length?`<i class="cb-coverage" aria-hidden="true" style="--cb-width:${100*priced/catalog.length}%"></i>`:''}</small></button>`;
  const labels={set:'成本录入',adjust:'比例调价',order:'订单核算',undo:'撤销变更',import:'批量导入',legacy:'单店录入'};
  const modes={actual:'整单实际成本',ship:'按发货日',default:'恢复成交日'};
  const button=(op,text,attr='',cls='text')=>`<button type="button" data-cb="${op}" class="${cls}" ${attr}>${text}</button>`;
@@ -54,7 +57,25 @@ window.showCosts=async function(nonce){
  const help={catalog:'显示今天生效的成本。未调价会沿用上一版，可在历史中查看未来版本。',missing:'按已采订单列出历史成本缺项，首次建议日期为最早缺成本的成交日。请核实后保存。',orders:'按成交日从新到旧显示本店已采订单。已核实的发货前全额退款免计成本。',history:'单击详情查看变更前后金额。撤销按整批执行，同一记录如有后续变更，先撤销最新的一批。'};
  const bulk=`<div class="cb-tools"><span id="cbSelected"></span>${button('multi','批量定价','disabled','')+button('pct','比例调价','disabled','')+button('daily','今日调价','','primary')}</div>`;
  const search=`<input id="cbSearch" type="search" placeholder="搜索${tab==='orders'?'订单号、商品或 SKU':tab==='history'?'SKU、订单号或备注':'商品、规格或 SKU'}" aria-label="搜索成本记录">`;
- const upload=`<div class="cb-import"><div><h3>第一步　下载本店模板</h3><p>表格已包含商品、规格和 SKU。保留编号与表头，填写生效日期和综合单价（元），未填写的行会跳过。</p><a class="btn" href="${base}costtemplate">下载 Excel 模板</a></div><div><h3>第二步　上传并预览</h3><p>支持 .xlsx、CSV，最多 700 KB、2,000 条。日期示例 ${now}。金额填纯数字，最多两位小数。</p><input id="cbFile" type="file" accept=".xlsx,.csv"><button class="primary" id="cbUpload">检查并预览</button></div></div>${note('导入为单件综合成本。若同一 SKU、同一生效日已有分项费用，确认后将替换为综合单价。')}<p id="cbWarn" class="loss" role="alert"></p>`;
+ const sheet=up=>`<svg class="cb-sheet" viewBox="0 0 94 74" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
+   <g transform="skewY(-12) translate(0,14)">
+     <rect x="8" y="7" width="58" height="45" rx="5" fill="currentColor" opacity=".15"/>
+     <rect x="16" y="3" width="58" height="45" rx="5" fill="var(--panel)"/>
+     <path d="M16 15H74M16 26H74M16 37H61M31 15V48M45 15V48M59 15V48" opacity=".4"/>
+     <path d="M21 9H34M38 9H43" stroke-linecap="round" stroke-width="3"/>
+     <path d="M32 16H44V25H32zM46 27H58V36H46z" stroke="none" fill="currentColor" opacity=".6"/>
+   </g>
+   <g transform="translate(71 49)"><circle r="16" fill="var(--panel)"/><g transform="rotate(${up?180:0})">
+     <path class="cb-arrow" d="M0 -8V7M-6 1L0 7L6 1" stroke-linecap="round" stroke-width="2.5"/></g></g></svg>`;
+ const upload=`<div class="cb-import">
+   <div><h3>${sheet(false)}<span>第一步</span>下载本店模板</h3>
+     <p>表格已包含商品、规格和 SKU。保留编号与表头，填写生效日期和综合单价（元），未填写的行会跳过。</p>
+     <a class="btn" href="${base}costtemplate">下载 Excel 模板</a></div>
+   <div><h3>${sheet(true)}<span>第二步</span>上传并预览</h3>
+     <p>支持 .xlsx、CSV，最多 700 KB、2,000 条。日期示例 ${now}。金额填纯数字，最多两位小数。</p>
+     <input id="cbFile" type="file" aria-label="选择成本表格" accept=".xlsx,.csv">
+     <button class="primary" id="cbUpload">检查并预览</button></div></div>
+   ${note('导入为单件综合成本。若同一 SKU、同一生效日已有分项费用，确认后将替换为综合单价。')}<p id="cbWarn" class="loss" role="alert"></p>`;
  mount(navHtml+panel(tabs.costs[tab],tab==='upload'?upload:
   `<p class="cb-note">${help[tab]} 不受首页日期筛选限制。</p><div id="cbTable"></div><div class="pager" id="cbPager"></div>`,
   tab==='upload'?'':`<div class="cb-tools">${search}${inventory?bulk:''}</div>`));
@@ -123,7 +144,10 @@ window.showCosts=async function(nonce){
  const num=(name,val='')=>`<input name="${esc(name)}" type="number" inputmode="decimal" min="0" max="99999999" step=".01" required value="${esc(val)}" placeholder="0.00">`;
  const yuan=v=>v==null?'':(v/100).toFixed(2);
  function form(title,inner,collect){
-  dialog(title,`<div class="cb-shoplabel">${icon('store')}${esc(shop.label)}</div><form id="cbEdit" class="cb-form">${inner}${memo}<p role="alert" class="loss"></p><button class="primary" type="submit">预览影响</button></form><div id="cbPreview" hidden></div>`);
+  dialog(title,`<div class="cb-shoplabel">${icon('store')}${esc(shop.label)}</div>
+   <form id="cbEdit" class="cb-form">${inner}${memo}<p role="alert" class="loss"></p>
+    <div class="cb-actions"><button class="primary" type="submit">预览影响</button></div>
+   </form><div id="cbPreview" hidden></div>`);
   const editor=$('cbEdit'),f=editor.elements,preview=$('cbPreview'),send=editor.querySelector('[type=submit]'),warn=editor.querySelector('[role=alert]');
   editor.onsubmit=async e=>{
    e.preventDefault();warn.textContent='';send.disabled=true;

@@ -1,9 +1,9 @@
 .op-root .oi-page {
   --oi-border:var(--line);
   --oi-muted:var(--sub);
-  --oi-mint:#ecf9f6;
-  --oi-indigo:#6685bd;
-  --oi-gray:#a3b4c8;
+  --oi-mint:#0f383e;
+  --oi-indigo:var(--blue);
+  --oi-gray:#ad9fe8;
   container:ops-intel / inline-size;
   display:grid;
   grid-template-columns:minmax(0,1fr);
@@ -26,7 +26,11 @@
 .oi-page .oi-line {justify-content:space-between}
 .oi-page button {font-size:13px;line-height:1.4}
 .oi-page :is(.oi-links,.oi-event) button {padding:5px 9px;color:var(--green);border-color:var(--op-rule);min-height:32px}
-.oi-page .oi-links button:last-child {background:var(--oi-mint);border-color:var(--oi-mint)}
+.oi-page .oi-links button:last-child {background:var(--oi-mint);border-color:#2c6563}
+.oi-page .oi-links button:hover {background:#154f50;border-color:var(--green)}
+.oi-page>.panel:first-child {background:radial-gradient(ellipse at 0 10%,#0b857738,transparent 70%),var(--op-surface)}
+.oi-page>.panel:first-child .oi-stat:first-child b {color:var(--green)}
+.oi-page .oi-source:has(.chip.warn) {color:var(--orange)}
 .oi-page :is(.oi-stats,.oi-latest,.oi-coverage) {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));row-gap:18px}
 .oi-page .oi-stat {padding-inline:24px;border-left:1px solid var(--oi-border)}
 .oi-page .oi-stat:first-child {padding-left:0;border:0}
@@ -41,20 +45,20 @@
 .oi-page .oi-details p {font-size:13px;color:var(--oi-muted)}
 .oi-page .oi-source {display:grid;grid-template-columns:minmax(145px,1fr) auto minmax(0,2fr);gap:18px;align-items:center;padding:10px 0}
 .oi-page .oi-source+.oi-source {border-top:1px solid var(--line)}
-.oi-page .oi-notes {color:#895319;background:#fff8eb;margin:14px 0 0;border-radius:6px;font-size:13px;padding:10px 12px 10px 30px}
+.oi-page .oi-notes {color:var(--orange);background:var(--op-warning);margin:14px 0 0;border-radius:6px;font-size:13px;padding:10px 12px 10px 30px}
 .oi-page .oi-notes li+li {margin-top:4px}
 .oi-page .oi-controls {padding-bottom:15px;align-items:flex-end}
 .oi-page .oi-controls label {display:grid;gap:5px;font-size:12px;color:var(--oi-muted)}
 .oi-page .oi-controls label:first-child {flex:1 1 245px;max-width:410px}
-.oi-page .oi-controls input,.oi-page .oi-controls select {color:var(--ink);font-size:14px;max-width:100%;height:38px;width:100%;background-color:#fff}
+.oi-page .oi-controls input,.oi-page .oi-controls select {color:var(--ink);font-size:14px;max-width:100%;height:38px;width:100%;background-color:var(--op-bed)}
 .oi-page .oi-controls small {margin-left:auto;padding-bottom:8px}
 .oi-page .oi-watch {display:grid;grid-template-columns:minmax(210px,30%) minmax(0,1fr);gap:24px;padding-top:18px;border-top:1px solid var(--oi-border)}
-.oi-page .oi-choices {max-height:680px;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:1px 10px 2px 0;border-right:1px solid var(--oi-border);scrollbar-width:thin}
-.oi-page button.oi-choice {display:block;text-align:left;min-height:0;background:white;border:1px solid transparent;border-radius:6px;width:100%;padding:13px 14px}
-.oi-page .oi-choice+.oi-choice {margin-top:4px}
+.oi-page .oi-choices {max-height:680px;overflow:auto;scrollbar-color:#385c78 var(--op-bed);scrollbar-gutter:stable;overscroll-behavior:contain;padding:1px 10px 2px 0;border-right:1px solid var(--oi-border);scrollbar-width:thin}
+.oi-page button.oi-choice {display:block;text-align:left;min-height:0;background:var(--op-bed);border:1px solid var(--line);border-radius:8px;width:100%;padding:13px 14px;white-space:normal}
+.oi-page .oi-choice+.oi-choice {margin-top:7px}
 .oi-page .oi-choice:hover {background:var(--op-wash)}
-.oi-page .oi-choice[aria-pressed=true] {background:var(--oi-mint);border-color:transparent;box-shadow:inset 3px 0 var(--green)}
-.oi-page .oi-choice[aria-pressed=true] :is(span,b) {color:#00695f}
+.oi-page .oi-choice[aria-pressed=true] {background:var(--op-selected);border-color:#2a7978;box-shadow:inset 3px 0 var(--green)}
+.oi-page .oi-choice[aria-pressed=true] :is(span,b) {color:var(--green)}
 .oi-page .oi-choice span {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;font-weight:600}
 .oi-page .oi-choice small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .oi-page .oi-choice>small {margin-top:4px}
@@ -70,14 +74,18 @@
 .oi-page .oi-buyer-proof span {color:var(--oi-muted);font-size:13px}
 .oi-page .oi-buyer-proof b {font-size:14px;font-weight:570;white-space:pre-wrap}
 .oi-page .oi-buyer-proof small {padding-top:7px;border-top:1px solid var(--oi-border)}
-.oi-page .oi-segment {display:inline-flex;gap:3px;border-radius:6px;width:max-content;max-width:100%;padding:3px;background:#f1f5f8}
+.oi-page .oi-segment {display:inline-flex;gap:3px;border-radius:8px;width:max-content;max-width:100%;padding:3px;background:var(--op-bed);border:1px solid var(--line)}
 .oi-page .oi-segment button {padding:5px 11px;min-height:30px;border:0;background:transparent;color:var(--oi-muted);border-radius:6px}
-.oi-page .oi-segment button[aria-pressed=true] {background:white;color:var(--green);font-weight:600;box-shadow:0 0 0 1px var(--line)}
+.oi-page .oi-segment button[aria-pressed=true] {background:var(--op-selected);color:var(--green);font-weight:600;box-shadow:0 0 0 1px #2a6366}
 .oi-page .oi-segment button:hover {color:var(--green)}
-.oi-page .oi-nochart {display:grid;gap:5px;place-items:center;margin:16px 0;min-height:122px;text-align:center;padding:18px;background:var(--op-wash);border-radius:6px}
+.oi-page .oi-nochart {display:grid;gap:5px;place-items:center;margin:16px 0;min-height:122px;text-align:center;padding:18px}
 .oi-page .oi-nochart b {font-size:16px;font-weight:600}
 .oi-page .oi-nochart span {color:var(--oi-muted);font-size:13px}
-.oi-page .oi-graph {margin:14px 0}
+.oi-page .oi-graph {
+  margin:14px 0;background:radial-gradient(ellipse at 40% 110%,#134d624a,transparent 74%),var(--op-bed);
+  padding:14px clamp(10px,1.5cqi,18px);border-radius:10px;border:1px solid var(--line)
+}
+.oi-page .oi-graph small {font-size:12px}
 .oi-page .oi-graph output {display:block;font-size:14px;font-weight:600;color:var(--green);text-align:right;white-space:pre-wrap;overflow-wrap:anywhere}
 .oi-page .oi-graph:has(.oi-focus.oi-negative) output {color:var(--red)}
 .oi-page .oi-plot {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:16px;height:clamp(160px,18cqi,230px);margin:22px 4px 38px 0}
@@ -87,31 +95,31 @@
 .oi-page .oi-drawing:focus-visible {outline:2px solid var(--green)}
 .oi-page .oi-columns {position:absolute;inset:0}
 .oi-page .oi-rule {position:absolute;inset-inline:0;height:1px;background:var(--oi-border)}
-.oi-page .oi-baseline {background:#b5c5cf}
+.oi-page .oi-baseline {background:#567994}
 .oi-page .oi-guide,.oi-page .oi-column {position:absolute;width:min(48px,var(--oi-width));transform:translateX(-50%)}
-.oi-page .oi-guide {inset-block:0;border-radius:4px;background:#e8f6f3}
+.oi-page .oi-guide {inset-block:0;border-radius:4px;background:#46f7da1a}
 .oi-page .oi-column {
-  --oi-color:#22af9d;--oi-fade:#91dacf;
+  --oi-color:#48e2df;--oi-fade:#12618a;
   min-height:1px;border-radius:4px 4px 0 0;transform-origin:bottom;
-  background:linear-gradient(var(--oi-color),var(--oi-fade));
+  background:linear-gradient(var(--oi-color),var(--oi-fade));box-shadow:inset 0 1.5px #b1fffa66;
 }
 .oi-page .oi-negative {
-  --oi-color:#dd7966;--oi-fade:#f7c2b4;
+  --oi-color:#f38477;--oi-fade:#843c48;box-shadow:inset 0 -1.5px #ffd1c164;
   border-radius:0 0 4px 4px;transform-origin:top;background:linear-gradient(to top,var(--oi-color),var(--oi-fade));
 }
-.oi-page .oi-column.oi-focus {--oi-color:#00665d;--oi-fade:#13af9c}
-.oi-page .oi-negative.oi-focus {--oi-color:#b34132;--oi-fade:#f29a7e}
-.oi-page .oi-columns:has(.oi-negative.oi-focus) .oi-guide {background:#fff2ed}
+.oi-page .oi-column.oi-focus {--oi-color:#baffeb;--oi-fade:#27c5b5;box-shadow:0 0 15px #2ff6d355}
+.oi-page .oi-negative.oi-focus {--oi-color:#ffccb3;--oi-fade:#dd6058;box-shadow:0 0 15px #ff856550}
+.oi-page .oi-columns:has(.oi-negative.oi-focus) .oi-guide {background:#ff80511f}
 /* An observed zero gets a tick across the baseline. Missing days have no mark. */
 .oi-page .oi-zero {min-height:3px;margin-top:-1px;background:var(--oi-color);border-radius:2px}
 .oi-page .oi-focus::after {content:"";position:absolute;left:50%;bottom:calc(100% + 3px);transform:translateX(-50%);border:4px solid transparent;border-top-color:var(--oi-color)}
 .oi-page .oi-negative.oi-focus::after {top:calc(100% + 3px);bottom:auto;border-color:transparent;border-bottom-color:var(--oi-color)}
 .oi-page .oi-axis {position:absolute;inset-inline:0;top:calc(100% + 10px);font-size:12px;color:var(--oi-muted)}
-.oi-page .oi-axis span {position:absolute;left:clamp(18px,var(--oi-position),100% - 18px);transform:translateX(-50%);white-space:nowrap}
+.oi-page .oi-axis span {position:absolute;left:clamp(21px,var(--oi-position),100% - 21px);transform:translateX(-50%);white-space:nowrap}
 .oi-page .oi-match {margin-block:15px;padding:13px 15px;border:1px solid var(--oi-border);border-radius:6px}
 .oi-page .oi-match p {font-size:13px;margin-top:4px}
 .oi-page .oi-match small {margin-top:6px}
-.oi-page .oi-advice {margin:14px 0 8px;font-size:14px;background:var(--oi-mint);color:#125e57;border-radius:6px;padding:12px 14px}
+.oi-page .oi-advice {margin:14px 0 8px;font-size:14px;background:var(--op-selected);color:var(--green);border-radius:6px;padding:12px 14px}
 .oi-page .oi-events {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 .oi-page .oi-events:has(>.panel:nth-child(2)) {grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
 .oi-page .oi-events .panel {max-height:380px;overflow:auto;scrollbar-width:thin}
@@ -119,7 +127,7 @@
 .oi-page .oi-event>div:first-child {align-items:flex-start}
 .oi-page .oi-event>div:first-child b {flex:1 1 180px}
 .oi-page .oi-event p {margin:7px 0;font-size:13px;color:var(--oi-muted)}
-.oi-page .oi-event span:not(.chip) {flex:1 1 170px;color:#125e57;font-size:13px}
+.oi-page .oi-event span:not(.chip) {flex:1 1 170px;color:var(--green);font-size:13px}
 .oi-page .oi-table {overflow-x:auto;scrollbar-width:thin}
 .oi-page .oi-table :is(th,td) {padding:10px 13px;border-bottom:1px solid var(--line)}
 .oi-page .oi-table th {color:var(--oi-muted);font-size:12px;background:var(--op-wash);font-weight:500}
@@ -143,8 +151,8 @@
 .oi-page .oi-bar+.oi-bar {margin-top:6px}
 .oi-page .oi-bar span {color:var(--oi-muted)}
 .oi-page .oi-bar b {font-weight:550;text-align:right}
-.oi-page .oi-bar div,.oi-page .oi-bar i {display:block;height:7px;border-radius:2px;background:#edf2f6}
-.oi-page .oi-bar i {background:var(--green)}
+.oi-page .oi-bar div,.oi-page .oi-bar i {display:block;height:7px;border-radius:2px;background:#1d3b55}
+.oi-page .oi-bar i {background:var(--op-rail)}
 .oi-page .oi-bar:nth-child(2) i {background:var(--oi-indigo)}
 .oi-page .oi-bar:nth-child(3) i {background:var(--oi-gray)}
 .oi-page .oi-diff {text-align:right}
@@ -156,7 +164,7 @@
   .oi-page .oi-watch {grid-template-columns:minmax(0,1fr);gap:14px}
   .oi-page .oi-choices {display:flex;gap:9px;overflow-x:auto;border:0;padding:1px 0 10px;scrollbar-gutter:auto;scroll-snap-type:x proximity}
   .oi-page button.oi-choice {width:min(210px,90%);flex:none;padding:12px;border-color:var(--oi-border);scroll-snap-align:start}
-  .oi-page .oi-choice+.oi-choice {margin-top:0}
+  .oi-page .oi-choices .oi-choice+.oi-choice {margin-top:0}
   .oi-page .oi-sample summary {grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 86px 12px;gap:15px}
   .oi-page .oi-events:has(>.panel:nth-child(2)) {grid-template-columns:minmax(0,1fr)}
 }
@@ -186,7 +194,8 @@
   .oi-page .oi-segment button {padding-inline:5px;font-size:12px;flex:1 1 auto}
   .oi-page :is(.oi-labels,.oi-axis) {font-size:11px}
   .oi-page .oi-axis span:not(:first-child,:last-child) {display:none}
-  .oi-page .oi-plot {gap:10px}
+  .oi-page .oi-plot {gap:8px}
+  .oi-page .oi-graph {margin-inline:-6px}
   .oi-page .oi-events .panel {max-height:none}
 }
 
@@ -197,6 +206,8 @@
 .oi-page .oi-table tr:hover td,.oi-page .oi-sample summary:hover{background:var(--op-wash)}
 @keyframes oi-column-rise {from{transform:translateX(-50%) scaleY(0)}to{transform:translateX(-50%) scaleY(1)}}
 @media(prefers-reduced-motion:no-preference){
+ html:not(.still) .oi-page .oi-column{transition:box-shadow .16s}
+ html:not(.still) .oi-page .oi-track h3{animation:op-reveal .27s var(--op-ease)}
  html:not(.still) .oi-page .oi-column:not(.oi-zero) {animation:oi-column-rise .44s var(--op-ease,ease-out) var(--oi-delay) backwards}
  html:not(.still) .oi-page .oi-sample summary::after{transition:transform .21s var(--op-ease)}
  html:not(.still) .oi-page .oi-table td{transition:background-color .16s}

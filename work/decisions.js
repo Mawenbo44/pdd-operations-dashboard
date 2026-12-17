@@ -21,7 +21,7 @@ window.DecisionDesk=(()=>{
    </article>`;
  function groupHtml(group,all,open=false){
   const c=group[0],shops=group.length>1?'（另有 '+(group.length-1)+' 家）':'';
-  return `<details class="dc-card" data-num="${c.id}" ${open?'open':''}>
+  return `<details class="dc-card" data-num="${c.id}" data-tone="${tone[c.status]}" ${open?'open':''}>
    <summary><span class="dc-no">${mark(c)}</span><strong>${esc(c.name)}</strong>${status(c)}
     <span class="dc-summary">${esc(c.label)} · ${esc(c.fact)}${shops}</span>${icon('right')}</summary>
    <div class="dc-list">${group.map(x=>call(x,all.indexOf(x))).join('')}</div></details>`
@@ -55,7 +55,7 @@ window.DecisionDesk=(()=>{
   const cap=home?'优先查看':'经营提示';
   return `<div class="dc-caption"><strong>${cap}</strong><small>${esc(lo.slice(5))} 至 ${esc(hi.slice(5))}</small>
    <button class="text" data-open-center>全部决策${icon('right')}</button></div>
-   ${picks.length?`<div class="dc-picks" style="--dc-n:${picks.length}">${picks.map(c=>`<button class="dc-pick" data-pick="${cards.indexOf(c)}">
+   ${picks.length?`<div class="dc-picks" style="--dc-n:${picks.length}">${picks.map(c=>`<button class="dc-pick" data-tone="${tone[c.status]}" data-pick="${cards.indexOf(c)}">
     <span>${status(c)} <b>${esc(c.name)}</b> · ${esc(c.label)}</span><span>${esc(c.fact)}</span>
     <span class="dc-next">${esc(c.action)}</span></button>`).join('')}</div>`:
     '<p>本期暂无优先行动。可查看各场景的观察结果和样本情况。</p>'}`
@@ -64,12 +64,16 @@ window.DecisionDesk=(()=>{
   const quick=priority(cards);
   return '<section class="dc-brief"><h3>先做这几件事</h3>'+
    (quick.length?'<div class="dc-picks" style="--dc-n:'+quick.length+'">'+quick.map(c=>
-    `<button class="dc-pick" data-pick="${cards.indexOf(c)}"><span><b>${esc(c.label)}</b> · ${esc(c.owner||'运营')} · ${esc(c.name)}</span><span>${esc(c.fact)}</span><span class="dc-next">${esc(c.action)}</span></button>`).join('')+'</div>':'<p>暂无优先事项。展开下方场景查看依据。</p>')+
+    `<button class="dc-pick" data-tone="${tone[c.status]}" data-pick="${cards.indexOf(c)}">
+      <span>${status(c)}<b>${esc(c.name)}</b></span>
+      <small>${esc(c.label)} · ${esc(c.owner||'运营')}</small>
+      <span>${esc(c.fact)}</span><span class="dc-next">${esc(c.action)}</span></button>`).join('')+'</div>':'<p>暂无优先事项。展开下方场景查看依据。</p>')+
    data.shops.map((s,k)=>{
     if(!s.book)return '';
     const p=s.book.profile,owner=state.role==='owner';
-    return `<div class="dc-book"><div class="dc-name"><strong>${esc(s.label)}</strong>
+    return `<div class="dc-book"><div class="dc-name">${icon('store')}<strong>${esc(s.label)}</strong>
     <small>${esc(p.state)} · ${esc(p.goal)}${p.resume?' · 恢复日 '+esc(p.resume):''} · ${esc(s.coverage)}</small>
+    </div><div class="dc-actions">
     ${owner?`<button class="text" data-profile="${k}">经营档案</button>`:''}
     ${[26,27].map(id=>{const index=cards.findIndex(c=>c.shop===s.id&&c.id===id);
       return index<0?'':'<button class="text" data-proof="'+index+'">'+(id===26?'同行对比':'竞品线索')+'</button>'}).join('')}
@@ -169,14 +173,18 @@ window.DecisionDesk=(()=>{
   const groups=byScene(cards);
   const heading=first?`<span>本期 ${esc(first.first)} 至 ${esc(first.last)}</span><span>上期 ${esc(first.priorFirst)} 至 ${esc(first.priorLast)}</span>`:'等待可用数据';
   const stats=['待核','关注','增长','稳定','样本不足'];
+  const counts=stats.map(s=>cards.filter(c=>c.status===s).length);
   box.innerHTML=`<div class="dc-intro">
     <div><h2>经营判断与下一步</h2><div class="dc-dates">${heading}</div></div>
     <div class="dc-kpi"><b>${data.covered} / ${data.selected}</b><span>已读取店铺</span></div>
     <div class="dc-kpi"><b>${groups.length}</b><span>分析场景</span></div>
    </div>
    ${brief(data,cards)}
+   <div class="dc-distribution"><h3>场景分析</h3>
+     <div aria-hidden="true">${stats.map((s,i)=>counts[i]?`<i data-tone="${tone[s]}" style="flex:${counts[i]}"></i>`:'').join('')}</div>
+   </div>
    <div class="dc-tools" role="group" aria-label="按判断筛选">
-     ${['全部',...stats].map((s,i)=>`<button data-filter="${s}" aria-pressed="${!i}">${s} <b>${i?cards.filter(c=>c.status===s).length:cards.length}</b></button>`).join('')}
+     ${['全部',...stats].map((s,i)=>`<button data-filter="${s}" data-tone="${tone[s]||'all'}" aria-pressed="${!i}">${s} <b>${i?counts[i-1]:cards.length}</b></button>`).join('')}
    </div>
    <p class="dc-tip">筛选数量按判断条数统计，同一场景合并展示。点击展开各店建议和复核方法。库存按最新快照，今日未结数据不参与两期比较。</p>
    <div class="dc-groups"></div>`;
@@ -257,7 +265,7 @@ window.DecisionDesk=(()=>{
   const page=state.page,main=page==='decisions',home=page==='home';
   if(!main&&!home&&!sections[page])return;
   const el=document.createElement('section');
-  el.className='panel dc-box'+(main?' dc-center':'');
+  el.className='panel dc-box'+(main?' dc-center':home?'':' dc-inline');
   el.innerHTML='<span class="dc-tip">正在核对经营指标…</span>';
   const v=$('view'),anchor=v.querySelector(':scope > :is(.kpis,.orbit-hero)');
   if(main)v.replaceChildren(el);

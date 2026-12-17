@@ -4,95 +4,158 @@
 <meta charset="utf-8">
 <title>成员与邀请 ｜ 店账</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#050e1c">
 <link rel="icon" href="data:,">
 <script data-motion>
 (() => {
+  const system = matchMedia('(prefers-reduced-motion: reduce)')
+  const key = 'desk.motion'
+  let off = false
+  function render() {
+    const quiet = off || system.matches
+    document.documentElement.toggleAttribute('data-static', quiet)
+    const control = document.getElementById('motionToggle')
+    if (!control) return
+    control.hidden = false
+    control.disabled = system.matches
+    control.setAttribute('aria-pressed', String(!quiet))
+    control.title = system.matches ? '已按系统设置减少动态效果' : quiet ? '开启动效' : '关闭动效'
+    control.onclick = () => {
+      off = !off
+      try { localStorage.setItem(key, off ? 'off' : 'on') } catch {}
+      render()
+    }
+  }
   function update() {
-    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+    try { off = localStorage.getItem(key) === 'off' } catch {}
+    render()
   }
   update()
+  addEventListener('DOMContentLoaded', render)
   addEventListener('pageshow', update)
-  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+  addEventListener('storage', event => { if (!event.key || event.key === key) update() })
+  system.addEventListener?.('change', render)
 })()
 </script>
 <style>
 [data-static] *,[data-static] *::before,[data-static] *::after{animation:none!important;transition:none!important}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:root{--ink:#111c2c;--teal:#007d72;--muted:#637387;--line:#e5eaef;--warm:#955117}
-body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:var(--ink);-webkit-font-smoothing:antialiased}
+:root{color-scheme:dark;--night:#050e1c;--panel:#0b1d31;--ink:#edf7ff;--muted:#acc2d8;--line:#24415a;--mint:#79f6dc;--ice:#77cfff;--warm:#ffcd8c;--alert:#ffac99;--ease:cubic-bezier(.18,.78,.24,1)}
+body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--night);-webkit-font-smoothing:antialiased}
 h1,h2,p{margin:0}
-h1{font-size:30px;line-height:1.35;font-weight:650;letter-spacing:-.035em}
+a{color:var(--mint);text-underline-offset:4px}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--ice);outline-offset:4px}
+::selection{color:var(--night);background:var(--mint)}
+#motionToggle{height:40px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:9px;font-size:13px;line-height:1;color:var(--muted);border-radius:10px;background:none;border:1px solid transparent;transition:background .2s,color .2s}
+#motionToggle:hover:enabled{background:#96d4ff16;color:var(--ink)}
+#motionToggle:disabled{cursor:default}
+#motionToggle span{display:flex;align-items:center;gap:2.5px;height:20px}
+#motionToggle i{background:currentColor;width:2px;height:3px;border-radius:2px}
+#motionToggle[aria-pressed=true] span{color:var(--mint)}
+#motionToggle[aria-pressed=true] i{height:8px;animation:frequency 1.15s ease-in-out infinite alternate}
+#motionToggle[aria-pressed=true] i:nth-child(2){height:16px;animation-delay:-.8s}
+#motionToggle[aria-pressed=true] i:nth-child(3){height:11px;animation-delay:-1.3s}
+#motionToggle[aria-pressed=true] i:nth-child(4){height:14px;animation-delay:-.3s}
+#motionToggle[aria-pressed=true] i:nth-child(5){height:5px;animation-delay:-1.6s}
+@keyframes frequency{to{transform:scaleY(.38)}}
+@keyframes enter{from{opacity:0;transform:translateY(14px)}}
+@keyframes trace{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes transit{from{stroke-dashoffset:.08}to{stroke-dashoffset:-1.14}}
+@keyframes pulse{50%{opacity:.55}}
+@keyframes ripple{from{opacity:.75;transform:scale(.65)}to{opacity:0;transform:scale(1.65)}}
+.stars{position:absolute;inset:0;pointer-events:none;z-index:-1;opacity:.7;background-image:radial-gradient(circle,#85d6ff8c .65px,transparent 1px),radial-gradient(circle,#badfff70 .6px,transparent 1.1px),radial-gradient(circle,#68afd665 .5px,transparent .9px);background-size:153px 117px,109px 191px,81px 83px;background-position:13px 15px,7px 83px,31px 26px}
+.stars:after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 17% 61%,#b8ebff 0,transparent 1.6px),radial-gradient(circle at 47% 36%,#79f6dc,transparent 1.15px),radial-gradient(circle at 65% 23%,#77cfff,transparent 1.35px);background-size:361px 277px,297px 235px,417px 385px;animation:pulse 4s ease-in-out infinite}
+body{container-type:inline-size}
+h1{font-size:clamp(32px,2.65vw,44px);line-height:1.32;font-weight:660;letter-spacing:-.035em}
 h2{font-size:18px;font-weight:620;line-height:1.45}
 p,small{color:var(--muted)}
-button,input,select{color:inherit;border:1px solid #d8e1ea;background:#fff;font:inherit;line-height:1.4;border-radius:8px;min-width:0;padding:10px 16px;transition:background .2s,border-color .2s,transform .18s,box-shadow .2s}
+button,input,select{color:inherit;border:1px solid #35536e;background:#07172a;font:inherit;line-height:1.4;border-radius:9px;min-width:0;padding:11px 16px;transition:background .2s,border-color .2s,transform .18s,box-shadow .2s}
 button,select{cursor:pointer}
-button{font-weight:550}
-button:hover{background:#f6faf9;border-color:#a4c4c1}
-button:active{transform:scale(.98)}
-button:disabled,select:disabled{opacity:.54;cursor:not-allowed;box-shadow:none}
-button.primary{background:var(--teal);color:white;border-color:var(--teal)}
-button.primary:enabled:hover{background:#00685f;border-color:#00685f;box-shadow:0 4px 12px #007d7226}
-:focus-visible{outline:3px solid #34b7a952;outline-offset:3px}
-input:focus,select:focus{border-color:var(--teal)}
-header{border-bottom:1px solid var(--line)}
-.bar,main{width:min(1100px,89%);margin:auto}
+button{font-weight:550;background:#163149}
+button:hover:enabled{background:#1a3952;border-color:#5286a3}
+button:active:enabled{transform:scale(.98)}
+button:disabled,select:disabled{opacity:.58;cursor:not-allowed;box-shadow:none}
+button.primary{background:linear-gradient(115deg,#a1ffe5,#5ee9d2);color:#00271e;border-color:transparent;font-weight:630}
+button.primary:enabled:hover{background:#adffed;box-shadow:0 6px 22px #49ebd127;transform:translateY(-1px)}
+input:focus,select:focus{border-color:var(--mint)}
+header{border-bottom:1px solid #b6dcff21;background:#050e1cef}
+.bar,main{width:min(1176px,87%);margin:auto}
 .bar,.brand,.back,.action,.action h2,.symbol,.row,.settings,.submit,.group-title,.badge,.scope,#loading{display:flex;align-items:center}
-.bar{height:80px;justify-content:space-between;gap:20px}
-.brand{gap:10px;font-size:25px;font-weight:700;line-height:1;letter-spacing:-.04em}
-.brand svg{width:37px;height:37px}
-.back{gap:7px;text-decoration:none;color:var(--teal);font-weight:550;padding:8px 0}
-.back svg,.symbol svg,.group-title svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.bar{height:72px;gap:20px}
+.brand{margin-right:auto;gap:10px;font-size:24px;font-weight:700;line-height:1;letter-spacing:-.04em}
+.brand svg{width:34px;height:34px}
+.back{gap:7px;text-decoration:none;color:var(--mint);font-weight:550;padding:8px 0}
+.back svg,.symbol svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .back svg{transition:transform .22s}
 .back:hover svg{transform:translateX(-3px)}
-main{padding:34px 0 72px}
-main>p{margin-top:9px}
-.invites{margin-top:30px;border-block:1px solid var(--line)}
+main{padding:0 0 72px}
+.hero{position:relative;isolation:isolate;padding:54px 0 50px}
+.hero::before,.hero .stars{position:absolute;inset:0 0 -210px;inset-inline:calc(50% - 50cqw);z-index:-1;pointer-events:none}
+.hero::before{content:"";background:radial-gradient(ellipse at 74% 18%,#11487180,transparent 50%),radial-gradient(ellipse at 14% 2%,#0e2b46a6,transparent 67%),linear-gradient(#081628,transparent)}
+.hero .stars{mask-image:linear-gradient(#000 32%,transparent 90%)}
+.hero p{margin-top:12px;font-size:15px;line-height:1.82;max-width:53%;text-wrap:pretty}
+.network{position:absolute;z-index:-1;right:-3%;top:0;height:100%;width:53%;pointer-events:none;animation:orbitIn 1.2s var(--ease) backwards}
+.network .rings{transform-origin:314px 102px;animation:glide 16s ease-in-out alternate infinite}
+.network .links use{stroke-dasharray:1;animation:trace 1.35s var(--ease) .25s backwards}
+.network .streams use{stroke-dasharray:.09 1.4;stroke-linecap:round;animation:transit 3.8s ease-in-out infinite;filter:drop-shadow(0 0 3px #99fcff)}
+.network .streams use:nth-child(2){animation-delay:-2.8s;animation-duration:4.4s}
+.network .streams use:nth-child(3){animation-delay:-1.1s;animation-direction:reverse}
+.network .pulse{transform-origin:314px 102px;animation:ripple 4.6s ease-out infinite}
+.network .twinkle{animation:pulse 3s ease-in-out infinite}
+@keyframes glide{from{transform:rotate(-3deg)}to{transform:rotate(5deg)}}
+@keyframes orbitIn{from{opacity:.15;transform:translateX(5%) scale(.93)}}
 section{min-width:0}
-.action{gap:20px;padding:23px 2px}
+.invites,.people{border:1px solid var(--line);border-radius:17px;background:#0b1d31bc;overflow:hidden}
+.invites{position:relative;background:linear-gradient(110deg,#102e42c4,#0b1d31ed 52%,#102942db);box-shadow:0 12px 50px #01081230}
+.invites::before{position:absolute;top:0;left:6%;width:34%;height:1px;content:"";background:linear-gradient(90deg,transparent,#7af6dc89,transparent)}
+.invites:not(:has(section:not([hidden]))){display:none}
+.action{gap:20px;padding:23px 26px}
 .action h2{gap:12px;flex-wrap:wrap}
 .action p{margin-top:6px}
 .action>div{flex:1}
 .action button{min-width:174px}
-.action .symbol{width:48px;height:48px;justify-content:center;flex:none;background:#ecf8f6;border-radius:14px;color:var(--teal)}
+.action .symbol{width:48px;height:48px;justify-content:center;flex:none;background:linear-gradient(145deg,#165852,#0d3039);border:1px solid #2a726d;border-radius:14px;color:var(--mint)}
 .symbol svg{width:25px;height:25px}
 #merchant:not([hidden])+#staff{border-top:1px solid var(--line)}
-.scope,.role{display:inline-flex;align-items:center;color:#007666;font-size:12px;font-weight:550;padding:3px 9px;border-radius:6px;background:#e9f7f3}
-#staff .scope,#staff .symbol{background:#fff4e6;color:var(--warm)}
+.scope,.role{display:inline-flex;align-items:center;color:var(--mint);font-size:12px;font-weight:550;padding:3px 9px;border-radius:6px;background:#65f4cf18}
+#staff .scope{background:#ffb3601c;color:var(--warm)}
+#staff .symbol{background:linear-gradient(145deg,#58432c,#352d2c);border-color:#7d5a38;color:var(--warm)}
 #openStaff::after{display:inline-block;content:"";margin:0 1px 3px 12px;width:7px;height:7px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg);transition:transform .26s}
 #openStaff[aria-expanded=true]::after{transform:translateY(4px) rotate(225deg)}
-#invite,#share{padding:20px 24px;margin:0 0 23px 70px;background:#f6f9fb;border-radius:10px;animation:enter .32s ease-out backwards}
+#invite,#share{padding:20px 24px;margin:0 26px 23px 94px;background:#061427cc;border:1px solid var(--line);border-radius:13px;animation:enter .32s var(--ease) backwards}
 .settings{gap:16px;flex-wrap:wrap;font-weight:550}
 #role{min-width:154px;padding:9px 11px;font-weight:400}
 #hint{font-weight:400}
 #hint:empty{display:none}
 .submit{margin-top:16px;gap:20px;justify-content:space-between}
-.ack{display:flex;align-items:flex-start;gap:9px;color:#854816;cursor:pointer}
-.ack input{width:17px;height:17px;flex:none;accent-color:var(--teal);margin:3px 0}
+.ack{display:flex;align-items:flex-start;gap:9px;color:var(--warm);cursor:pointer}
+.ack input{width:17px;height:17px;flex:none;accent-color:var(--mint);margin:3px 0}
 #staffLink{flex:none}
-#share{background:#edf9f6;color:#006e61;overflow-wrap:anywhere}
-#share.team{background:#fff7ec;color:#8d480e}
+#share{background:#0c353be0;color:var(--mint);border-color:#23615e;overflow-wrap:anywhere}
+#share.team{background:#302b2fd9;color:var(--warm);border-color:#614831}
 #share p{color:inherit;margin:4px 0 12px}
 #share .row{gap:10px}
 #link{width:0;flex:1;color:var(--ink);font:14px/1.5 ui-monospace,monospace;padding:10px 12px}
 #share small{display:block;margin-top:10px;font-size:13px}
-#message:not(:empty){color:#a53c22;background:#fff2ef;padding:11px 14px;border-radius:8px;margin-top:20px;overflow-wrap:anywhere}
+#message:not(:empty){color:var(--alert);background:#ff97751a;border:1px solid #ff977538;padding:11px 14px;border-radius:10px;margin-top:20px;overflow-wrap:anywhere}
 #retry{margin-top:12px}
 #loading{margin:20px 0;color:var(--muted);gap:10px}
-#loading::before{content:"";width:17px;height:17px;border:2px solid #bdd4d3;border-top-color:var(--teal);border-radius:50%;animation:spin 1s linear infinite}
-#roster section{margin-top:30px}
+#loading::before{content:"";width:17px;height:17px;border:2px solid var(--line);border-top-color:var(--mint);border-radius:50%;animation:spin 1s linear infinite}
+#roster section{margin-top:32px}
 .group-title{gap:10px}
-.group-title span{font-size:14px;line-height:1.4;color:var(--teal);font-weight:600;font-variant-numeric:tabular-nums}
+.group-title span{font-size:14px;line-height:1.45;color:var(--mint);font-weight:600;font-variant-numeric:tabular-nums}
 #roster section>p{margin-top:6px}
-.people{border-top:1px solid var(--line);margin-top:14px}
-.people>p{padding:18px 0}
-.people .row{padding:13px 0;border-bottom:1px solid var(--line);gap:13px;transition:background .2s;animation:enter .35s backwards}
-.people .row:hover{background:#f8fbfb}
-.badge{width:36px;height:36px;flex:none;justify-content:center;background:#e9f7f3;color:#006d62;font-weight:600;border-radius:50%}
-[data-role=operator] .badge,[data-role=operator] .role{background:#edf3fc;color:#385c91}
-[data-role=owner] .badge,[data-role=owner] .role{background:#f0eefb;color:#6354a0}
-#pending .badge{background:#eff4f7;color:#547083;border-radius:10px}
+.people{margin-top:14px;border-radius:14px}
+.people>p{padding:18px 24px}
+.people .row{padding:13px 24px;gap:14px;transition:background .2s;animation:enter .35s var(--ease) backwards}
+.people .row+.row{border-top:1px solid #24415ac7}
+.people .row:hover{background:#80caff0c}
+.badge{width:36px;height:36px;flex:none;justify-content:center;background:#65f4cf18;color:var(--mint);font-weight:600;border-radius:50%}
+[data-role=operator] .badge,[data-role=operator] .role{background:#77cfff1c;color:var(--ice)}
+[data-role=owner] .badge,[data-role=owner] .role{background:#bea9ff26;color:#d6c3ff}
+#pending .badge{background:#ffb3601c;color:var(--warm);border-radius:10px}
 #pending .badge::before{content:"";width:18px;height:13px;border:1.5px solid;border-radius:3px}
 #pending .badge::after{position:absolute;content:"";width:10px;height:10px;border-bottom:1.5px solid;border-right:1.5px solid;transform:translateY(-3.5px) rotate(45deg)}
 .person{flex:1;min-width:0;display:grid;align-items:center;grid-template-columns:1fr 1.1fr;gap:15px}
@@ -100,41 +163,46 @@ section{min-width:0}
 .person small,.inactive>small{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .people .role{margin-right:clamp(10px,7vw,96px)}
 .people .warn,.inactive>small{min-width:84px;text-align:center;padding:7px 10px}
-.people .warn{border-color:transparent;font-size:13px;color:#ab432e}
-.people .warn:hover{background:#fff3ee;border-color:#f3d6ca}
-.inactive b,.inactive .role,.inactive .badge{color:#657488}
-.inactive .role,.inactive .badge{background:#f1f4f7}
-h1,main>p,#merchant,#staff,#roster{animation:enter .44s cubic-bezier(.18,.75,.3,1) backwards}
-main>p{animation-delay:40ms}
+.people .warn{border-color:transparent;background:transparent;font-size:13px;color:var(--alert)}
+.people .warn:hover{background:#ff836517;border-color:#ffab983c}
+.inactive b,.inactive .role,.inactive .badge{color:#9cb0c5}
+.inactive .role,.inactive .badge{background:#acc2d815}
+h1,.hero p,#merchant,#staff,#roster{animation:enter .52s var(--ease) backwards}
+.hero p{animation-delay:40ms}
 #merchant{animation-delay:70ms}
-#staff{animation-delay:100ms}
-#roster{animation-delay:135ms}
-@keyframes enter{from{opacity:0;transform:translateY(7px)}}
+#staff{animation-delay:105ms}
+#roster{animation-delay:140ms}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media(max-width:860px){
+@media(max-width:940px){
  .bar,main{width:auto;margin:0 5%}
  .person{display:block}
  .person small{display:block;margin-top:3px}
  .submit{align-items:flex-start;flex-direction:column;gap:14px}
  .settings{gap:10px}
  #hint{width:100%}
+ .action{padding:20px}
+ #share,#invite{margin-inline:20px}
+ .hero{padding:36px 0}
 }
 @media(max-width:660px){
- .bar{height:66px}
- .brand{font-size:22px;gap:8px}
+ .bar{height:64px;gap:13px}
+ .brand{font-size:21px;gap:7px}
  .brand svg{width:31px;height:31px}
- main{padding-top:26px}
+ #motionToggle{padding:0 6px}
  h1{font-size:26px}
  h2{font-size:17px}
- .invites{margin-top:22px}
- .action{padding:20px 0;gap:14px;flex-wrap:wrap}
+ .hero{padding:34px 0 23px}
+ .hero p{max-width:none;font-size:14px;margin-top:24px}
+ .network{top:0;right:-5%;width:63%;height:100px;mask-image:linear-gradient(90deg,transparent,#000 26%)}
+ .action{padding:18px;gap:14px;flex-wrap:wrap}
  .action .symbol{display:none}
  .action>div,.action button,#staffLink{width:100%;flex:auto}
- #invite,#share{margin-left:0;padding:16px}
+ .action h2{gap:8px}
+ #invite,#share{margin:0 10px 12px;padding:14px}
  #role{min-width:0;flex:1;font-size:16px}
  #copy{padding-inline:12px}
  #roster section{margin-top:26px}
- .people .row{display:grid;grid-template-columns:32px 1fr auto;gap:7px 10px}
+ .people .row{display:grid;grid-template-columns:32px 1fr auto;gap:7px 10px;padding:14px}
  .badge{width:32px;height:32px}
  .people .role{margin:0;grid-row:2;grid-column:2;justify-self:start}
  .people .warn,.inactive>small{grid-column:3;grid-row:1/3;min-width:0;padding:10px 4px}
@@ -151,14 +219,17 @@ main>p{animation-delay:40ms}
     <div class="brand">
     <svg aria-hidden="true" viewBox="0 0 40 40">
       <defs>
-        <linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4cd8bb"/><stop offset=".44" stop-color="#1db89b"/><stop offset="1" stop-color="#008975"/></linearGradient>
-        <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#2ed4b5"/></linearGradient>
+        <linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+        <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient>
       </defs>
       <path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/>
       <path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/>
       <path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/>
     </svg>店账
   </div>
+    <button type="button" id="motionToggle" hidden aria-label="页面动效">
+  <span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>动效
+</button>
     <a class="back" href="/desk">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4M11 5L4 12L11 19"/></svg>
       返回工作台
@@ -166,8 +237,73 @@ main>p{animation-delay:40ms}
   </div>
 </header>
 <main>
-  <h1>成员与邀请</h1>
-  <p>每条链接 24 小时内有效，仅可注册一次。请单独发给受邀人。</p>
+  <div class="hero">
+    <div class="stars" aria-hidden="true"></div>
+    <h1>成员与邀请</h1>
+    <p>每条链接 24 小时内有效，仅可注册一次。请单独发给受邀人。</p>
+    <svg viewBox="0 0 604 196" class="network" aria-hidden="true" fill="none">
+      <defs>
+        <radialGradient id="mist"><stop stop-color="#31c7fc" stop-opacity=".48"/><stop offset="1" stop-color="#158ffa" stop-opacity="0"/></radialGradient>
+        <radialGradient id="ringGlow"><stop stop-color="#fff"/><stop offset=".08" stop-color="#fff" stop-opacity=".9"/><stop offset=".22" stop-color="currentColor" stop-opacity=".45"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient>
+        <radialGradient id="sphere" cx=".6" cy=".67" r=".74">
+          <stop stop-color="#092136"/><stop offset=".54" stop-color="#123c5e"/><stop offset=".8" stop-color="#167582"/>
+          <stop offset=".94" stop-color="#83fff7"/><stop offset="1" stop-color="#f1ffff"/>
+        </radialGradient>
+        <linearGradient id="bridge" x1="0" y1="0" x2="1" y2=".42">
+          <stop stop-color="#67befd" stop-opacity=".18"/><stop offset=".53" stop-color="#84ffeb"/><stop offset="1" stop-color="#85c4ff" stop-opacity=".35"/>
+        </linearGradient>
+        <linearGradient id="sheen"><stop stop-color="#b0f8ff" stop-opacity="0"/><stop offset=".5" stop-color="#d7ffff"/><stop offset="1" stop-color="#93f2ff" stop-opacity="0"/></linearGradient>
+        <g id="satellite">
+          <circle r="38" fill="url(#ringGlow)" opacity=".6"/>
+          <circle r="23" fill="#0a1a2d" stroke="currentColor" stroke-opacity=".18"/>
+          <circle r="19" fill="currentColor" fill-opacity=".12" stroke="currentColor"/>
+          <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <circle cy="-4.5" r="4"/><path d="M-8 8a8 6.7 0 0 1 16 0"/>
+          </g>
+        </g>
+        <g id="star"><circle r="13" fill="url(#ringGlow)"/><circle r="1.6" fill="#efffff"/></g>
+        <path id="first" pathLength="1" d="M133 122Q217 14 314 102"/>
+        <path id="second" pathLength="1" d="M314 102Q383 16 480 60"/>
+        <path id="third" pathLength="1" d="M314 102Q354 172 445 151"/>
+      </defs>
+      <ellipse cx="314" cy="100" rx="265" ry="97" fill="url(#mist)"/>
+      <g class="rings" stroke-width=".8">
+        <ellipse transform="rotate(-9 314 102)" cx="314" cy="102" rx="259" ry="61" stroke="url(#bridge)" opacity=".64"/>
+        <ellipse transform="rotate(-9 314 102)" cx="314" cy="102" rx="235" ry="56" stroke="#75ccff" stroke-dasharray="2 7" opacity=".6"/>
+        <ellipse transform="rotate(14 314 102)" cx="314" cy="102" rx="210" ry="57" stroke="url(#bridge)" opacity=".5"/>
+        <ellipse transform="rotate(14 314 102)" cx="314" cy="102" rx="222" ry="63" stroke="#75ccff" opacity=".16"/>
+        <g class="twinkle">
+          <use href="#star" x="82" y="112" color="#85daff"/>
+          <use href="#star" x="220" y="174" color="#6be9ff"/>
+          <use href="#star" x="234" y="30" color="#ffbe74"/>
+          <use href="#star" x="523" y="120" color="#ffbe74"/>
+          <use href="#star" x="535" y="39" color="#6be9ff"/>
+        </g>
+      </g>
+      <g class="links" stroke="url(#bridge)" stroke-width="1.4">
+        <use href="#first"/><use href="#second"/><use href="#third"/>
+      </g>
+      <g class="streams" stroke="#edffff" stroke-width="2.2">
+        <use href="#first"/><use href="#second"/><use href="#third"/>
+      </g>
+      <circle cx="314" cy="102" r="57" stroke="#77cfff" stroke-width="4" stroke-dasharray=".7 5" opacity=".64"/>
+      <circle class="pulse" cx="314" cy="102" r="50" stroke="#79f6dc" opacity=".36"/>
+      <circle cx="314" cy="102" r="47" stroke="#79f6dc" stroke-width=".8" opacity=".62"/>
+      <circle cx="314" cy="102" r="40" fill="url(#sphere)" stroke="#abfff4" stroke-width="1.2"/>
+      <g transform="translate(298 88) scale(.8)">
+        <path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/>
+        <path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/>
+        <path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/>
+      </g>
+      <g class="twinkle" color="#6dffff">
+        <circle cx="289" cy="70" r="26" fill="url(#ringGlow)"/>
+        <rect x="214" y="69.4" width="150" height="1.2" fill="url(#sheen)"/>
+      </g>
+      <use href="#satellite" x="133" y="122" color="#77cfff"/>
+      <use href="#satellite" x="480" y="60" color="#7dffe6"/>
+      <use href="#satellite" x="445" y="151" color="#ffcd8c"/>
+    </svg>
+  </div>
   <div id="loading" role="status">正在读取成员与邀请</div>
   <div class="invites">
     <section id="merchant" hidden>
