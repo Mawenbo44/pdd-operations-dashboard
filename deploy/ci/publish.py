@@ -13,11 +13,15 @@ from urllib.parse import urlencode
 
 from deploy.auto.source import MANUAL, REMOTE, REPO, WORKFLOW
 
+PAGE_TEMPLATES = {'deploy/pages/login.html', 'deploy/pages/team.html'}
+
 
 def validate_paths(paths):
     for path in paths:
         if any(path == root or path.startswith(root + '/') for root in MANUAL):
             raise RuntimeError(f'{path} 需配套升级，请与看板发布分开提交')
+        if (path == 'deploy/pages' or path.startswith('deploy/pages/')) and path not in PAGE_TEMPLATES:
+            raise RuntimeError(f'{path} 不在页面发布范围内，仅支持 deploy/pages 下的 login.html 和 team.html')
 
 
 def validate_pr(pr, branch, sha, base):
@@ -86,7 +90,8 @@ def watch_main(sha):
     wait_for_checks('push', 'main', sha)
     if api('branches/main')['commit']['sha'] != sha:
         raise RuntimeError('主线已推进，请检查最新提交的发布结果')
-    print('主线检查通过，等待服务器定时拉取和健康核验', sha)
+    print('GitHub 主线检查通过', sha)
+    print('尚未核验上线状态，请以服务器拉取结果和健康检查为准。主机需已安装页面扩展才能自动更新登录页和团队页。')
 
 
 def publish(title=None, body=None):

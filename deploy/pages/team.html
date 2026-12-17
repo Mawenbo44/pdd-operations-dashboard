@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>成员与邀请 ｜ 店账</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:,">
+<script data-motion>
+(() => {
+  function update() {
+    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+  }
+  update()
+  addEventListener('pageshow', update)
+  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+})()
+</script>
+<style>
+[data-static] *,[data-static] *::before,[data-static] *::after{animation:none!important;transition:none!important}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{--ink:#111c2c;--teal:#007d72;--muted:#637387;--line:#e5eaef;--warm:#955117}
+body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:var(--ink);-webkit-font-smoothing:antialiased}
+h1,h2,p{margin:0}
+h1{font-size:30px;line-height:1.35;font-weight:650;letter-spacing:-.035em}
+h2{font-size:18px;font-weight:620;line-height:1.45}
+p,small{color:var(--muted)}
+button,input,select{color:inherit;border:1px solid #d8e1ea;background:#fff;font:inherit;line-height:1.4;border-radius:8px;min-width:0;padding:10px 16px;transition:background .2s,border-color .2s,transform .18s,box-shadow .2s}
+button,select{cursor:pointer}
+button{font-weight:550}
+button:hover{background:#f6faf9;border-color:#a4c4c1}
+button:active{transform:scale(.98)}
+button:disabled,select:disabled{opacity:.54;cursor:not-allowed;box-shadow:none}
+button.primary{background:var(--teal);color:white;border-color:var(--teal)}
+button.primary:enabled:hover{background:#00685f;border-color:#00685f;box-shadow:0 4px 12px #007d7226}
+:focus-visible{outline:3px solid #34b7a952;outline-offset:3px}
+input:focus,select:focus{border-color:var(--teal)}
+header{border-bottom:1px solid var(--line)}
+.bar,main{width:min(1100px,89%);margin:auto}
+.bar,.brand,.back,.action,.action h2,.symbol,.row,.settings,.submit,.group-title,.badge,.scope,#loading{display:flex;align-items:center}
+.bar{height:80px;justify-content:space-between;gap:20px}
+.brand{gap:10px;font-size:25px;font-weight:700;line-height:1;letter-spacing:-.04em}
+.brand svg{width:37px;height:37px}
+.back{gap:7px;text-decoration:none;color:var(--teal);font-weight:550;padding:8px 0}
+.back svg,.symbol svg,.group-title svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.back svg{transition:transform .22s}
+.back:hover svg{transform:translateX(-3px)}
+main{padding:34px 0 72px}
+main>p{margin-top:9px}
+.invites{margin-top:30px;border-block:1px solid var(--line)}
+section{min-width:0}
+.action{gap:20px;padding:23px 2px}
+.action h2{gap:12px;flex-wrap:wrap}
+.action p{margin-top:6px}
+.action>div{flex:1}
+.action button{min-width:174px}
+.action .symbol{width:48px;height:48px;justify-content:center;flex:none;background:#ecf8f6;border-radius:14px;color:var(--teal)}
+.symbol svg{width:25px;height:25px}
+#merchant:not([hidden])+#staff{border-top:1px solid var(--line)}
+.scope,.role{display:inline-flex;align-items:center;color:#007666;font-size:12px;font-weight:550;padding:3px 9px;border-radius:6px;background:#e9f7f3}
+#staff .scope,#staff .symbol{background:#fff4e6;color:var(--warm)}
+#openStaff::after{display:inline-block;content:"";margin:0 1px 3px 12px;width:7px;height:7px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg);transition:transform .26s}
+#openStaff[aria-expanded=true]::after{transform:translateY(4px) rotate(225deg)}
+#invite,#share{padding:20px 24px;margin:0 0 23px 70px;background:#f6f9fb;border-radius:10px;animation:enter .32s ease-out backwards}
+.settings{gap:16px;flex-wrap:wrap;font-weight:550}
+#role{min-width:154px;padding:9px 11px;font-weight:400}
+#hint{font-weight:400}
+#hint:empty{display:none}
+.submit{margin-top:16px;gap:20px;justify-content:space-between}
+.ack{display:flex;align-items:flex-start;gap:9px;color:#854816;cursor:pointer}
+.ack input{width:17px;height:17px;flex:none;accent-color:var(--teal);margin:3px 0}
+#staffLink{flex:none}
+#share{background:#edf9f6;color:#006e61;overflow-wrap:anywhere}
+#share.team{background:#fff7ec;color:#8d480e}
+#share p{color:inherit;margin:4px 0 12px}
+#share .row{gap:10px}
+#link{width:0;flex:1;color:var(--ink);font:14px/1.5 ui-monospace,monospace;padding:10px 12px}
+#share small{display:block;margin-top:10px;font-size:13px}
+#message:not(:empty){color:#a53c22;background:#fff2ef;padding:11px 14px;border-radius:8px;margin-top:20px;overflow-wrap:anywhere}
+#retry{margin-top:12px}
+#loading{margin:20px 0;color:var(--muted);gap:10px}
+#loading::before{content:"";width:17px;height:17px;border:2px solid #bdd4d3;border-top-color:var(--teal);border-radius:50%;animation:spin 1s linear infinite}
+#roster section{margin-top:30px}
+.group-title{gap:10px}
+.group-title span{font-size:14px;line-height:1.4;color:var(--teal);font-weight:600;font-variant-numeric:tabular-nums}
+#roster section>p{margin-top:6px}
+.people{border-top:1px solid var(--line);margin-top:14px}
+.people>p{padding:18px 0}
+.people .row{padding:13px 0;border-bottom:1px solid var(--line);gap:13px;transition:background .2s;animation:enter .35s backwards}
+.people .row:hover{background:#f8fbfb}
+.badge{width:36px;height:36px;flex:none;justify-content:center;background:#e9f7f3;color:#006d62;font-weight:600;border-radius:50%}
+[data-role=operator] .badge,[data-role=operator] .role{background:#edf3fc;color:#385c91}
+[data-role=owner] .badge,[data-role=owner] .role{background:#f0eefb;color:#6354a0}
+#pending .badge{background:#eff4f7;color:#547083;border-radius:10px}
+#pending .badge::before{content:"";width:18px;height:13px;border:1.5px solid;border-radius:3px}
+#pending .badge::after{position:absolute;content:"";width:10px;height:10px;border-bottom:1.5px solid;border-right:1.5px solid;transform:translateY(-3.5px) rotate(45deg)}
+.person{flex:1;min-width:0;display:grid;align-items:center;grid-template-columns:1fr 1.1fr;gap:15px}
+.person b{overflow-wrap:anywhere;font-weight:550}
+.person small,.inactive>small{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.people .role{margin-right:clamp(10px,7vw,96px)}
+.people .warn,.inactive>small{min-width:84px;text-align:center;padding:7px 10px}
+.people .warn{border-color:transparent;font-size:13px;color:#ab432e}
+.people .warn:hover{background:#fff3ee;border-color:#f3d6ca}
+.inactive b,.inactive .role,.inactive .badge{color:#657488}
+.inactive .role,.inactive .badge{background:#f1f4f7}
+h1,main>p,#merchant,#staff,#roster{animation:enter .44s cubic-bezier(.18,.75,.3,1) backwards}
+main>p{animation-delay:40ms}
+#merchant{animation-delay:70ms}
+#staff{animation-delay:100ms}
+#roster{animation-delay:135ms}
+@keyframes enter{from{opacity:0;transform:translateY(7px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:860px){
+ .bar,main{width:auto;margin:0 5%}
+ .person{display:block}
+ .person small{display:block;margin-top:3px}
+ .submit{align-items:flex-start;flex-direction:column;gap:14px}
+ .settings{gap:10px}
+ #hint{width:100%}
+}
+@media(max-width:660px){
+ .bar{height:66px}
+ .brand{font-size:22px;gap:8px}
+ .brand svg{width:31px;height:31px}
+ main{padding-top:26px}
+ h1{font-size:26px}
+ h2{font-size:17px}
+ .invites{margin-top:22px}
+ .action{padding:20px 0;gap:14px;flex-wrap:wrap}
+ .action .symbol{display:none}
+ .action>div,.action button,#staffLink{width:100%;flex:auto}
+ #invite,#share{margin-left:0;padding:16px}
+ #role{min-width:0;flex:1;font-size:16px}
+ #copy{padding-inline:12px}
+ #roster section{margin-top:26px}
+ .people .row{display:grid;grid-template-columns:32px 1fr auto;gap:7px 10px}
+ .badge{width:32px;height:32px}
+ .people .role{margin:0;grid-row:2;grid-column:2;justify-self:start}
+ .people .warn,.inactive>small{grid-column:3;grid-row:1/3;min-width:0;padding:10px 4px}
+ .person small{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 40 40">
+      <defs>
+        <linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4cd8bb"/><stop offset=".44" stop-color="#1db89b"/><stop offset="1" stop-color="#008975"/></linearGradient>
+        <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#2ed4b5"/></linearGradient>
+      </defs>
+      <path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/>
+      <path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/>
+      <path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/>
+    </svg>店账
+  </div>
+    <a class="back" href="/desk">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4M11 5L4 12L11 19"/></svg>
+      返回工作台
+    </a>
+  </div>
+</header>
+<main>
+  <h1>成员与邀请</h1>
+  <p>每条链接 24 小时内有效，仅可注册一次。请单独发给受邀人。</p>
+  <div id="loading" role="status">正在读取成员与邀请</div>
+  <div class="invites">
+    <section id="merchant" hidden>
+      <div class="action">
+        <span class="symbol" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M4 11v10h16V11M3 7l2-4h14l2 4a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM9 21v-7h6v7"/></svg>
+        </span>
+        <div>
+          <h2>邀请独立商家<span class="scope">独立空间</span></h2>
+          <p>对方从 0 家店铺开始，自行绑定店铺。双方看不到彼此的订单和资金数据。</p>
+        </div>
+        <button class="primary" id="newMerchant" type="button">生成独立商家链接</button>
+      </div>
+    </section>
+    <section id="staff" hidden>
+      <div class="action">
+        <span class="symbol" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></svg>
+        </span>
+        <div>
+          <h2>邀请内部成员<span class="scope">共享数据</span></h2>
+          <p>仅限共同经营本店的同事。成员可查看和导出当前空间的所有店铺数据。</p>
+        </div>
+        <button type="button" id="openStaff" aria-controls="invite" aria-expanded="false">选择成员权限</button>
+      </div>
+      <form id="invite" hidden>
+        <div class="settings">
+          <label for="role">成员权限</label>
+          <select id="role" required aria-describedby="hint">
+            <option value="">请选择权限</option>
+            <option value="viewer">只读成员</option>
+            <option value="operator">运营成员</option>
+          </select>
+          <p id="hint" aria-live="polite"></p>
+        </div>
+        <div class="submit">
+          <label class="ack"><input type="checkbox" id="grant" required>我确认对方是内部成员，可以查看和导出本空间全部店铺数据。</label>
+          <button id="staffLink" type="submit" class="primary" disabled>生成内部成员链接</button>
+        </div>
+      </form>
+    </section>
+  </div>
+  <div id="share" hidden>
+    <b id="invited"></b>
+    <p id="scopeText"></p>
+    <div class="row"><input aria-label="邀请链接" readonly id="link"><button type="button" id="copy">复制链接</button></div>
+    <small>离开此页后无法再次查看完整链接。需要更换链接时，请先撤销旧邀请。</small>
+  </div>
+  <div id="message" role="status"></div>
+  <button type="button" id="retry" hidden>重新加载</button>
+  <div id="roster" hidden>
+    <section>
+      <h2 class="group-title">待接受的邀请<span id="pendingCount"></span></h2>
+      <div class="people" id="pending"></div>
+    </section>
+    <section>
+      <h2 class="group-title">当前空间成员<span id="listCount"></span></h2>
+      <p>本空间成员可查看和导出全部已绑定店铺的数据。仅管理员可以管理店铺和成员。</p>
+      <div class="people" id="list"></div>
+    </section>
+    <section id="owners" hidden>
+      <h2 class="group-title">独立商家<span id="separateCount"></span></h2>
+      <p>这些商家拥有各自的工作空间。双方的店铺、订单和资金数据相互隔离。</p>
+      <div class="people" id="separate"></div>
+    </section>
+  </div>
+</main>
+<script>
+const $=id=>document.getElementById(id),roles={viewer:'只读成员',operator:'运营成员',owner:'独立商家'};
+function node(tag,content,cls=''){const n=document.createElement(tag);n.textContent=content;n.className=cls;return n}
+const time=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+async function api(body){
+ const r=await fetch('/team/api',body?{method:'POST',body:new URLSearchParams(body)}:{});
+ if(r.status===401){location.href='/login';throw Error('请重新登录')}
+ const v=await r.json();if(!r.ok)throw Error(v.error||'操作未完成');return v
+}
+function paint(id,rows,invite=false){
+ const box=$(id);box.replaceChildren();
+ $(id+'Count').textContent=String(rows.length);
+ if(!rows.length)box.append(node('p',invite?'暂无待使用的链接':'暂无成员'));
+ for(const item of rows){
+  const row=node('div','','row'),text=node('div','','person'),action=node('button',invite?'撤销邀请':'停用','warn');
+  text.append(node('b',invite?'邀请编号 · '+item.id.slice(0,6):item.username),node('small',invite?time(item.expires)+' 到期':time(item.created)+' 加入'));
+  const badge=node('span',invite?'':Array.from(item.username)[0],'badge');
+  badge.setAttribute('aria-hidden','true');
+  row.dataset.role=item.role;
+  if(!invite&&!item.active)row.classList.add('inactive');
+  row.append(badge,text,node('span',roles[item.role],'role'));
+  if(invite||item.active){
+   action.onclick=async()=>{
+    if(!confirm(invite?'撤销后这条链接将立即失效。确定撤销？':'确定停用「'+item.username+'」？'+(item.role==='owner'?'该商家空间的所有成员将无法访问，店铺数据将保留。':'成员将失去本空间的访问权限。')))return;
+    action.disabled=true;
+    try{await api({op:invite?'revoke':'disable',id:item.id});clearLink();await reload()}
+    catch(e){$('message').textContent=e.message;action.disabled=false}
+   };row.append(action)
+  }else row.append(node('small','已停用'));
+  box.append(row)
+ }
+}
+async function reload(){
+ const v=await api();$('message').textContent='';
+ $('loading').hidden=true;$('roster').hidden=false;
+ $('owners').hidden=!v.admin;
+ $('merchant').hidden=!v.admin;$('staff').hidden=false;
+ paint('list',v.members.filter(x=>x.role!=='owner'));paint('separate',v.members.filter(x=>x.role==='owner'));paint('pending',v.pending,true);
+}
+let busy=false;
+function clearLink(){
+ $('share').hidden=true;$('link').value='';$('copy').textContent='复制链接';$('message').textContent='';
+}
+function updateStaff(){
+ const role=$('role').value;
+ $('hint').textContent=role==='viewer'?'可查看和导出数据，不能同步或修改店铺。':role==='operator'?'可查看、导出和同步数据，不能管理店铺或修改成本。':'';
+ $('staffLink').disabled=busy||!role||!$('grant').checked;
+}
+function staff(open){
+ $('openStaff').setAttribute('aria-expanded',String(open));$('openStaff').textContent=open?'收起权限设置':'选择成员权限';
+ $('invite').hidden=!open;$('invite').reset();$('grant').checked=false;$('role').value='';updateStaff()
+}
+$('openStaff').onclick=()=>{clearLink();staff($('invite').hidden)};
+$('role').onchange=()=>{clearLink();$('grant').checked=false;updateStaff()};
+$('grant').onchange=updateStaff;
+async function issue(role){
+ if(busy)return;
+ const independent=role==='owner';
+ if(!independent&&(!$('grant').checked||!['viewer','operator'].includes(role)))return;
+ clearLink();busy=true;
+ for(const id of ['newMerchant','openStaff','role','grant','staffLink'])$(id).disabled=true;
+ try{
+  const res=await api(independent?{op:'invite_merchant'}:{op:'invite_staff',role,share:'all_shops'});
+  if(res.role!==role)throw Error('邀请类型有变化，请撤销这条邀请后重试');
+  staff(false);
+  $(independent?'merchant':'staff').append($('share'));
+  $('share').className=independent?'':'team';$('invited').textContent=roles[role]+'邀请链接';
+  $('scopeText').textContent=independent?'对方将拥有独立的空工作空间，无法查看本空间数据。':'仅发送给内部同事。对方可查看和导出本空间所有店铺的数据。';
+  $('link').value=res.link;$('share').hidden=false;$('copy').focus();
+  await reload();
+ }catch(e){$('message').textContent=e.message}
+ finally{busy=false;for(const id of ['newMerchant','openStaff','role','grant'])$(id).disabled=false;updateStaff()}
+}
+$('newMerchant').onclick=()=>issue('owner');
+$('invite').onsubmit=e=>{e.preventDefault();issue($('role').value)};
+$('copy').onclick=async()=>{
+ const link=$('link').value;
+ if(!link||$('share').hidden)return;
+ try{await navigator.clipboard.writeText(link);if(link===$('link').value)$('copy').textContent='已复制'}
+ catch{$('link').select();$('message').textContent='请手动复制选中的链接。'}
+};
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
+window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
+staff(false);
+function load(){
+ $('retry').hidden=true;$('loading').hidden=false;$('message').textContent='';
+ reload().catch(e=>{
+  $('loading').hidden=true;$('message').textContent=e.message;
+  $('retry').hidden=false;
+ })
+}
+$('retry').onclick=load;
+load()
+</script></body></html>

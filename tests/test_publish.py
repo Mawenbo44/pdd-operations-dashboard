@@ -13,6 +13,30 @@ BRANCH, SHA, BASE = 'release/example', 'ab' * 20, 'cd' * 20
 
 
 class PublishChecks(unittest.TestCase):
+    def test_page_templates_are_exact_paths(self):
+        pages = ['deploy/pages/login.html', 'deploy/pages/team.html']
+        for path in pages:
+            publish.validate_paths([path])
+        publish.validate_paths([*pages, 'deploy/pages_release/fetch.py', 'deploy/pages-check.py'])
+        for path in ('deploy/pages', 'deploy/pages/other.html', 'deploy/pages/login.html.bak',
+                     'deploy/pages/team.html/extra', 'deploy/pages/sub/login.html',
+                     'deploy/login/login.html', 'deploy/login/team.html'):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                publish.validate_paths([*pages, path])
+
+    def test_watch_main_reports_checks_and_host_requirement(self):
+        with (
+            patch.object(publish, 'wait_for_checks') as checks,
+            patch.object(publish, 'api', return_value={'commit': {'sha': SHA}}) as api,
+            patch('builtins.print') as output,
+        ):
+            publish.watch_main(SHA)
+        checks.assert_called_once_with('push', 'main', SHA)
+        api.assert_called_once_with('branches/main')
+        message = ' '.join(arg for call in output.call_args_list for arg in call.args)
+        for text in ('GitHub 主线检查通过', SHA, '尚未核验上线状态', '页面扩展', '登录页和团队页'):
+            self.assertIn(text, message)
+
     def test_manual_changes_block_the_entire_release(self):
         safe = ['work/desk.js', 'tests/test_ui_assets.py', 'README.md', 'deploy/login-check.py']
         publish.validate_paths(safe)

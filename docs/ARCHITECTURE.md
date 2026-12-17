@@ -24,6 +24,7 @@ Nginx ── 登录与成员服务 ── 成员、邀请、工作空间
 | 层次 | 源码入口 | 职责 |
 | --- | --- | --- |
 | 接入与成员 | `deploy/nginx/site.conf`、`deploy/login/auth.py`、`deploy/login/members.py` | 登录、邀请、角色与工作空间识别 |
+| 认证页面 | `deploy/pages/login.html`、`deploy/pages/team.html`、`deploy/pages_release/` | 登录与邀请注册共享模板，团队页独立。服务器核对已登记的工作台版本后一起切换两份模板 |
 | 店铺管理 | `work/account_manager.py`、`work/web_binding.py` | 登记店铺、引导授权、确认店铺身份与名称 |
 | 工作台 | `work/native_web.py`、`work/desk.html`、`work/desk.js`、`work/desk.css` | 路由、角色检查、单店请求与多店汇总展示 |
 | 同步 | `work/serve_dashboard.py`、`outputs/pdd-local.py` | 单店任务互斥、调用采集步骤、更新任务进度 |
