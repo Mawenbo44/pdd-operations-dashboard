@@ -1,108 +1,333 @@
 <!doctype html>
-<html lang="zh-CN"><head><title>店铺管理 ｜ 店账</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#007d72">
-<link rel="icon" href="data:,">
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#050e1c">
+<link rel="icon" href="data:,"><title>店铺管理 ｜ 店账</title>
 <script data-motion>
 (() => {
-  function update() {
-    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
-  }
-  update()
-  addEventListener('pageshow', update)
-  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
-})()
+ const root=document.documentElement,media=matchMedia('(prefers-reduced-motion: reduce)');
+ let off=false;
+ function read(){try{off=localStorage.getItem('desk.motion')==='off'}catch{}update()}
+ function update(){
+  const quiet=off||media.matches,button=document.getElementById('motionToggle');
+  root.toggleAttribute('data-static',quiet);
+  if(!button)return;
+  button.disabled=media.matches;
+  button.title=media.matches?'已按系统设置减少动态效果':quiet?'开启动效':'关闭动效';
+  button.setAttribute('aria-label',button.title);
+  button.setAttribute('aria-pressed',String(!quiet));
+ }
+ read();
+ addEventListener('DOMContentLoaded',()=>{
+  document.getElementById('motionToggle').onclick=()=>{
+   off=!off;
+   try{localStorage.setItem('desk.motion',off?'off':'on')}catch{}
+   update();
+  };
+  update();
+ });
+ addEventListener('pageshow',read);
+ addEventListener('storage',event=>{if(!event.key||event.key==='desk.motion')read()});
+ media.addEventListener?.('change',update);
+})();
 </script>
 <style>
-:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
-*{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
-main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
-main{padding-bottom:48px}
-h1,h2,p{margin:0;overflow-wrap:anywhere}
-h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
-h2{font-size:19px;line-height:1.45}
-p,small,.note{color:var(--muted);font-size:14px}
-[hidden]{display:none!important}
-a{color:var(--jade);text-decoration:none}
-a:hover{text-decoration:underline;text-underline-offset:4px}
-button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
-button,select{cursor:pointer}
-button{font-weight:550}
-button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
-@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
-button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
-button.primary:enabled:hover{background:#00675f}
-button:disabled{opacity:.55;cursor:default}
-:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
-.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
-.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
-.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
-.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
-.masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
-.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
-.masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
-@media(max-width:760px){
-  .masthead{min-height:66px;font-size:14px}
-  .brand{font-size:21px;gap:7px}
-  .brand svg{width:29px;height:29px}
-  h1{margin:23px 0 16px}
-  input,select{font-size:16px}
+:root{
+ color-scheme:dark;
+ --ink:#edf7ff;--muted:#acc2d8;--line:#24415a;--jade:#79f6dc;--ice:#77cfff;
+ --warm:#ffc281;--coral:#ff9c92;--pad:clamp(20px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1);
+ background:#050e1c;color:var(--ink);
 }
-@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse 65% 510px at 78% 19%,#113b6299,transparent),radial-gradient(ellipse 65% 440px at 10% 5%,#12325450,transparent);font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+header{border-bottom:1px solid #24415a99;background:#050e1c52}
+main,.masthead{max-width:1440px;margin:auto;padding:0 var(--pad)}
+main{padding-bottom:60px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(34px,3.7vw,53px);font-weight:620;line-height:1.28;letter-spacing:-.025em}
+h2{font-size:21px;line-height:1.45;letter-spacing:-.015em;font-weight:610}
+p,small{color:var(--muted)}
+[hidden]{display:none!important}
+svg{display:block}
+a,button{display:inline-flex;justify-content:center;align-items:center;gap:8px;min-height:38px;text-decoration:none;white-space:nowrap;cursor:pointer;color:var(--ink);font:inherit;transition:background-color .2s,color .2s,border-color .2s,box-shadow .2s,transform .25s var(--ease)}
+a:hover{color:var(--jade)}
+button{min-width:0;max-width:100%;padding:7px 14px;background:#10324c73;border:1px solid #345572;border-radius:7px;line-height:1.5}
+button:hover:enabled{background:#15405d;border-color:#5592b6}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--ice);outline-offset:4px}
+button.primary{color:#042526;font-weight:650;font-size:16px;border:0;min-height:48px;padding:11px 22px;background:linear-gradient(110deg,#9dffe7,#57dfcd);box-shadow:0 4px 22px #50f4da13}
+button.primary:hover:enabled{background:linear-gradient(110deg,#befff1,#6af1df);box-shadow:0 6px 26px #50f4da35}
+button.primary svg{height:21px;width:21px}
+.icon{height:19px;width:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.masthead,.brand{display:flex;align-items:center}
+.masthead{gap:clamp(17px,2.8vw,36px);min-height:80px}
+.brand{margin-right:auto;gap:10px;font-size:26px;line-height:1.3;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
+.brand svg{width:36px;height:36px}
+.brand span{color:var(--muted);border:1px solid #28516c;border-radius:4px;padding:3px 6px;font-size:12px;font-weight:450}
+.masthead>a{color:#c2d4e6;font-size:15px;position:relative;align-self:stretch}
+.masthead>a:hover{color:var(--jade)}
+.masthead>a::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);box-shadow:0 0 12px #50ffdf;transform:scaleX(0);transition:transform .26s var(--ease)}
+.masthead>a:hover::after,.masthead>a:focus-visible::after{transform:scaleX(1)}
+#motionToggle{padding:0;min-width:36px;border:0;background:none;gap:3px;color:var(--jade)}
+#motionToggle:hover:not(:disabled){background:#153a50}
+#motionToggle i{display:block;height:6px;width:2px;border-radius:3px;background:currentColor}
+#motionToggle i:nth-child(even){height:13px;animation-delay:-.6s}
+#motionToggle i:nth-child(3){height:20px;animation-delay:-.3s}
+#motionToggle[aria-pressed=false]{color:var(--muted)}
+#motionToggle[aria-pressed=false] i{height:4px}
+.hero{isolation:isolate;display:flex;align-items:center;position:relative;min-height:clamp(305px,27vw,406px);padding-block:36px}
+.intro{width:46%;max-width:510px}
+.intro p{margin:14px 0 24px;font-size:16px;line-height:1.8;text-wrap:balance}
+.intro p span{display:block}
+.eyebrow{display:flex;align-items:center;gap:11px;color:var(--jade);margin-bottom:12px;font-size:14px;font-weight:540;letter-spacing:.08em}
+.eyebrow::before{content:"";width:24px;height:2px;background:var(--jade);box-shadow:0 0 11px #54fdd677}
+.network{position:absolute;inset:0 0 0 auto;z-index:-1;pointer-events:none;width:57%;height:100%;overflow:visible}
+.network .glow{filter:drop-shadow(0 0 5px #2af9e7ab)}
+.network .trace{fill:none;stroke:#bff;stroke-linecap:round;stroke-width:2.4;stroke-dasharray:3 97}
+.network .trace.second{stroke:#83d9ff;animation-delay:-1.9s}
+.network .satellite{transform-box:fill-box;transform-origin:center}
+.network .satellite.right{animation-delay:-2s}
+#notice:not(:empty),#success:not(:empty){margin:0 0 18px;padding:13px 17px;color:var(--warm);background:#2d241ddd;border:1px solid #62472f;border-radius:8px;overflow-wrap:anywhere}
+#success:not(:empty){color:var(--jade);background:#0c302f;border-color:#1d544e}
+.card{border:1px solid var(--line);border-radius:15px;background:linear-gradient(116deg,#0c2036ed,#09192ce8 75%);box-shadow:0 15px 55px #00000017,inset 0 1px #c9ecff07}
+.card h2{padding:22px 26px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+#count,#timer{color:var(--muted);font-size:14px;font-weight:450;letter-spacing:0}
+#count:not(:empty){border-left:1px solid #315271;padding-inline-start:15px;line-height:1.15}
+article{padding:20px 26px;display:grid;grid-template-columns:43px minmax(0,1fr) auto auto;align-items:center;gap:15px;border-top:1px solid #24415ac4;transition:background-color .22s}
+article:last-child{border-radius:0 0 15px 15px}
+article:is(:hover,:focus-within){background:#18406542}
+article .shop-icon{display:grid;place-items:center;width:43px;height:43px;color:var(--ice);background:linear-gradient(145deg,#163d62,#0d263f);border:1px solid #24587b;border-radius:12px}
+.shop-icon .icon{width:24px;height:24px;stroke-width:1.45}
+article:nth-child(3n+2) .shop-icon{background:linear-gradient(145deg,#164545,#0a2b34);border-color:#256056;color:var(--jade)}
+article:nth-child(3n) .shop-icon{background:linear-gradient(145deg,#2a385f,#191f41);border-color:#3c4973;color:#bbc7ff}
+.identity{min-width:0;overflow-wrap:anywhere}
+.identity :is(strong,b){font-size:17px;font-weight:560}
+.identity small{display:block;font-size:13px;margin-top:3px}
+.status{display:inline-flex;align-items:center;color:var(--muted);font-size:13px;gap:8px;white-space:nowrap;margin-inline:5px 2.2vw}
+.status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 10px color-mix(in srgb,currentColor 54%,transparent)}
+[data-state=ready] .status{color:var(--jade)}
+[data-state=binding] .status{color:var(--ice)}
+[data-state=retry] .status{color:var(--warm)}
+.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.actions :is(a,button){font-size:14px;padding:6px 11px}
+.actions a{color:var(--ice)}
+.actions a:first-child,.actions .open{color:var(--jade)}
+.actions a:hover{background:#23496656;border-radius:7px}
+.actions button.remove{color:var(--coral);background:transparent;border-color:transparent}
+.actions button.remove:enabled:hover{background:#422932;border-color:#7c3e45}
+.empty{border-top:1px solid var(--line);padding:30px 22px;text-align:center;font-size:14px}
+@media(max-width:990px){
+ article{grid-template-columns:43px minmax(0,1fr) auto}
+ .actions{grid-column:2/-1}
+ .actions :is(a,button){padding:6px 10px}
+ .status{margin:0}
+ .intro p{font-size:15px}
+}
+@media(max-width:720px){
+ :root{--pad:18px}
+ .masthead{min-height:64px;gap:14px}
+ .masthead>a{font-size:14px}
+ .masthead>a svg{display:none}
+ .brand{font-size:21px;gap:7px}
+ .brand span{display:none}
+ .brand svg{height:29px;width:28px}
+ .hero{min-height:270px;padding:28px 0 24px}
+ .network{width:54%;right:-1%}
+ .intro{width:50%}
+ .intro p{font-size:14px;margin:10px 0 18px}
+ .eyebrow{font-size:13px;margin-bottom:8px}
+ h1{font-size:32px}
+ h2{font-size:18px}
+ button.primary{min-height:44px;font-size:15px;padding:9px 16px}
+ .card h2{padding:17px;gap:10px}
+ #count,#timer{font-size:13px}
+ #count:not(:empty){padding-left:10px}
+ article{padding:16px;grid-template-columns:37px minmax(0,1fr) auto;gap:10px}
+ article .shop-icon{width:37px;height:37px;border-radius:10px}
+ .shop-icon .icon{height:21px;width:21px}
+ .identity :is(strong,b){font-size:15px}
+ .identity small{font-size:12px}
+ .actions{grid-column:1/-1;gap:6px}
+ .actions :is(a,button){font-size:13px;padding:6px 9px}
+ .status{font-size:12px;gap:6px}
+ .status::before{width:6px;height:6px}
+}
+@media(max-width:530px){
+ .hero{min-height:0;display:block}
+ .intro{width:100%}
+ .intro p{max-width:100%;margin:18px 0 15px;line-height:1.65}
+ .network{inset:4px 0 auto auto;width:57%;height:122px}
+ .intro h1{font-size:clamp(26px,7.6vw,35px)}
+}
+@media(max-width:390px){
+ :root{--pad:14px}
+ .masthead{gap:10px}
+ .masthead>a{font-size:13px}
+ .actions :is(a,button){padding-inline:6px}
+ .actions{gap:4px}
+}
+.actions:empty{display:none}
+@media(min-width:991px){
+ .actions{min-width:354px;justify-content:flex-end}
+}
+@media(max-width:720px){
+ .actions :is(a,button),.tools button,#again{min-height:42px}
+ .actions a{border-radius:7px}
+}
 
-/* The horizon is decorative. Keep it behind the figures and controls. */
-.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
-.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
-.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
-.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
-.horizon p,.horizon small{color:#c7dbe9}
-.horizon button.primary{color:#05332f;text-shadow:none;background:#91f5df;border:0;padding:10px 17px;border-radius:7px;font-weight:600;transition:background-color .18s,transform .18s}
-.horizon button.primary:enabled:hover{background:#b6ffed}
-.horizon :focus-visible{outline-color:#9afae8}
-@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
-
-main{max-width:1160px}
-h1{margin-bottom:8px}
-h2{margin-bottom:12px}
-section{margin-top:28px;animation:rise .36s var(--ease)}
-#add,article{display:flex;align-items:center;flex-wrap:wrap;gap:12px 19px}
-#add strong{font-size:19px}
-#add p{margin-top:6px}
-article{padding:18px 0;border-top:1px solid var(--line)}
-article strong,article b{font-size:17px;font-weight:600;flex:1 1 185px;min-width:0;overflow-wrap:anywhere}
-article small{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
-article button{font-size:14px;padding:7px 11px}
-#notice:not(:empty),#success:not(:empty){margin-top:12px;padding:10px 14px;color:#874d1f;background:#fff7e9;border-radius:6px;animation:rise .25s var(--ease);overflow-wrap:anywhere}
-#success:not(:empty){color:var(--jade);background:#edfbf7}
-@media(max-width:680px){article{gap:10px}article strong,article b,#add button{flex-basis:100%}article a,article button{font-size:13px}article button{padding:7px}#add{align-items:stretch}}
-
-.brand span{color:var(--jade);background:#e6f8f3;border-radius:5px;padding:3px 7px;font-size:12px}
-#count,#timer{color:var(--muted);font-size:13px;font-weight:500;margin-left:10px}
-button.remove{color:#ab3f2d}
-button.remove:enabled:hover{background:#fff4f1;border-color:#eabab0}
-details{flex-basis:100%;min-width:0}
-summary{cursor:pointer;color:#89561a}
-details p{margin-top:6px}
-details[open] p{animation:rise .22s var(--ease)}
-.tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0}
-#guide{margin:10px 0}
-#viewer{height:clamp(350px,55vh,560px);position:relative;overflow:auto;background:#232627;border-radius:8px}
-#viewer iframe{display:block;width:100%;height:100%;border:0}
-#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
-@media(max-width:670px){.brand span{display:none}.masthead{gap:10px}}
-
+@media(max-width:355px){
+ .actions :is(a,button){font-size:12px;padding-inline:4px}
+ .tools{gap:10px}
+}
+@keyframes lift{from{opacity:0;transform:translateY(7px)}}
+@keyframes pulse{from{transform:scaleY(.44)}to{transform:scaleY(1.12)}}
+@keyframes hover-device{50%{translate:0 -5px}}
+@keyframes flow{to{stroke-dashoffset:-100}}
+@keyframes sweep{50%{translate:0 58px}}
+@keyframes orbit{to{stroke-dashoffset:-280}}
+@keyframes breathe{50%{opacity:.38}}
+@media(prefers-reduced-motion:no-preference){
+ html:not([data-static]) button.primary:enabled:hover{transform:translateY(-2px)}
+ html:not([data-static]) button:enabled:active{transform:scale(.98)}
+ html:not([data-static]) #motionToggle i{animation-name:pulse;animation-duration:.92s;animation-direction:alternate;animation-iteration-count:infinite}
+ .intro,.card,#notice:not(:empty),#success:not(:empty),details[open] p{animation:lift .4s var(--ease)}
+ .network .device,.network .satellite{animation-name:hover-device;animation-duration:5s;animation-iteration-count:infinite;animation-timing-function:ease-in-out}
+ .network .trace{animation-name:flow;animation-duration:4.8s;animation-iteration-count:infinite;animation-timing-function:linear}
+ .network .orbit{animation:orbit 33s linear infinite}
+ .network .beam{animation:sweep 3.9s ease-in-out infinite}
+ .network .spark,[data-state=binding] .status::before{animation:breathe 2.6s ease-in-out infinite}
+}
 html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-</style></head><body><header><nav class="masthead" aria-label="主导航"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
+
+article details{grid-column:2/-1;min-width:0}
+summary{color:var(--warm);cursor:pointer;font-size:14px}
+details p{margin-top:7px;font-size:14px}
+.in-session .network,.in-session .intro p,.in-session .eyebrow{display:none}
+.in-session .hero{min-height:0;padding:20px 0}
+.in-session .intro{width:100%;max-width:none;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.in-session h1{font-size:24px}
+#window{animation:none;padding:clamp(16px,2vw,26px);margin-bottom:22px}
+#window h2{padding:0}
+#guide{margin:10px 0}
+.tools{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin:14px 0}
+#again{color:var(--jade)}
+/* Keep the remote canvas unfiltered and at the scale used by centerCode(). */
+#viewer{height:clamp(350px,55vh,560px);position:relative;overflow:auto;background:#232627;border-radius:8px;color-scheme:light}
+#viewer iframe{display:block;width:100%;height:100%;border:0;background:white;color-scheme:light}
+#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
+@media(max-width:720px){
+ article details{grid-column:1/-1}
+ #window{padding:16px 12px}
+ .tools button,#guide{font-size:14px}
+ .in-session .hero{padding:12px 0}
+ .in-session h1{font-size:21px}
+}
+</style></head>
+<body><header><nav class="masthead" aria-label="主导航">
+<strong class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
 <defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
 <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
-<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账<span>商家版</span></div><a href="/team">成员与邀请</a><a href="/desk">返回工作台</a></nav></header>
-<main><h1>店铺管理</h1><p>绑定拼多多店铺，首次同步完成后即可查看经营数据。</p>
-<section><form id="add" class="horizon"><div style="flex:1 1 250px"><strong>扫码绑定店铺</strong><p>使用拼多多商家版 App 扫码登录，系统会自动识别店铺名称。</p></div><button class="primary">添加店铺</button></form><div role="alert" id="notice"></div><div id="success" role="status"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账<span>商家版</span></strong><a href="/team">成员与邀请</a><a href="/desk">返回工作台</a>
+<button id="motionToggle" type="button" aria-label="关闭动效"><i></i><i></i><i></i><i></i><i></i></button>
+</nav></header>
+<main>
+<form id="add" class="hero">
+ <div class="intro">
+  <div class="eyebrow">扫码绑定店铺</div>
+  <h1>店铺管理</h1>
+  <p>使用拼多多商家版 App 扫码登录，自动识别店铺名称。<span>首次同步完成后即可查看经营数据。</span></p>
+  <button class="primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V5Q3 3 5 3H8M16 3H19Q21 3 21 5V8M21 16V19Q21 21 19 21H16M8 21H5Q3 21 3 19V16M12 8V16M8 12H16"/></svg>添加店铺</button>
+ </div>
+<svg class="network" aria-hidden="true" viewBox="0 0 700 370" fill="none">
+ <defs>
+  <radialGradient id="aura"><stop stop-color="#347aff" stop-opacity=".44"/><stop offset=".52" stop-color="#0c83dd" stop-opacity=".17"/><stop offset="1" stop-color="#0873ec" stop-opacity="0"/></radialGradient>
+  <radialGradient id="halo"><stop stop-color="#9ffff2" stop-opacity=".68"/><stop offset=".4" stop-color="#0cfddc" stop-opacity=".28"/><stop offset="1" stop-color="#10e6ff" stop-opacity="0"/></radialGradient>
+  <linearGradient id="edge" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#1363b5"/><stop offset=".38" stop-color="#8feafd"/><stop offset=".65" stop-color="#2efcd7"/><stop offset="1" stop-color="#8be4ff"/></linearGradient>
+  <linearGradient id="pane" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3888b7"/><stop offset=".24" stop-color="#114374"/><stop offset=".6" stop-color="#082848"/><stop offset="1" stop-color="#174f6b"/></linearGradient>
+  <linearGradient id="glass" x1="0" y1="0" x2="1" y2=".8"><stop stop-color="#68deff" stop-opacity=".22"/><stop offset=".55" stop-color="#1ec0f7" stop-opacity=".04"/><stop offset="1" stop-color="#50ffe7" stop-opacity=".28"/></linearGradient>
+  <linearGradient id="pedestal"><stop stop-color="#1b6c94"/><stop offset=".1" stop-color="#063357"/><stop offset=".47" stop-color="#13739d"/><stop offset=".5" stop-color="#65daef"/><stop offset=".525" stop-color="#15849c"/><stop offset="1" stop-color="#0b4f73"/></linearGradient>
+  <pattern id="net" width="80" height="40" patternUnits="userSpaceOnUse"><path d="M0 20 40 0 80 20 40 40Z" stroke="#499ce8" stroke-width=".65" opacity=".4"/><circle cx="40" r="1.35" fill="#80ffff" opacity=".7"/></pattern>
+  <radialGradient id="fade"><stop offset=".15" stop-color="white"/><stop offset=".96" stop-color="white" stop-opacity="0"/></radialGradient>
+  <mask id="fadeNet"><ellipse cx="355" cy="231" rx="402" ry="143" fill="url(#fade)"/></mask>
+  <g id="shop" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9">
+   <path d="M-17 -2 -13 -13H13L17 -2a5 5 0 0 1-8.5 4A5 5 0 0 1 0 2a5 5 0 0 1-8.5 0A5 5 0 0 1-17 -2ZM-14 4v11H14V4M-5 15V7H5v8M-6 -13 -8 -4M6 -13 8 -4"/>
+  </g>
+  <g id="node">
+   <path d="M-41 0 0 -21 41 0 0 21Z" fill="#17446b" stroke="#6cbcff"/>
+   <path d="M-33 0 0 -16 33 0 0 16Z" fill="url(#glass)" stroke="currentColor"/>
+   <ellipse rx="42" ry="20" fill="url(#halo)"/>
+   <circle r="4" fill="#e8ffff" stroke="currentColor" stroke-width="1.5" class="glow"/>
+  </g>
+  <g id="badge">
+   <path d="M0 0 0 -29" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 4"/>
+   <rect x="-33" y="-91" width="66" height="64" rx="15" fill="url(#pane)" stroke="currentColor" stroke-width="1.2"/>
+   <rect x="-29" y="-87" width="58" height="56" rx="12" fill="url(#glass)" stroke="currentColor" stroke-opacity=".22"/>
+   <use href="#shop" y="-60" class="glow"/>
+  </g>
+ </defs>
+ <ellipse cx="356" cy="178" rx="365" ry="197" fill="url(#aura)"/>
+ <path d="M15 175Q351 -101 685 187M53 270Q350 -66 644 248" stroke="#419ed6" opacity=".25"/>
+ <g stroke="#419ed6"><ellipse cx="350" cy="224" rx="304" ry="117" opacity=".29"/><ellipse cx="350" cy="224" rx="279" ry="106" stroke-dasharray="1 7" opacity=".52" class="orbit"/></g>
+ <path d="M0 100H700V370H0Z" fill="url(#net)" mask="url(#fadeNet)"/>
+ <g fill="#abecff"><circle cx="75" cy="131" r="1.4"/><circle cx="163" cy="110" r="1.8"/><circle cx="192" cy="68" r="2"/><circle cx="443" cy="68" r="1.6"/><circle cx="475" cy="102" r="2.2"/><circle cx="535" cy="92" r="1.3"/><circle cx="640" cy="144" r="2"/><circle cx="248" cy="308" r="2.2"/><circle cx="580" cy="281" r="1.2"/><circle cx="84" cy="278" r="1.5"/></g>
+ <g stroke="#5bb8f2" opacity=".56">
+  <path d="M113 240 188 279 297 226M589 208 499 253 440 225M119 240 202 198 241 217M589 208 504 166 424 206"/>
+  <path d="M126 235Q226 70 337 207M366 200Q471 33 587 206" stroke-dasharray="3 6"/>
+ </g>
+ <g class="glow">
+  <path class="trace" pathLength="100" d="M113 240 188 279 297 226"/>
+  <path class="trace second" pathLength="100" d="M589 208 499 253 440 225"/>
+  <path class="trace second" pathLength="100" d="M126 235Q226 70 337 207"/>
+  <path class="trace" pathLength="100" d="M587 206Q471 33 366 200"/>
+  <g fill="#9dfaff"><circle cx="188" cy="279" r="3"/><circle cx="499" cy="253" r="3"/><circle cx="505" cy="166" r="2.7"/><circle cx="202" cy="198" r="2.7"/></g>
+ </g>
+ <g color="#72fff1"><use href="#node" x="113" y="240"/><use class="satellite" href="#badge" x="113" y="240"/></g>
+ <g color="#88d2ff"><use href="#node" x="589" y="208"/><use class="satellite right" href="#badge" x="589" y="208"/></g>
+ <ellipse cx="350" cy="253" rx="184" ry="77" fill="url(#halo)"/>
+ <g stroke="url(#edge)" stroke-linejoin="round">
+  <path d="M213 249 350 179 487 249 350 319Z" fill="#093658" opacity=".57"/>
+  <path d="M222 228V243Q222 247 228 250L338 304Q350 310 362 304L472 250Q478 247 478 243V228Z" fill="url(#pedestal)"/>
+  <path d="M227 221 338 166Q350 160 362 166L473 221Q484 227 473 233L362 288Q350 294 338 288L227 233Q216 227 227 221Z" fill="url(#pane)" stroke-width="2"/>
+  <path class="glow" d="M243 227 350 174 457 227 350 280Z" fill="url(#glass)" stroke-width="1.4"/>
+  <ellipse cx="350" cy="226" rx="85" ry="35" fill="url(#halo)" stroke="#55f5ec" opacity=".74"/>
+ </g>
+ <ellipse cx="350" cy="223" rx="64" ry="25" fill="url(#halo)" stroke="#8fffe8" stroke-width="1.2" stroke-dasharray="96 9 2 5" class="orbit"/>
+ <path class="glow spark" d="M251 253 340 297Q350 302 360 297L446 255" stroke="#97faff" stroke-width="1.5"/>
+ <g class="device">
+  <g transform="matrix(1 .14 0 1 295 35)">
+   <rect x="7" y="-3" width="106" height="174" rx="20" fill="url(#pedestal)" stroke="#5ee7ea"/>
+   <rect width="106" height="174" rx="20" fill="url(#pane)" stroke="url(#edge)" stroke-width="2"/>
+   <rect x="6" y="6" width="94" height="162" rx="15" fill="#07243d" stroke="#417bb3"/>
+   <rect x="6" y="6" width="94" height="162" rx="15" fill="url(#glass)"/>
+   <path d="M41 15H61" stroke="#052241" stroke-width="6" stroke-linecap="round"/>
+   <circle cx="68" cy="15" r="2.6" fill="#031f36" stroke="#438bb4"/>
+   <ellipse cx="53" cy="86" rx="48" ry="60" fill="url(#halo)" opacity=".62"/>
+   <path class="glow" d="M20 69V57Q20 53 24 53H36M70 53H82Q86 53 86 57V69M86 103V115Q86 119 82 119H70M36 119H24Q20 119 20 115V103" stroke-width="2.5" stroke="#91fff6" stroke-linecap="round"/>
+   <g class="glow" transform="translate(34 67)"><path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></g>
+   <path d="M14 57H92" stroke="#cdffff" stroke-width="1.8" class="beam glow" stroke-linecap="round"/>
+   <path d="M37 160H69" stroke="#90ede7" stroke-width="3" stroke-linecap="round"/>
+   <path d="M7 101V23Q7 7 22 7H82Z" fill="#a2dfff" opacity=".06"/>
+  </g>
+ </g>
+</svg>
+</form>
+<div id="notice" role="alert"></div>
+<div id="success" role="status"></div><section class="card" id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
 <div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
-<button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺<span id="count"></span></h2><div id="shops" aria-live="polite"></div></section></main>
+<button id="again" type="button" hidden>重新打开登录窗口</button></section>
+<section class="card">
+ <h2>我的店铺<span id="count"></span></h2>
+ <div id="shops" aria-live="polite"><p class="empty">正在读取列表…</p></div>
+</section></main>
 <script>
+function shopRow(row){
+ const box=document.createElement('article');
+ box.dataset.state=row.status;
+ box.innerHTML='<span class="shop-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10 4.5 4H19.5L22 10a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0ZM4 13V21H20V13M10 21V15H14V21M9 4 7 10M15 4 17 10"/></svg></span><div class="identity"></div><span class="status"></span><div class="actions"></div>';
+ box.querySelector('.status').textContent=row.status==='ready'?'已绑定':row.status==='binding'?'绑定中':row.status==='retry'?'待重试':'待核';
+ return box;
+}
 window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
 window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 const $=id=>document.getElementById(id);
@@ -147,6 +372,7 @@ async function refresh(){
   if(!view&&$('screen').dataset.key){delete $('screen').dataset.key;$('screen').removeAttribute('src')}
   const retry=row?.status==='retry';
   $('window').hidden=!row||row.status==='ready';
+  document.body.classList.toggle('in-session',!$('window').hidden);
   $('again').hidden=!retry;$('viewer').hidden=$('tools').hidden=!view;
   $('guide').textContent=view?.scanOnly?'使用拼多多商家版 App 扫描下方二维码。当前窗口仅用于扫码，若已过期，请在本次登录结束后重新打开。':view?'用拼多多商家版 App 扫码。如二维码已失效，可点官方页面中的刷新。若未看到二维码，可切换完整页面选择扫码登录。':retry?'本次登录已结束。点下方按钮可重新打开官方页面。':row?.message||'';
   if(view&&!$('viewer').dataset.started){$('viewer').dataset.started='1';layout()}
@@ -155,19 +381,21 @@ async function refresh(){
   if(snapshot===previous&&!adding&&!removing.size)return;
   previous=adding||removing.size?'':snapshot;
   $('shops').replaceChildren();
-  if(!rows.length)$('shops').textContent='还没有绑定店铺，请添加第一家。';
+  if(!rows.length)$('shops').innerHTML='<p class="empty">还没有绑定店铺，请添加第一家。</p>';
   for(const r of rows){
-   const box=document.createElement('article'),label=document.createElement('strong'),hint=document.createElement('small');
-   label.textContent=r.label;hint.textContent=(r.mall?'店铺 ID '+r.mall+' · ':'')+(r.status==='ready'?'已绑定':r.message);box.append(label);
-   if(r.status==='ready'){const a=document.createElement('a');a.href='/desk?shop='+r.id;a.textContent='进入看板';const c=document.createElement('a');c.href='/desk?page=health&shop='+r.id;c.textContent='采集核验';box.append(a,c)}
-   if(['ready','retry'].includes(r.status)){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent=r.status==='ready'?'重新登录':'继续绑定';b.onclick=()=>start({id:r.id});box.append(b)}
+   const box=shopRow(r),actions=box.querySelector('.actions'),label=document.createElement('strong'),hint=document.createElement('small');
+   label.textContent=r.label;
+   hint.textContent=[r.mall?'店铺 ID '+r.mall:'',r.status==='ready'?'':r.message].filter(Boolean).join(' · ');
+   box.querySelector('.identity').append(label,hint);
+   if(r.status==='ready'){const a=document.createElement('a');a.href='/desk?shop='+r.id;a.textContent='进入看板';const c=document.createElement('a');c.href='/desk?page=health&shop='+r.id;c.textContent='采集核验';actions.append(a,c)}
+   if(['ready','retry'].includes(r.status)){const b=document.createElement('button');b.disabled=!!active||adding;b.textContent=r.status==='ready'?'重新登录':'继续绑定';b.onclick=()=>start({id:r.id});actions.append(b)}
    const remove=document.createElement('button');
    remove.type='button';remove.className='remove';remove.textContent='移除店铺';
    remove.setAttribute('aria-label','删除店铺：'+r.label);
    remove.disabled=r.status==='binding'||removing.has(r.id);
    if(r.status==='binding')remove.title='绑定结束后可删除';
    remove.onclick=()=>removeShop(r);
-   box.append(remove,hint);
+   actions.append(remove);
    if(r.alert){
     const details=document.createElement('details'),summary=document.createElement('summary'),info=document.createElement('p');
     summary.textContent='查看同步提示';info.textContent=r.alert;details.append(summary,info);box.append(details)

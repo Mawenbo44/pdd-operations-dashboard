@@ -29,6 +29,7 @@ window.DeskMotion = (() => {
       });
     }
     window.OrbitScene?.resume();
+    window.SectionArt?.resume();
   }
   toggle.onclick=()=>{
     saved=!saved;
@@ -67,11 +68,31 @@ window.DeskMotion = (() => {
   function layout(){
     const focus=chosen().length>0&&!state.noAccess;
     const home=focus&&state.page==='home';
+    const previous=body.dataset.section, report=body.dataset.report;
+    const changed=previous!==state.page||body.classList.contains('landing')!==home||
+      (report==='orderchecks')!==(state.tab==='orderchecks');
     body.dataset.section=state.page;
     body.dataset.report=state.tab;
     body.classList.toggle('landing',home);
     body.classList.toggle('wide-desk',focus&&(home||state.page==='compare'||state.tab==='orderchecks'));
-    document.querySelector('meta[name="theme-color"]').content=home?'#050e1b':'#ffffff';
+    window.SectionArt?.show(home?'':state.page,state.tab);
+    // Replaying only on navigation keeps the header steady while data refreshes.
+    if(!home&&!reduced()&&!document.hidden){
+      const entrance={duration:530,easing:'cubic-bezier(.16,.76,.2,1)'};
+      if(changed){
+        document.querySelector('#sectionArt canvas').animate?.([
+          {opacity:.22,transform:'translateX(3%) scale(1.11)'},
+          {opacity:1,transform:'none'}
+        ],{...entrance,duration:850});
+        document.querySelector('.section-heading').animate?.([
+          {opacity:.45,transform:'translateY(11px)'},{opacity:1,transform:'none'}
+        ],entrance);
+      }else if(report!==state.tab){
+        document.querySelector('#sectionPath span')?.animate?.([
+          {opacity:.25,transform:'translateX(-8px)'},{opacity:1,transform:'none'}
+        ],entrance);
+      }
+    }
     rail();
     for(const a of document.querySelectorAll('#quickNav a,#wordmark,.brand')){
       const page=a.dataset.quick||'home',tab=a.dataset.tab||'';
@@ -85,14 +106,5 @@ window.DeskMotion = (() => {
       };
     }
   }
-  function plot(canvas){
-    if(reduced()||!canvas.animate)return;
-    const a=canvas.animate([{clipPath:'inset(0 100% 0 0)'},{clipPath:'inset(0)'}],
-       {duration:760,easing:'cubic-bezier(.17,.75,.3,1)'});
-    const reveal=()=>a.finish();
-    const cleanup=()=>canvas.removeEventListener('pointermove',reveal);
-    canvas.addEventListener('pointermove',reveal,{once:true});
-    a.finished.then(cleanup,cleanup);
-  }
-  return {layout,route,cancel,rail,plot};
+  return {layout,route,cancel,rail};
 })();

@@ -17,7 +17,7 @@ WORK = ROOT / 'work'
 with patch.object(sys, 'path', [str(WORK), *sys.path]):
     from native_web import Gateway
 
-NEW = {'/desk/' + name for name in ('typography.css', 'surface.css', 'orbit.css', 'orbit.js', 'motion.js')}
+NEW = {'/desk/' + name for name in ('typography.css', 'surface.css', 'orbit.css', 'orbit.js', 'motion.js', 'scene.js')}
 SCENE = '/desk/atmosphere.css'
 
 

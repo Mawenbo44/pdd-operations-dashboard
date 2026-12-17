@@ -1,11 +1,11 @@
-.op-root #opArt {min-width:0;border-radius:6px;background:white;border:1px solid var(--line,#e5eaef);padding:clamp(14px,1.6vw,20px)}
+.op-root #opArt {min-width:0;border-radius:14px;background:var(--op-surface);border:1px solid var(--line);padding:clamp(15px,1.7vw,24px)}
 .ops-art {
-  --opa-green:var(--green,#007d72);
-  --opa-ink:var(--ink,#111c2c);
-  --opa-muted:var(--sub,#53667f);
-  --opa-line:var(--line,#e5eaef);
+  --opa-green:var(--green);
+  --opa-ink:var(--ink);
+  --opa-muted:var(--sub);
+  --opa-line:var(--line);
   color:var(--opa-ink);
-  background:white;
+  background:transparent;
   container:ops-art / inline-size;
   width:100%;
   min-width:0;
@@ -25,26 +25,35 @@
 .ops-art .opa-group {gap:6px}
 .ops-art label,.ops-art .opa-group>span {display:grid;gap:6px;min-width:0;font-weight:550;color:var(--opa-ink);font-size:14px}
 .ops-art .opa-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.ops-art input[type=text] {display:block;min-width:0;width:100%;height:40px;padding:8px 10px;background:white;color:var(--opa-ink);font:inherit;font-weight:400;border:1px solid #d4dee7;border-radius:6px}
-.ops-art input::placeholder {color:#687c93;font-size:13px}
-.ops-art button {display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;min-width:0;min-height:38px;padding:7px 11px;line-height:1.35;color:var(--opa-ink);font-size:14px;background:white;border:1px solid #d4dee7;border-radius:6px;cursor:pointer}
+.ops-art input[type=text] {display:block;min-width:0;width:100%;height:40px;padding:8px 10px;background:var(--op-bed);color:var(--opa-ink);font:inherit;font-weight:400;border:1px solid var(--op-rule);border-radius:6px}
+.ops-art input::placeholder {color:var(--mut);font-size:13px}
+.ops-art button {display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;min-width:0;min-height:38px;padding:7px 11px;line-height:1.35;color:var(--opa-ink);font-size:14px;background:var(--light);border:1px solid var(--op-rule);border-radius:6px;cursor:pointer}
 .ops-art button:disabled {opacity:.5;cursor:default}
-.ops-art button:not(:disabled):hover {border-color:#71b6a9;background:#f3faf8}
+.ops-art button:not(:disabled):hover {border-color:#42868c;background:#184155}
 .ops-art :is(button,input):focus-visible {outline:2px solid var(--opa-green);outline-offset:2px}
 .ops-art svg {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;flex:none}
-.ops-art .opa-stage {position:relative;aspect-ratio:1/1;width:100%;min-width:0;background:#fff;border-radius:6px}
-.ops-art .opa-stage.opa-over {outline:3px solid #57b09e;outline-offset:2px}
+.ops-art .opa-stage {position:relative;aspect-ratio:1/1;width:100%;min-width:0;background:var(--op-bed);border-radius:10px}
+.ops-art .opa-stage.opa-over {outline:3px solid var(--green);outline-offset:2px}
 .ops-art .opa-stage canvas,.ops-art button.opa-upload {width:100%;height:100%;position:absolute;inset:0;border-radius:6px}
 .ops-art .opa-stage canvas {display:block;border:1px solid var(--opa-line)}
-.ops-art button.opa-upload {display:flex;flex-direction:column;gap:7px;border:1.5px dashed #96c7c0;color:var(--opa-muted);background:#f7fbfc;padding:16px;text-align:center}
-.ops-art .opa-upload svg {width:36px;height:36px;color:var(--opa-green);stroke-width:1.4;margin-bottom:9px}
+.ops-art button.opa-upload {display:flex;flex-direction:column;gap:7px;border:1.5px dashed #38758c;color:var(--opa-muted);border-radius:10px;
+  background:radial-gradient(ellipse at 50% 38%,#126f793a,transparent 56%),var(--op-grid),var(--op-bed);
+  padding:16px;text-align:center}
+.ops-art .opa-upload svg {width:57px;height:57px;padding:14px;color:var(--opa-green);stroke-width:1.6;margin-bottom:9px;
+  background:#124655;border:1px solid #328085;box-shadow:0 0 0 7px #123f523d,0 0 30px #58fde026;border-radius:16px
+}
+.ops-art .opa-upload:before,.ops-art .opa-upload:after {
+  content:"";position:absolute;width:16px;height:16px;color:var(--blue);border:2px solid currentColor
+}
+.ops-art .opa-upload:before {top:12px;left:12px;border-width:2px 0 0 2px}
+.ops-art .opa-upload:after {right:12px;bottom:12px;border-width:0 2px 2px 0}
 .ops-art .opa-upload b {font-weight:600;color:var(--opa-green);font-size:16px}
 .ops-art .opa-upload small {font-size:12px}
 .ops-art .opa-replace,.ops-art .opa-themes,.ops-art .opa-fits {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .ops-art .opa-replace {justify-content:space-between}
 .ops-art .opa-themes button,.ops-art .opa-fits button {flex:1 1 auto;white-space:nowrap;padding-inline:7px}
-.ops-art button[aria-pressed=true] {color:#00635b;background:#e8f8f4;border-color:var(--opa-green);font-weight:600}
-.ops-art .opa-themes i {width:13px;height:13px;border-radius:50%;border:1px solid #112d3429;display:block}
+.ops-art button[aria-pressed=true] {color:var(--opa-green);background:var(--op-selected);border-color:var(--opa-green);font-weight:600}
+.ops-art .opa-themes i {width:13px;height:13px;border-radius:50%;border:1px solid #ffffff52;display:block}
 .ops-art [data-theme=pine] i {background:#07594d}
 .ops-art [data-theme=white] i {background:#fff}
 .ops-art [data-theme=oat] i {background:#ffe1af}
@@ -53,9 +62,9 @@
 .ops-art .opa-pan span {flex:none}
 .ops-art input[type=range] {min-width:0;flex:1;width:100%;padding:0;accent-color:var(--opa-green);margin:0;cursor:pointer;border:0;background:none}
 .ops-art .opa-message:empty {display:none}
-.ops-art .opa-message.opa-warning {color:var(--orange,#974803)}
-.ops-art button.opa-save {width:100%;background:var(--opa-green);color:white;border-color:var(--opa-green);font-weight:600;min-height:42px}
-.ops-art button.opa-save:not(:disabled):hover {background:#045d54;border-color:#045d54}
+.ops-art .opa-message.opa-warning {color:var(--orange)}
+.ops-art button.opa-save {width:100%;background:var(--opa-green);color:var(--night);border-color:var(--opa-green);font-weight:600;min-height:42px}
+.ops-art button.opa-save:not(:disabled):hover {background:#a4fff0;border-color:#a4fff0}
 @container ops-art (max-width:630px) {
   .ops-art .opa-grid {grid-template-columns:minmax(0,1fr);gap:20px}
   .ops-art .opa-stage {max-width:450px;justify-self:center}
@@ -70,7 +79,18 @@
 @media (max-width:630px) {
   .ops-art .opa-grid {grid-template-columns:minmax(0,1fr)}
 }
-.ops-art button.opa-upload:is(:hover,:focus-visible),.ops-art .opa-over button.opa-upload{background:#edf9f7;border-color:var(--opa-green)}
+.ops-art button.opa-upload:is(:hover,:focus-visible),.ops-art .opa-over button.opa-upload{
+  background:radial-gradient(ellipse at 50% 38%,#188e9555,transparent 62%),var(--op-grid),var(--op-bed);
+  border-color:var(--opa-green);box-shadow:inset 0 0 20px #4cefe71c
+}
+.ops-art .opa-tools{background:#07172766;border:1px solid var(--line);padding:14px;border-radius:10px}
+.ops-art .opa-note{line-height:1.65}
+.ops-art .opa-group>span,.ops-art .opa-fields label{font-size:13px;color:var(--sub)}
+@container ops-art (max-width:370px) {
+ .ops-art .opa-tools{padding:0;background:none;border:0}
+ .ops-art .opa-stage button.opa-upload{gap:4px}
+ .ops-art .opa-upload svg{height:41px;width:41px;padding:8px}
+}
 .ops-art input[type=text]:focus{border-color:var(--opa-green)}
 @media(prefers-reduced-motion:no-preference){
  html:not(.still) .ops-art :is(button.opa-upload svg,.opa-themes i){transition:transform .2s cubic-bezier(.2,.7,.2,1)}

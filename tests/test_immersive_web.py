@@ -116,7 +116,45 @@ class ImmersiveWeb(unittest.TestCase):
         p.locator(target.get(page, '#body')).first.wait_for(state='attached')
         self.assertNotRegex(p.locator('#view').inner_text(),
                             '明细未加载完整|暂时无法打开工作台|经营分析暂不可用|NaN|undefined|Infinity')
+        art = p.locator('#sectionArt')
+        if page == 'home':
+            self.assertFalse(art.is_visible())
+        else:
+            self.assertEqual(art.get_attribute('data-scene'), 'orderchecks' if tab == 'orderchecks' else page)
+            self.assertTrue(art.locator('canvas').is_visible())
         self.fits()
+
+    def test_report_header_respects_motion_and_keeps_a_static_picture(self):
+        p = self.p
+        p.set_viewport_size(dict(width=375, height=812))
+        p.emulate_media(reduced_motion='reduce')
+        self.open('sales', both=True)
+        self.ready('sales', 'dailySales')
+        # Compare the painted pixels in the browser. The illustration is independent
+        # of chart data, and reduced motion should stop it without leaving a blank panel.
+        p.evaluate("""() => {
+            const canvas=document.querySelector('#sectionArt canvas');
+            window.picture=()=>canvas.toDataURL();
+            window.pausedFrame=picture();
+        }""")
+        self.assertTrue(p.evaluate("""() => {
+            const c=document.querySelector('#sectionArt canvas');
+            return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0)
+        }"""))
+        p.wait_for_timeout(180)
+        self.assertTrue(p.evaluate('picture() === pausedFrame'))
+        p.emulate_media(reduced_motion='no-preference')
+        p.wait_for_function('() => picture() !== pausedFrame', timeout=5000)
+        p.locator('#motionToggle').click()
+        p.locator('html.still').wait_for(state='attached')
+        self.navigate('products')
+        self.ready('products', 'top')
+        self.assertTrue(p.evaluate('picture() !== pausedFrame'))
+        p.evaluate('() => { window.pausedFrame=picture() }')
+        p.wait_for_timeout(180)
+        self.assertTrue(p.evaluate('picture() === pausedFrame'))
+        self.assertEqual(p.locator('#toolbar').evaluate(
+            "el => el.getAnimations({subtree:true}).filter(a=>a.playState==='running').length"), 0)
 
     def test_every_workspace_page_and_report_tab(self):
         p = self.p
@@ -199,6 +237,12 @@ class ImmersiveWeb(unittest.TestCase):
         self.ready('compare', 'comparison')
         trend, chart = p.locator('#trend'), p.locator('#chart')
         self.assertEqual(trend.input_value(), 'periodGmv')
+        self.assertEqual(chart.locator('.plot-day').count(), 30)
+        self.assertEqual(chart.locator('.plot-bar').count(), 60)
+        current, previous = chart.locator('.plot-day').first.locator('.plot-bar').evaluate_all(
+            'bars=>bars.map(b=>b.getBoundingClientRect().toJSON())')
+        self.assertLess(current['right'], previous['left'])
+        self.assertAlmostEqual(current['height'], previous['height'] * 2, delta=.1)
         self.assertIn('¥120.00', p.locator('#chartTotal').inner_text())
         self.assertIn('+100.00%', p.locator('#chartTotal').inner_text())
         chart.press('ArrowRight')
@@ -216,6 +260,7 @@ class ImmersiveWeb(unittest.TestCase):
         self.assertEqual(trend.input_value(), 'income')
         trend.select_option('periodGmv')
         self.assertEqual(p.locator('#chartTotal').inner_text(), '待补齐')
+        self.assertEqual(chart.locator('.plot-day').nth(1).locator('.plot-bar').count(), 1)
         chart.press('ArrowRight')
         chart.press('ArrowRight')
         self.assertIn('—', p.locator('#tip').inner_text())

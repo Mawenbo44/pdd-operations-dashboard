@@ -96,43 +96,41 @@
       const note=first?'只有一个有效采集日，暂不判断趋势。':explanation;
       return `<div class="oi-nochart"><b>${esc(headline)}</b><span>${esc(note)}</span></div>`;
     }
-    const start=points[0].time,end=points.at(-1).time;
-    const values=valid.map(p=>p.v);
-    let low=Math.min(...values),high=Math.max(...values);
-    if(metric==='delta'){low=Math.min(0,low);high=Math.max(0,high)}
-    if(low===high){
-      const pad=Math.max(1,Math.round(Math.abs(low)*.05));
-      low=Math.max(0,low-pad);high+=pad;
-    }
+    // Every calendar day owns one slot, including gaps and estimates we cannot plot.
+    const start=points[0].time,day=86400000,days=1+(points.at(-1).time-start)/day;
+    const center=time=>100*((time-start)/day+.5)/days;
+    const values=valid.map(p=>p.v),minimum=Math.min(0,...values),maximum=Math.max(0,...values);
+    // Use whole cents or units for tick marks. Signed deltas extend below the same zero.
+    const target=Math.max(1,(maximum-minimum)/4);
+    const power=10**Math.floor(Math.log10(target));
+    const step=Math.ceil(power*[1,2,2.5,5,10].find(n=>power*n>=target));
+    const low=Math.floor(minimum/step),high=minimum===maximum?1:Math.ceil(maximum/step);
+    const scale=100/(high-low),baseline=high*scale;
     const heading=metric==='price'?money:inlineNumber;
-    const left=p=>end===start?50:(p.time-start)/(end-start)*100;
-    const top=v=>100-(v-low)/(high-low)*100;
-    const x=p=>left(p)*10,y=p=>top(p.v)*2;
-    // Never join across a missing day, a cumulative lower bound or an unknown amount.
-    let previous=null,segments='',dots='',area='';
-    for(const p of valid){
-      if(previous&&p.time-previous.time===86400000){
-        segments+=`<line x1="${x(previous)}" y1="${y(previous)}" x2="${x(p)}" y2="${y(p)}"/>`;
-        // Shade only measured intervals. A signed delta has no bottom baseline.
-        if(metric!=='delta')area+=`M${x(previous)} 200V${y(previous)}L${x(p)} ${y(p)}V200Z`;
-      }
-      dots+=`<line class="oi-dot" x1="${x(p)}" y1="${y(p)}" x2="${x(p)}" y2="${y(p)}"/>`;
-      previous=p;
-    }
+    const labels=Array.from({length:high-low+1},(_,i)=>`<span>${esc(heading((high-i)*step))}</span>`).join('');
+    const rules=Array.from({length:high-low+1},(_,i)=>
+      `<i class="oi-rule${i===high?' oi-baseline':''}" style="top:${i*scale}%"></i>`).join('');
+    const ticks=Math.min(5,days);
+    const axis=Array.from({length:ticks},(_,i)=>{
+      const time=start+Math.round((days-1)*i/(ticks-1))*day;
+      return `<span style="--oi-position:${center(time)}%">${new Date(time).toISOString().slice(5,10)}</span>`;
+    }).join('');
     const current=valid.at(-1);
-    const fill=area?`<defs><linearGradient id="oiPlotWash" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="200">
-      <stop stop-color="#12b6a7" stop-opacity=".3"/><stop offset="1" stop-color="#12b6a7" stop-opacity=".015"/>
-      </linearGradient></defs><path d="${area}" fill="url(#oiPlotWash)"/>`:'';
-    const labels=[high,(high+low)/2,low].map((v,i)=>i===1&&high-low<2?'':
-      `<span style="top:${50*i}%">${esc(heading(v))}</span>`).join('');
+    const columns=valid.map((p,i)=>{
+      const height=Math.abs(p.v)/step*scale;
+      const tone=p.v<0?' oi-negative':p.v===0?' oi-zero':'';
+      const anchor=p.v>0?'bottom:'+(100-baseline):'top:'+baseline;
+      return `<i class="oi-column${tone}${p===current?' oi-focus':''}" data-day="${esc(p.day)}"
+        style="left:${center(p.time)}%;${anchor}%;height:${height}%;--oi-delay:${Math.min(160,i*18)}ms"></i>`;
+    }).join('');
     return `<div class="oi-graph"><output aria-live="polite">${esc(current.day+'  '+current.shown)}</output>
       <div class="oi-plot"><div class="oi-labels">${labels}</div>
       <div class="oi-drawing" tabindex="0" role="slider" aria-label="${esc(name)}采集点" aria-valuemin="1" aria-valuemax="${valid.length}" aria-valuenow="${valid.length}" aria-valuetext="${esc(current.day+' '+current.shown)}">
-        <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">${fill}${segments}${dots}</svg>
-        <i class="oi-guide" aria-hidden="true" style="left:${left(current)}%"></i>
-        <i class="oi-focus" style="left:${left(current)}%;top:${top(current.v)}%"></i>
-        <div class="oi-axis"><span>${esc(points[0].day.slice(5))}</span><span>${esc(points.at(-1).day.slice(5))}</span></div>
-      </div></div><small>${valid.length} 个采集日 · ${esc(explanation)}缺日不连线。</small></div>`;
+        <div class="oi-columns" aria-hidden="true" style="--oi-width:${72/days}%">
+          ${rules}<i class="oi-guide" style="left:${center(current.time)}%"></i>${columns}
+        </div>
+        <div class="oi-axis" aria-hidden="true">${axis}</div>
+      </div></div><small>${valid.length} 个采集日 · ${esc(explanation)}${valid.length<days?'缺日留空。':''}</small></div>`;
   }
   function daily(t){
     const observations=dayPoints(t).reverse();
@@ -347,28 +345,28 @@
   function bindGraph(parent,t,metric){
     const plot=parent.querySelector('.oi-drawing');
     if(!plot)return;
-    const all=graphSeries(t,metric),points=all.filter(p=>known(p.v));
-    const start=all[0].time,end=all.at(-1).time;
-    const dots=plot.querySelectorAll('.oi-dot'),marker=plot.querySelector('.oi-focus');
+    const points=graphSeries(t,metric).filter(p=>known(p.v));
+    const columns=plot.querySelectorAll('.oi-column');
+    const centers=Array.from(columns,c=>parseFloat(c.style.left));
     const guide=plot.querySelector('.oi-guide');
     let index=points.length-1;
     function select(i){
       if(i<0||i>=points.length||i===index)return;
+      columns[index].classList.remove('oi-focus');
       index=i;
       const p=points[i],label=p.day+'  '+p.shown;
       parent.querySelector('output').textContent=label;
-      marker.style.left=Number(dots[i].getAttribute('x1'))/10+'%';
-      guide.style.left=marker.style.left;
-      marker.style.top=Number(dots[i].getAttribute('y1'))/2+'%';
+      columns[i].classList.add('oi-focus');
+      guide.style.left=columns[i].style.left;
       plot.setAttribute('aria-valuenow',String(i+1));
       plot.setAttribute('aria-valuetext',label);
     }
     function pointer(e){
       const rect=plot.getBoundingClientRect();
       if(!rect.width)return;
-      const pick=start+(end-start)*(e.clientX-rect.left)/rect.width;
-      const dist=i=>Math.abs(points[i].time-pick);
-      select(points.reduce((best,_,i)=>dist(i)<dist(best)?i:best,0));
+      const pick=100*(e.clientX-rect.left)/rect.width;
+      const dist=i=>Math.abs(centers[i]-pick);
+      select(centers.reduce((best,_,i)=>dist(i)<dist(best)?i:best,0));
     }
     plot.onpointerdown=pointer;
     plot.onpointermove=pointer;

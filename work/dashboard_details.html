@@ -11,203 +11,314 @@
   addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
 })()
 </script>
+<meta name="theme-color" content="#050e1c">
 <style>
-:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
-*{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
-main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
-main{padding-bottom:48px}
+:root{
+  color-scheme:dark;--ink:#edf7ff;--muted:#acc2d8;--line:#24415a;--jade:#79f6dc;--ice:#77cfff;
+  --bg:#050e1c;--pane:#0b1d31;--coral:#ff9686;--warm:#ffc580;
+  --pad:clamp(15px,4.6vw,84px);--ease:cubic-bezier(.19,.75,.18,1);
+  --glass:linear-gradient(122deg,#0e253ccc,#0b1d31eb 65%,#09192cfa);
+}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#37607c transparent}
+body{margin:0;min-height:100vh;color:var(--ink);background:radial-gradient(ellipse 80% 530px at 64% 0,#0c253f,transparent),var(--bg);font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,.masthead,.ledger-body,.ledger-top{max-width:1600px;margin:auto;padding:0 var(--pad)}
+main,.ledger-body{padding-bottom:42px}
 h1,h2,p{margin:0;overflow-wrap:anywhere}
-h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
-h2{font-size:19px;line-height:1.45}
+h1{font-size:clamp(22px,2vw,30px);line-height:1.35;letter-spacing:-.035em}
+h2{font-size:18px;line-height:1.45;font-weight:650}
 p,small,.note{color:var(--muted);font-size:14px}
-[hidden]{display:none!important}
-a{color:var(--jade);text-decoration:none}
-a:hover{text-decoration:underline;text-underline-offset:4px}
-button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
+[hidden],.hidden,.mobile-only{display:none!important}
+a{color:var(--jade);text-decoration:none;transition:color .2s}
+a:hover{color:#bcfff2;text-decoration:underline;text-underline-offset:4px}
+button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:#0b1f34;padding:9px 13px;border:1px solid #31516c;border-radius:8px;line-height:1.45;transition:color .2s,background-color .2s,border-color .2s,box-shadow .24s,transform .22s var(--ease)}
+input::placeholder{color:#8aabc8}
 button,select{cursor:pointer}
 button{font-weight:550}
-button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
-@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
-button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
-button.primary:enabled:hover{background:#00675f}
+button:hover:enabled,input:focus,select:focus{background:#102f46;border-color:#55a5ba;box-shadow:0 0 0 3px #50c8f60d}
+.primary{font-weight:650;color:#052834;border-color:transparent;background:linear-gradient(116deg,#95fae3,#56e3d1);box-shadow:inset 0 1px #cafff150,0 6px 20px #14f3cd12}
+button.primary:hover:enabled,a.primary:hover{color:#052834;background:#a2ffed;border-color:transparent;box-shadow:0 5px 24px #50f3d738;text-decoration:none}
 button:disabled{opacity:.55;cursor:default}
-:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
-.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
-.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
-.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
-.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
+:focus-visible{outline:2px solid var(--ice);outline-offset:3px}
+::selection{background:#23798a;color:white}
+.masthead{display:flex;align-items:center;gap:clamp(14px,2.6vw,42px);border-bottom:1px solid #21394f;min-height:72px;overflow:auto;white-space:nowrap;background:#050e1cba}
+.brand{display:inline-flex;align-items:center;gap:9px;margin-right:clamp(0px,1.2vw,20px);font-size:24px;line-height:1.2;font-weight:700;letter-spacing:-.02em}
+.brand svg{width:34px;height:35px;transition:transform .4s var(--ease)}
+.masthead>a{color:var(--muted);font-weight:500;position:relative;display:flex;align-items:center;align-self:stretch;gap:6px;transition:color .18s}
 .masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
-.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
+.masthead>a::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);box-shadow:0 0 15px #4cfbe8aa;transform:scaleX(0);transition:transform .3s var(--ease)}
 .masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
-@media(max-width:760px){
-  .masthead{min-height:66px;font-size:14px}
-  .brand{font-size:21px;gap:7px}
-  .brand svg{width:29px;height:29px}
-  h1{margin:23px 0 16px}
-  input,select{font-size:16px}
-}
-@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
-@keyframes reveal{from{opacity:.3}}
-
-.scroll{max-width:100%;overflow:auto;max-height:480px}
-table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap;text-align:left}
-td,th{padding:11px 14px;border-bottom:1px solid var(--line)}
-th{position:sticky;top:0;background:#f5f8fb;color:#425771;font-weight:600;z-index:2}
-td{background:white}
-tr:hover td{background:#f4fbfa}
-@media(max-width:760px){td,th{padding:10px}}
-
-/* The horizon is decorative. Keep it behind the figures and controls. */
-.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
-.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
-.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
-.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
-.horizon p,.horizon small{color:#c7dbe9}
-.horizon a.primary{color:#05332f;text-shadow:none;background:#91f5df;border:0;padding:10px 17px;border-radius:7px;font-weight:600;transition:background-color .18s,transform .18s}
-.horizon a.primary:hover{background:#b6ffed;text-decoration:none}
-.horizon :focus-visible{outline-color:#9afae8}
-@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
-
-/* Multi-shop and standalone snapshots */
-.wrap{padding-top:24px}
-.wrap header,.section-head,.pager,.blue-sync-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px}
-.wrap header{padding-bottom:20px;border-bottom:1px solid var(--line)}
-.wrap header>div{min-width:0}
-.wrap header h1{margin:8px 0}
-.wrap header button,.wrap header a{display:inline-block;margin-top:6px}
-.wrap header+p,.meta{margin:12px 0}
+#ledger-shops-link{margin-left:auto}
 .meta,.hint,.ledger-stamp,.ledger-chart-hint{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
-.eyebrow{color:var(--jade);letter-spacing:2px;font-size:12px;font-weight:600}
-.filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:18px 0 24px}
-.filters label{display:flex;flex-direction:column;gap:5px;color:var(--muted);font-size:13px;max-width:100%}
-.filters input,.filters select{color:var(--ink);font-size:15px}
-.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin:18px 0 26px;gap:20px}
-.kpi{padding:6px 0}
-.kpi b{display:block;font-size:clamp(22px,1.9vw,30px);letter-spacing:-.02em;overflow-wrap:anywhere}
-.kpi span{font-size:13px;color:var(--muted)}
-.panel,.ledger-card{border-top:1px solid var(--line);padding:22px 0;margin-bottom:12px}
+.icon{width:19px;height:19px;vertical-align:-3px;margin-right:8px;fill:none;stroke:var(--ice);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.masthead .icon{margin-right:0;stroke:currentColor}
+.panel,.ledger-card,.filters,.coverage article,.kpis{border:1px solid var(--line);border-radius:16px;background:var(--glass);box-shadow:inset 0 1px #9adeff06,0 12px 35px #00081122}
+.panel,.ledger-card{padding:clamp(18px,1.7vw,27px);margin-bottom:18px;min-width:0;transition:border-color .32s}
+.panel:hover,.ledger-card:hover{border-color:#366286}
+.section-head,.pager,.blue-sync-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px}
 .section-head{margin-bottom:16px}
+
+/* The same decorative sky travels with the report, including file:// snapshots. */
+.horizon{--dx:0px;--dy:0px;isolation:isolate;position:relative;overflow:hidden;border:1px solid #245370;border-radius:17px;background:radial-gradient(ellipse 55% 120% at 80% 18%,#103654,transparent),linear-gradient(132deg,#0c263e,#061326 64%);box-shadow:inset 0 1px #78e0ff0f,0 12px 48px #0008113d}
+.horizon::after{content:"";z-index:-1;position:absolute;inset:0;pointer-events:none;background:linear-gradient(95deg,#08192b 1%,#091b2de8 26%,#08192b55 53%,transparent 68%)}
+#atlas{position:absolute;pointer-events:none;z-index:-2;top:0;right:-12%;width:88%;height:100%;overflow:visible;transition:transform .9s var(--ease)}
+.orbit-flight{stroke-dasharray:4 96;animation:orbit 14s linear infinite}
+.orbit-reverse{animation-direction:reverse;animation-duration:19s}
+.beacon{transform-box:fill-box;transform-origin:center;animation:beacon 4s ease-in-out infinite}
+#atlas .halo{animation:breathe 7s ease-in-out infinite}
+#atlas .scan{transform-origin:0 0;animation:scan 95s linear infinite}
+#atlas.paused *{animation-play-state:paused}
+@keyframes orbit{to{stroke-dashoffset:-100}}
+@keyframes scan{to{transform:rotate(360deg)}}
+@keyframes beacon{0%,100%{opacity:.4;transform:scale(.75)}50%{opacity:1;transform:scale(1.12)}}
+@keyframes breathe{50%{opacity:.7}}
+
+/* Generated report */
+.wrap{padding-top:24px}
+.report-nav{display:flex;align-items:center;gap:10px 24px;flex-wrap:wrap;padding:0 0 19px}
+.report-nav a{font-size:14px;color:var(--muted)}
+.report-nav a:hover{color:var(--jade)}
+.report-actions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto;align-items:center}
+.report-hero{padding:clamp(23px,2.7vw,44px) clamp(22px,3.1vw,52px) 24px}
+.report-hero #atlas{width:52%;height:152%;top:-18%;right:-2%}
+.report-hero::after{background:linear-gradient(90deg,#0a2239,#0a1d32bb 37%,transparent 66%)}
+.eyebrow{display:flex;align-items:center;gap:10px;letter-spacing:2px;color:var(--jade);font-size:12px;font-weight:650}
+.eyebrow::before{content:"";width:26px;height:2px;background:var(--jade);box-shadow:0 0 12px #6affdc66}
+.report-hero h1{font-size:clamp(32px,3.2vw,50px);margin:10px 0;max-width:64%}
+.meta{color:#c6ddf3}
+#sync-status:not(:empty){display:block;font-size:14px;color:var(--jade);margin-top:6px;overflow-wrap:anywhere}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-top:32px;padding:18px 0;gap:0;background:linear-gradient(110deg,#0d253ce0,#0c2036cc);backdrop-filter:blur(15px);border-color:#80e0fd30}
+.kpi{padding:0 clamp(12px,2vw,32px);display:flex;flex-direction:column-reverse;justify-content:end;gap:5px;border-left:1px solid #9ddaff32;min-width:0}
+.kpi:first-child{border:0}
+.kpi b{font-size:clamp(22px,2vw,32px);font-weight:600;line-height:1.25;letter-spacing:-.02em;overflow-wrap:anywhere}
+.kpi:nth-child(2) b{color:var(--jade)}
+.kpi span{font-size:14px;color:#bfd5e8}
+.wrap header+p{margin:15px 0 9px}
+.filters{display:flex;flex-wrap:wrap;align-items:end;gap:11px;padding:15px 19px 18px;margin:16px 0 18px}
+.filters label{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:13px;max-width:100%;min-width:0}
+.filters input,.filters select{color:var(--ink);font-size:15px}
+.filters #shop{max-width:240px}
+.filters label:has(#search){flex:1 1 210px}
+.filters input,.filters select,.ledger-top input,.ledger-top select{background-color:#07172a}
+#export{margin-left:auto}
+.comparison-grid{display:grid;gap:18px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#summary{max-height:301px}
+.scroll,.ledger-table{max-width:100%;overflow:auto;max-height:480px;border-radius:9px}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap;text-align:left}
+td,th{padding:12px 14px;border-bottom:1px solid #1e394f}
+th{position:sticky;top:0;background:#132f49;color:#c2dcef;font-weight:550;z-index:2}
 th button{padding:0;background:transparent;border:0;white-space:nowrap}
-th button:enabled:hover{color:var(--jade)}
+th button:enabled:hover{color:var(--jade);box-shadow:none}
+td{background-color:#06172940;transition:background-color .2s}
+tbody tr:nth-child(even) td{background-color:#193b560f}
+tbody tr:hover td{background-color:#16435a80}
 td.num{text-align:right}
+#summary :is(th,td){padding:11px 10px}
+#summary td:nth-child(2){color:var(--jade);font-weight:550}
+#summary th:not(:first-child),#summary td:last-child{text-align:right}
 .name{max-width:290px;white-space:normal;min-width:130px;overflow-wrap:anywhere}
-.tabs{display:flex;gap:8px;overflow:auto;margin:18px 0 0;padding-bottom:16px}
-.tab{white-space:nowrap;border:0;color:#425771}
-.tab.active,.tab.active:enabled:hover{background:#def5f0;color:#006b62}
-.hidden{display:none!important}
-.empty{padding:40px 20px;text-align:center;color:var(--muted);white-space:normal}
-.notice:not(:empty),.error{padding:12px 15px;margin:14px 0;border-radius:6px;font-size:14px}
-.notice:not(:empty){color:#475b74;background:#f4f7fb}
-.status{display:inline-block;padding:3px 8px;border-radius:5px;font-size:12px;background:#edfaf6;color:var(--jade)}
-.status.warn,#checks.needs-work{background:#fff7ea;color:#854318}
-.status.fail,.error{background:#fff4f1;color:#a4432e}
-.coverage{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:16px;margin-top:18px}
-.coverage article{border-top:1px solid var(--line);padding:14px 0;min-width:0;overflow-wrap:anywhere}
-.coverage article b{display:block;margin-bottom:6px}
-.coverage p{margin:4px 0;font-size:13px}
-#chart{overflow-x:auto}
-.chart{width:100%;min-width:600px;height:auto;display:block}
-.chart text{fill:var(--muted);font-size:12px}
-.chart circle{cursor:pointer;fill:var(--jade);transition:r .18s}
-.chart circle:is(:hover,:focus-visible){r:6;fill:#16b29f}
+.tabs{display:flex;gap:6px;overflow:auto;margin:18px 0 0;padding:2px 0 14px}
+.tab{white-space:nowrap;border:1px solid transparent;color:var(--muted);background:transparent}
+.tab.active,.tab.active:enabled:hover{background:#154049;color:var(--jade);border-color:#2a646e}
+.empty{padding:38px 18px;text-align:center;color:var(--muted);white-space:normal}
+.notice:not(:empty),.error{padding:12px 15px;margin:14px 0;border-radius:8px;font-size:14px}
+.notice:not(:empty){color:#bfdaf0;background:#153149}
+.status{display:inline-block;padding:3px 8px;border-radius:5px;font-size:12px;background:#11403e;color:var(--jade)}
+.status.warn,#checks.needs-work{background:#332a20;color:var(--warm)}
+.status.fail,.error{background:#492733;color:var(--coral)}
+.coverage{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:14px;margin-top:18px}
+.coverage article{border-radius:11px;padding:16px;min-width:0;overflow-wrap:anywhere;transition:border-color .25s}
+.coverage article:hover{border-color:#4078a2}
+.coverage article b{display:block;margin-bottom:8px}
+.coverage p{margin:6px 0;font-size:13px;line-height:1.75}
 .pager{margin-top:14px;justify-content:end;font-size:14px}
 footer{border-top:1px solid var(--line);margin-top:24px;padding:16px 0;color:var(--muted);font-size:13px}
 details{white-space:normal;max-width:430px}
-summary{cursor:pointer;font-weight:550;color:var(--jade)}
+summary{cursor:pointer;font-weight:550;color:var(--jade);list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";display:inline-block;width:7px;height:7px;vertical-align:2px;margin:0 11px 0 2px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(-45deg);transition:transform .22s}
+details[open]>summary::before{transform:rotate(45deg)}
 details pre{max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap}
-details[open]>:not(summary),.error{animation:rise .22s var(--ease)}
 #quick-preview,#checks{max-width:none}
-#checks{margin:0 0 20px;padding:12px 16px;background:#edfaf6;border-radius:7px}
+#quick-preview summary{font-size:14px}
+#checks{margin:0 0 18px;padding:13px 18px;background:#0c3034;border-radius:10px}
 #checks.needs-work summary{color:inherit}
-#checks .scroll{max-height:310px;margin:12px 0}
+#checks .scroll,#quick-list:not(:empty){max-height:310px;margin:12px 0}
 #checks td:last-child{min-width:140px;white-space:normal}
 #details{margin-top:12px}
-.tab.active,#coverage{animation:reveal .24s var(--ease)}
-.mobile-only{display:none}
 
-/* Logged-in single-shop workspace */
+/* Common chart surface */
+.report-columns{display:flex;align-items:start;min-width:0}
+.report-columns .empty{flex:1}
+.column-axis{flex:none}
+.column-scroll{min-width:0;overflow-x:auto;overscroll-behavior-inline:contain}
+.report-columns svg{display:block;font-size:12px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.column-grid{stroke:#2e4f6a;stroke-dasharray:3 4}
+.column-baseline{stroke:#7097b6;stroke-width:1.25}
+.column-slot[data-day]{cursor:pointer}
+.column-hit{fill:transparent;transition:fill .16s}
+.column-slot:is(:hover,:focus) .column-hit{fill:#77cfff14}
+.column-slot:focus-visible{outline:none}
+.column-slot:focus-visible .column-hit{stroke:var(--jade);stroke-width:1.5}
+.column-bar{transform-box:fill-box;transform-origin:center bottom;animation:bar .48s var(--ease)}
+.column-bar.negative{transform-origin:center top}
+.column-slot:is(:hover,:focus) .column-bar{filter:brightness(1.22) drop-shadow(0 0 6px #69fff750)}
+.column-value{font-weight:600;fill:var(--ink)}
+.column-zero,.column-missing{font-size:13px;font-weight:700;paint-order:stroke;stroke:var(--pane);stroke-width:4px;fill:var(--jade)}
+.column-missing{fill:#bbcee3}
+.column-caption{display:flex;justify-content:space-between;align-items:baseline;gap:4px 18px;flex-wrap:wrap;margin-top:9px}
+
+/* Single-shop workspace */
 .ledger-on>nav[aria-label="店铺导航"]{display:none}
-.ledger-on .wrap>header,.ledger-on .wrap>header+p,.ledger-on .wrap>footer,.ledger-on .wrap>#kpis,.ledger-on .wrap>.panel:has(#chart,.scroll#summary),.ledger-on .wrap>#quick-preview{display:none}
+.ledger-on .wrap>header,.ledger-on .wrap>header+p,.ledger-on .wrap>footer,.ledger-on .comparison-grid,.ledger-on .wrap>#quick-preview{display:none}
 .ledger-on .wrap:not(.sync-view) .panel:has(#coverage),.ledger-on .wrap:not(.sync-view) #checks{display:none}
 .ledger-on .wrap.sync-view>:is(.filters,.tabs,.panel:not(:has(#coverage))){display:none}
 .ledger-on .filters label:has(#start,#end,#shop),.ledger-on .filters #all-dates{display:none}
 .ledger-on .wrap{padding-top:0}
+.ledger-on .filters{margin-top:0}
 .blue-sync-actions{justify-content:start;margin-top:12px}
-.ledger-body,.ledger-top{max-width:1500px;margin:auto;padding:0 var(--pad)}
-.ledger-icon{width:20px;height:20px;flex:none}
-.ledger-top,.ledger-heading,.ledger-dates{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.ledger-top{padding-block:22px 14px}
-.ledger-top select{width:min(28vw,450px)}
-.ledger-top button:disabled svg{animation:refresh .8s var(--ease)}
-@keyframes refresh{to{transform:rotate(360deg)}}
-.ledger-top button{display:inline-flex;align-items:center;gap:8px;margin-left:auto;white-space:nowrap}
-.ledger-heading{justify-content:space-between;margin:14px 0 24px}
-.ledger-heading h1,.blue-section-title{margin:0}
-.ledger-body,.wrap{animation:rise .34s var(--ease)}
-.ledger-pair{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:clamp(26px,4vw,65px);align-items:start;margin-bottom:20px}
+.ledger-icon{width:18px;height:18px;flex:none}
+.ledger-top,.ledger-dates{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ledger-top{padding-block:22px;isolation:isolate;position:relative;overflow:hidden}
+.ledger-top #atlas{width:440px;height:290px;left:clamp(114px,12vw,230px);top:-46px;opacity:.6;mask-image:linear-gradient(180deg,#0005 16%,black 33%,transparent 54%)}
+.ledger-top select{width:min(20vw,310px)}
+.ledger-top button:disabled svg{animation:refresh 1.4s linear infinite}
+.ledger-top button{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.ledger-heading{flex:1 1 210px;min-width:0}
+.ledger-heading h1{margin:0 0 3px;font-size:23px}
+.ledger-heading #blue-title:not([hidden])+h1{display:none}
+.ledger-pair{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px;align-items:stretch}
 .ledger-card h2{margin-bottom:14px}
-.ledger-hero{display:flex;flex-direction:column;align-items:start;min-height:290px;border:0;padding:clamp(20px,2.6vw,38px);overflow-wrap:anywhere}
-.ledger-hero h2{font-size:17px;font-weight:550;margin:0}
-.ledger-total{font-size:clamp(33px,3.5vw,54px);line-height:1.18;letter-spacing:-.035em;margin:18px 0 24px;max-width:100%}
-#ledger-turnover{margin-bottom:12px;max-width:100%}
-.ledger-hero p{border-top:1px solid #e5eaef47;width:100%;padding-top:12px;margin:auto 0 18px}
+.ledger-hero{display:flex;flex-direction:column;align-items:start;min-height:365px;padding:clamp(24px,2.9vw,48px);overflow-wrap:anywhere;text-shadow:0 2px 10px #031020}
+.ledger-hero h2{font-size:17px;font-weight:550;margin:0;color:#d3e9fa}
+.ledger-total{font-size:clamp(36px,4vw,68px);line-height:1.18;letter-spacing:-.035em;margin:14px 0 20px;max-width:100%;font-weight:600}
+.ledger-total.loss{color:var(--coral)}
+#ledger-turnover{font-size:16px;margin-bottom:16px;max-width:68%;color:#adf9ea}
+.ledger-hero p{max-width:62%;margin:auto 0 19px;color:#c6ddf0}
+.ledger-hero a{padding:10px 17px;border-radius:8px;text-shadow:none;transition:box-shadow .2s,transform .25s var(--ease)}
+.ledger-hero a::after{content:"›";display:inline-block;font-size:20px;line-height:1;margin-left:14px;transition:transform .22s var(--ease)}
 .ledger-break{margin:0}
-.ledger-break>div{display:flex;justify-content:space-between;border-top:1px solid var(--line);gap:10px;align-items:baseline;padding:7px 0}
-.ledger-break dd{margin:0;font-weight:600;text-align:right;overflow-wrap:anywhere}
-.ledger-break dt{color:#425771}
-.ledger-break .deduction dd{color:#b04a3b}
-.blue-bridge{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:12px 0 15px;text-align:center}
-.blue-bridge div>div{height:68px;position:relative;border-bottom:1px solid var(--line)}
-.blue-bridge i{display:block;position:absolute;left:15%;width:70%;min-height:2px;background:var(--jade);border-radius:3px 3px 0 0;transform-origin:bottom;animation:bar .46s var(--ease)}
-.blue-bridge .out{background:#db7666;transform-origin:top}
+.ledger-break>div{display:flex;justify-content:space-between;border-top:1px solid var(--line);gap:10px;align-items:baseline;padding:7px 0;transition:background-color .22s}
+.ledger-break>div:hover{background-color:#173c5959}
+.ledger-break dd{margin:0;font-weight:550;text-align:right;overflow-wrap:anywhere}
+.ledger-break dt{color:#bed5e9}
+.ledger-break .deduction dd{color:var(--coral)}
+.blue-bridge{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:14px 0 16px;text-align:center}
+.blue-bridge div>div{height:74px;position:relative;border-bottom:1px solid #31546f}
+.blue-bridge i{display:block;position:absolute;left:15%;width:70%;background:linear-gradient(var(--jade),#2388b3);border-radius:3px 3px 0 0;transform-origin:bottom;animation:bar .55s var(--ease);transition:filter .22s}
+.blue-bridge i:not(.zero){min-height:2px}
+.blue-bridge>div:hover i{filter:brightness(1.22) drop-shadow(0 0 5px #8eedf04a)}
+.blue-bridge .out{background:linear-gradient(#ffac8b,#dd6067);transform-origin:top}
 .blue-bridge small{font-size:12px;white-space:nowrap}
-@keyframes bar{from{transform:scaleY(.06)}}
-.cash-title{display:flex;align-items:baseline;gap:6px 18px;flex-wrap:wrap}
-.cash-title h2{margin:0}
-#ledger-cash-total{font-size:clamp(21px,2vw,28px)}
-#ledger-cash-link{margin-left:auto;font-size:14px}
-#ledger-cash-note{margin:7px 0}
-#ledger-cash-origin{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:12px}
-#ledger-cash-origin span{padding-left:10px;border-left:3px solid #5ac4ac}
-.ledger-graph{width:100%;height:clamp(190px,23vh,270px);display:block}
+#ledger-receipt-panel{display:grid;grid-template-columns:auto 1fr auto;gap:8px 24px;align-items:center}
+#ledger-receipt-panel h2,.ledger-card .section-head h2{margin:0}
+#ledger-cash-total{font-size:clamp(21px,2vw,28px);color:var(--ice)}
+#ledger-cash-link{font-size:14px}
+#ledger-cash-note,#ledger-cash-origin{grid-column:1/-1}
+#ledger-cash-origin{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:4px}
+#ledger-cash-origin:empty{display:none}
+#ledger-cash-origin span{padding-left:10px;border-left:2px solid #55cabf}
 .ledger-chart-hint{min-height:20px}
-.ledger-table{max-height:320px;overflow:auto}
+.ledger-table{max-height:320px}
 #ledger table{white-space:normal;min-width:440px}
 #ledger td{overflow-wrap:anywhere}
 #ledger td:last-child{text-align:right}
 .ledger-small{padding:5px 11px;white-space:nowrap}
-dialog{width:min(420px,92vw);border:0;border-radius:12px;background:white;color:inherit;padding:26px;box-shadow:0 12px 62px #0713253d}
-dialog[open]{animation:rise .22s var(--ease)}
-dialog::backdrop{background:#07132575}
-@media(prefers-reduced-motion:no-preference){html:not([data-static]) dialog[open]::backdrop{animation:reveal .2s var(--ease)}}
+dialog{width:min(420px,92vw);border:1px solid #366286;border-radius:16px;background:var(--pane);color:inherit;padding:26px;box-shadow:0 12px 62px #020814a3}
+dialog::backdrop{background:#020813b8;backdrop-filter:blur(5px)}
 dialog p{margin-top:10px}
 dialog label{display:block;margin:15px 0}
 dialog input{width:100%;margin-top:5px}
 .ledger-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
-#ledger-save-note{color:#a4432e}
+#ledger-save-note{color:var(--coral)}
+
+@keyframes rise{from{opacity:.45;transform:translateY(8px)}}
+@keyframes reveal{from{opacity:.3}}
+@keyframes bar{from{transform:scaleY(.06)}}
+@keyframes refresh{to{transform:rotate(360deg)}}
+@keyframes bloom{from{opacity:.3;transform:translateY(7%) scale(.97)}}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-static]) #atlas{transform:translate(var(--dx),var(--dy));animation:bloom 1s var(--ease)}
+  html:not([data-static]) .brand:hover svg{transform:rotate(-8deg) translateY(-2px)}
+  html:not([data-static]) .primary:hover{transform:translateY(-2px)}
+  html:not([data-static]) .ledger-hero a:hover::after{transform:translateX(3px)}
+  html:not([data-static]) button:active:enabled{transform:scale(.98)}
+  html:not([data-static]) dialog[open]::backdrop{animation:reveal .22s var(--ease)}
+}
+.ledger-card,.panel,.report-hero,.filters,.kpi,details[open]>:not(summary),.error,dialog[open],#blue-title{animation:rise .42s var(--ease) backwards}
+.ledger-pair .ledger-card:nth-child(2),.kpi:nth-child(2){animation-delay:55ms}
+#ledger-receipt-panel,.kpi:nth-child(3){animation-delay:110ms}
+.kpi:nth-child(4){animation-delay:160ms}
+.kpi:nth-child(5){animation-delay:210ms}
+.ledger-break>div,.tab.active,#coverage,.ledger-total,#ledger-cash-origin span{animation:reveal .28s var(--ease)}
+@media(max-width:1290px){
+  .comparison-grid{display:block}
+  .ledger-pair{grid-template-columns:minmax(0,1.36fr) minmax(0,1fr)}
+}
+@media(max-width:1040px){
+  .ledger-heading{flex-basis:100%}
+  .ledger-top #atlas{left:auto;right:2%;top:-70px;width:390px;opacity:.46}
+  .ledger-top{gap:10px}
+  .ledger-top select{flex:1}
+  .ledger-pair{grid-template-columns:minmax(0,1fr)}
+  .ledger-hero{min-height:324px;margin-bottom:0}
+  #atlas{right:-7%;width:78%}
+  .report-actions{margin-left:0}
+  .kpi span{font-size:13px}
+  .filters label:has(#search){flex-basis:42%}
+}
 @media(max-width:820px){
-  .ledger-pair{grid-template-columns:minmax(0,1fr);gap:12px}
-  .ledger-hero{min-height:215px}
+  .masthead{min-height:66px;font-size:14px}
+  .brand{font-size:21px;gap:7px}
+  .brand svg{width:29px;height:29px}
+  input,select{font-size:16px}
+  td,th{padding:10px}
+  .panel,.ledger-card{padding:16px;margin-bottom:14px}
+  .ledger-hero{padding:25px;margin-bottom:0}
+  .ledger-top{padding-block:16px}
   .ledger-top select{flex:1}
   .ledger-dates{order:3;flex-wrap:nowrap;width:100%;gap:6px}
   .ledger-dates input{flex:1;padding-inline:6px}
-  .ledger-heading{gap:6px;margin:6px 0 18px}
+  .ledger-heading h1{font-size:21px}
   .ledger-break{font-size:14px}
-  .ledger-card{margin-bottom:6px}
-  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  .kpi:last-child{grid-column:span 2}
-  .filters{gap:10px}
-  .filters label{flex:1;min-width:136px}
-  .filters input,.filters select{width:100%;font-size:16px}
-  .mobile-only{display:inline}
+  #ledger-receipt-panel{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 12px}
+  #ledger-cash-note,#ledger-cash-origin{width:100%}
+  .report-nav{gap:12px 15px}
+  .report-nav .brand{flex-basis:100%}
+  .report-actions{flex-basis:100%}
+  .report-hero{padding:21px}
+  .report-hero #atlas{width:78%;height:91%;top:-15%;right:-17%}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 0;padding:16px 0;margin-top:20px}
+  .kpi:nth-child(odd){border:0}
+  .kpi:last-child{grid-column:span 2;display:flex;flex-direction:row-reverse;justify-content:start;align-items:center;gap:10px}
+  .filters{gap:10px;padding:14px}
+  .filters label{flex:1 1 135px;min-width:0}
+  .filters label:has(#search){flex-basis:100%}
+  .filters input,.filters select{width:100%;font-size:16px;padding-inline:7px}
+  .filters #shop{max-width:100%}
+  #export{margin-left:0}
+  .mobile-only{display:inline!important}
 }
 @media(max-width:620px){
   .masthead{flex-wrap:wrap;gap:0 clamp(8px,calc(11vw - 26px),14px);padding-top:12px;font-size:13px}
   .brand{flex-basis:100%}
   .masthead>a{padding:12px 0}
+  .ledger-hero{padding:20px;min-height:280px}
+  .ledger-hero p,#ledger-turnover{max-width:100%;font-size:14px;text-wrap:balance}
+  .ledger-top #atlas{right:-27%;opacity:.4}
+  #ledger-shops-link .icon{display:none}
+  #atlas{width:100%;right:-28%;top:-9%;opacity:.83}
+  .horizon::after,.report-hero::after{background:linear-gradient(90deg,#07172bf5,#07172b8f 62%,transparent 89%),linear-gradient(0deg,#07172bc9,transparent 65%)}
+  .report-hero h1{font-size:26px;max-width:85%}
+  .report-hero #atlas{width:100%;right:-27%;height:76%;top:-16%}
+  .report-nav a{font-size:13px}
+  .report-nav{gap:10px 12px}
+  .report-actions button,.filters button{font-size:14px;padding:8px 11px}
+  .ledger-total,.report-hero h1,.meta{text-shadow:0 2px 8px #031323}
+  .blue-bridge{gap:1px}
+  .blue-bridge small{font-size:11px}
+  .kpi b{font-size:19px}
+  .section-head{gap:5px}
 }
-
 html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style></head><body>
@@ -259,19 +370,85 @@ SOFTWARE.
 <nav class="ledger-side masthead" aria-label="主导航"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
 <defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
 <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
-<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</div><a id="ledger-overview-link" href="#overview">经营</a><a id="ledger-profit-link" href="/profit">账务</a><a id="ledger-trade-link" href="#daily">交易</a><a id="ledger-detail-link" href="#catalog">商品</a><a id="ledger-promo-link" href="#promotion">推广</a><a href="checks" id="ledger-checks-link" hidden>核验</a><a id="ledger-sync-link" href="#sync">同步</a><a id="ledger-shops-link" href="/accounts">店铺</a></nav>
-<div class="ledger-top"><select id="ledger-switch" aria-label="切换店铺"></select><div class="ledger-dates"><input type="date" id="ledger-from" aria-label="开始日期">至<input type="date" id="ledger-to" aria-label="结束日期"></div><button class="primary" id="ledger-sync"><svg class="ledger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>更新数据</button></div>
-<div class="ledger-body" id="ledger-overview"><div class="ledger-heading"><h1>经营总览</h1><span class="ledger-stamp" id="ledger-note" role="status"></span></div>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</div><a id="ledger-overview-link" href="#overview">经营</a><a id="ledger-profit-link" href="/profit">账务</a><a id="ledger-trade-link" href="#daily">交易</a><a id="ledger-detail-link" href="#catalog">商品</a><a id="ledger-promo-link" href="#promotion">推广</a><a href="checks" id="ledger-checks-link" hidden>核验</a><a id="ledger-sync-link" href="#sync">同步</a><a id="ledger-shops-link" href="/accounts"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10l2-6h14l2 6v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM5 15v6h14v-6M3 10h18"/></svg>店铺</a></nav>
+<div class="ledger-top"><div class="ledger-heading"><h1 class="blue-section-title" id="blue-title" hidden></h1><h1>经营总览</h1><span class="ledger-stamp" id="ledger-note" role="status"></span></div><select id="ledger-switch" aria-label="切换店铺"></select><div class="ledger-dates"><input type="date" id="ledger-from" aria-label="开始日期">至<input type="date" id="ledger-to" aria-label="结束日期"></div><button class="primary" id="ledger-sync"><svg class="ledger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>更新数据</button></div>
+<div class="ledger-body" id="ledger-overview">
 <div class="ledger-pair"><section class="ledger-card ledger-hero horizon"><h2>经营利润</h2><strong class="ledger-total" id="ledger-total">读取中</strong><div id="ledger-turnover" hidden></div><p id="ledger-reason"></p><a class="primary" id="ledger-action" href="/profit">查看对账</a></section>
-<section class="ledger-card"><h2>利润拆解</h2><div id="ledger-bridge" class="blue-bridge" hidden aria-hidden="true"></div><dl class="ledger-break" id="ledger-break"></dl></section></div>
+<section class="ledger-card"><h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V8h4v11ZM10 19V3h4v16ZM16 19v-6h4v6ZM2 21h20"/></svg>利润拆解</h2><div id="ledger-bridge" class="blue-bridge" hidden aria-hidden="true"></div><dl class="ledger-break" id="ledger-break"></dl></section></div>
 <section class="ledger-card" id="ledger-receipt-panel" hidden>
- <div class="cash-title"><h2>货款到账（按入账日）</h2><strong id="ledger-cash-total"></strong><a id="ledger-cash-link" hidden>查看分笔回款 →</a></div>
+ <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h15a2 2 0 0 1 2 2v12H4a2 2 0 0 1-2-2V5l15-3v3M21 10h-5a2 2 0 0 0 0 4h5"/></svg>货款到账（按入账日）</h2><strong id="ledger-cash-total"></strong><a id="ledger-cash-link" hidden>查看分笔回款 →</a>
  <p id="ledger-cash-note"></p><div id="ledger-cash-origin"></div>
 </section>
-<section class="ledger-card"><h2>商家实收趋势</h2><canvas id="ledger-chart" class="ledger-graph" role="img" aria-label="所选期间每日商家实收趋势"></canvas><p id="ledger-chart-note" class="ledger-chart-hint"></p></section>
-<section id="ledger-costs" class="ledger-card"><h2>待补成本的 SKU</h2><div class="ledger-table"><table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>成本</th><th></th></tr></thead><tbody id="ledger-rows"></tbody></table></div></section></div>
-<dialog id="ledger-dialog"><form id="ledger-form"><h2>补录 SKU 成本</h2><p id="ledger-item"></p><label>生效日期<input id="ledger-since" type="date" required></label><label>每件综合成本（元）<input id="ledger-price" type="number" min="0" step=".01" required></label><p id="ledger-save-note" role="status"></p><div class="ledger-buttons"><button type="button" id="ledger-cancel">取消</button><button class="primary" id="ledger-save">保存成本</button></div></form></dialog></section><main class="wrap"><h1 class="blue-section-title" id="blue-title" hidden></h1>
-<header><div><div class="eyebrow">MULTI-SHOP / OPERATIONS</div><h1>多店经营驾驶舱</h1><div class="hint">每日交易 · 商品 / SKU · 推广 · 订单</div></div><div><div class="meta" id="generated"></div><a href="/accounts" style="margin-right:12px" id="accounts-link">添加新账号</a><a href="http://127.0.0.1:18764/today" style="margin-right:12px">今日利润快算</a><a href="http://127.0.0.1:18764/profit" style="margin-right:12px">经营利润 / SKU 成本</a><button id="sync-now" type="button">快速更新</button> <button id="sync-full" type="button">全量对账</button> <span id="sync-status" role="status"></span></div></header>
+<section class="ledger-card">
+ <div class="section-head"><h2>商家实收趋势</h2><span class="hint">悬停查看金额，点击柱形查看当天</span></div>
+ <div id="ledger-chart" class="report-columns"></div>
+ <div class="column-caption"><p id="ledger-chart-note" class="ledger-chart-hint"></p><span class="hint">0 表示零元，× 表示缺少数据</span></div>
+</section>
+<section id="ledger-costs" class="ledger-card"><h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v9l-9 5-9-5V8L12 3ZM3 8l9 5 9-5M12 13v9M8 6l9 5"/></svg>待补成本的 SKU</h2><div class="ledger-table"><table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>成本</th><th></th></tr></thead><tbody id="ledger-rows"></tbody></table></div></section></div>
+<dialog id="ledger-dialog"><form id="ledger-form"><h2>补录 SKU 成本</h2><p id="ledger-item"></p><label>生效日期<input id="ledger-since" type="date" required></label><label>每件综合成本（元）<input id="ledger-price" type="number" min="0" step=".01" required></label><p id="ledger-save-note" role="status"></p><div class="ledger-buttons"><button type="button" id="ledger-cancel">取消</button><button class="primary" id="ledger-save">保存成本</button></div></form></dialog></section><main class="wrap">
+<header>
+ <div class="report-nav"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
+
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="#7af7dc"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="#33c4c0"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="#7af7dc"/></svg>店账</div>
+  <a href="/accounts" id="accounts-link">添加新账号</a>
+  <a href="http://127.0.0.1:18764/today">今日利润快算</a>
+  <a href="http://127.0.0.1:18764/profit">经营利润 / SKU 成本</a>
+  <div class="report-actions"><button id="sync-now" class="primary" type="button">快速更新</button><button id="sync-full" type="button">全量对账</button></div>
+ </div>
+ <div class="report-hero horizon">
+  <svg id="atlas" viewBox="-300 -200 600 400" aria-hidden="true" focusable="false" fill="none">
+  <defs>
+    <radialGradient id="ocean" cx=".24" cy=".13" r=".85">
+      <stop stop-color="#3e91ba"/><stop offset=".25" stop-color="#174b78"/><stop offset=".56" stop-color="#0c2d51"/><stop offset="1" stop-color="#030e22"/>
+    </radialGradient>
+    <radialGradient id="rim">
+      <stop offset=".72" stop-color="#62d5fc" stop-opacity="0"/><stop offset=".93" stop-color="#28b4ff" stop-opacity=".1"/><stop offset=".99" stop-color="#61ffff" stop-opacity=".46"/><stop offset="1" stop-color="#a8fffc" stop-opacity=".94"/>
+    </radialGradient>
+    <radialGradient id="glow"><stop stop-color="#79f6dc" stop-opacity=".67"/><stop offset=".54" stop-color="#36baf3" stop-opacity=".35"/><stop offset="1" stop-color="#1e93ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="flare">
+      <stop stop-color="#fff"/><stop offset=".09" stop-color="#fff9d9"/><stop offset=".23" stop-color="#ffc686" stop-opacity=".8"/><stop offset=".5" stop-color="#ffa871" stop-opacity=".25"/><stop offset="1" stop-color="#fa7650" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="land" x2=".8" y2=".9">
+      <stop stop-color="#fff"/><stop offset=".23" stop-color="#adf5ff"/><stop offset=".62" stop-color="#4dc8ef"/><stop offset=".95" stop-color="#287bb1"/>
+    </linearGradient>
+    <linearGradient id="orbit-stroke"><stop stop-color="#67cdff" stop-opacity=".05"/><stop offset=".5" stop-color="#91fff4" stop-opacity=".88"/><stop offset="1" stop-color="#6bbaff" stop-opacity=".2"/></linearGradient>
+    <linearGradient id="beam"><stop stop-color="#ffd88f" stop-opacity="0"/><stop offset=".5" stop-color="#fffbe7"/><stop offset="1" stop-color="#ffd88f" stop-opacity="0"/></linearGradient>
+  </defs>
+  <path id="stars" stroke="#d4eaff" stroke-linecap="round" opacity=".63"/>
+  <circle class="halo" r="246" fill="url(#glow)"/>
+  <circle r="179" stroke="#8fdaff" stroke-opacity=".14"/>
+  <circle class="scan" r="174" stroke="#88cbfc" stroke-width="4" stroke-dasharray=".7 4.6" opacity=".48"/>
+  <circle r="164" stroke="#91f5fb" opacity=".26"/>
+  <ellipse rx="274" ry="71" transform="rotate(-18)" stroke="url(#orbit-stroke)"/>
+  <ellipse rx="245" ry="88" transform="rotate(27)" stroke="#95d4fe" stroke-opacity=".29" stroke-width=".7"/>
+  <circle r="157" fill="url(#ocean)"/>
+  <path id="mesh" stroke="#6bcbff" stroke-width=".54" opacity=".37"/>
+  <path id="continents" stroke="url(#land)" stroke-width="1.7" stroke-linecap="round"/>
+  <circle r="157" fill="url(#rim)"/>
+  <circle r="157" stroke="#7fffe8" opacity=".7"/>
+  <g id="signals"></g>
+  <g transform="rotate(27)">
+    <path d="M-245 0A245 88 0 0 0 245 0" stroke="url(#orbit-stroke)" stroke-width=".8"/>
+    <path class="orbit-flight orbit-reverse" d="M-245 0A245 88 0 0 0 245 0" pathLength="100" stroke="#78cfff" stroke-linecap="round" stroke-width="2.2"/>
+    <circle cx="203" cy="49" r="16" fill="url(#glow)"/><circle cx="203" cy="49" r="2.4" fill="#b0fbff"/>
+  </g>
+  <g transform="rotate(-18)">
+    <path d="M-274 0A274 71 0 0 0 274 0" stroke="url(#orbit-stroke)"/>
+    <path class="orbit-flight" d="M-274 0A274 71 0 0 0 274 0" pathLength="100" stroke="#a9fff2" stroke-linecap="round" stroke-width="2.2"/>
+    <circle cx="-219" cy="42" r="17" fill="url(#glow)"/><circle cx="-219" cy="42" r="2.8" fill="#befff8"/>
+  </g>
+  <g transform="translate(-105 -117)">
+    <circle r="65" fill="url(#flare)" class="halo"/><circle r="28" fill="url(#flare)"/>
+    <rect x="-187" y="-.6" width="374" height="1.2" fill="url(#beam)"/>
+    <ellipse rx="25" ry="3.7" fill="url(#beam)" transform="rotate(-44)"/>
+  </g>
+</svg>
+
+  <div class="eyebrow">MULTI-SHOP / OPERATIONS</div><h1>多店经营驾驶舱</h1>
+  <div class="meta" id="generated"></div><span id="sync-status" role="status"></span>
+  <div class="kpis" id="kpis"></div>
+ </div>
+</header>
 <p class="hint">快速更新交易、商品、推广和近期订单，复查售后变动。经营利润所用的订单实收及 SKU 以「全量对账」导出的官方报表为准。</p>
 <details id="quick-preview"><summary>近期订单列表（每店最近 100 条）</summary><div id="quick-list" class="scroll"></div></details>
 <div id="error"  class="error hidden" role="alert"></div>
@@ -281,15 +458,20 @@ SOFTWARE.
 <label>搜索明细<input id="search" type="search" placeholder="商品、规格、推广名或订单号"></label>
 <button id="reset">重置筛选</button><button id="export" class="primary">导出当前明细 CSV</button>
 </section>
-<div class="kpis" id="kpis"></div>
 <details id="checks" hidden>
   <summary id="check-summary"></summary>
   <p id="check-hint"></p>
   <div class="scroll" id="check-table"></div>
   <p class="hint">各列分别核验日报和推广的采集记录、订单报表的支付笔数、售后报表的成功退款金额。SKU 成本、平台净费用和其他利润缺口请到账务页核对。</p>
 </details>
-<section class="panel"><div class="section-head"><h2>各店交易对比</h2><span class="hint">日报未齐时不显示合计 · 金额单位为元</span></div><div id="summary" class="scroll"></div></section>
-<section class="panel"><div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看数值，点击日期点可下钻到当天</span></div><div id="chart"></div><div class="hint">仅显示所选店铺均有完整交易日报的日期。缺失日期会断开。</div></section>
+<div class="comparison-grid">
+<section class="panel"><div class="section-head"><h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9M12 19V4M20 19v-6M2 21h20"/></svg>各店交易对比</h2><span class="hint">日报未齐时不显示合计 · 金额单位为元</span></div><div id="summary" class="scroll"></div></section>
+<section class="panel">
+ <div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看金额，点击柱形查看当天</span></div>
+ <div id="chart" class="report-columns"></div>
+ <div class="column-caption"><p id="chart-note" class="hint"></p><span class="hint">0 表示零元，× 表示缺少数据</span></div>
+</section>
+</div>
 <nav class="tabs" aria-label="明细类别"><button class="tab active" data-tab="daily">每日交易</button><button class="tab" data-tab="goods">商品</button><button class="tab" data-tab="skus">SKU</button><button class="tab" data-tab="promotion">推广 / 创意</button><button class="tab" data-tab="orders">单笔订单</button></nav>
 <section class="panel"><div class="section-head"><h2 id="detail-title"></h2><span id="count" class="hint"></span></div><label id="promo-filter" class="hidden">推广日期 <select id="promo-day" aria-label="推广日期"></select></label><div id="scope" class="notice"></div><label id="goods-filter" class="hidden">商品状态 <select id="sale"><option value="">全部状态</option><option value="1">在售</option><option value="0">下架</option></select></label><div id="details" class="scroll"></div><div class="pager"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
 <section class="panel"><h2>最近一次明细采集</h2><p class="hint">同步失败时页面会保留上次的数据。订单页面采集和手动导入独立记录，官方报表覆盖请看上方逐日核验。商品和 SKU 为最新库存快照。</p><div id="coverage" class="coverage"></div></section>
@@ -404,10 +586,108 @@ function summary(){
   const k=[['店铺',shops.length],...metrics,['已采集订单明细',orderRows.length]];
   $('kpis').innerHTML=k.map(([label,v])=>`<div class="kpi"><b>${esc(v)}</b><span>${label}</span></div>`).join('');
   showChecks(checks,fast);
-  chart(complete);
+  dailyColumns(complete,checks,shops.length);
   renderQuick();
 }
-function chart(rows){const days=new Map();for(const r of rows){if(!days.has(r.state_date))days.set(r.state_date,[]);days.get(r.state_date).push(r);}const all=[...days].sort((a,b)=>a[0].localeCompare(b[0]));if(!all.length){$('chart').innerHTML='<div class="empty">所选日期暂无可核验的交易日报</div>';return;}const points=all.map(([date,r])=>({date,value:total(r,'pay_amt'),shops:r.length}));const min=Date.parse(points[0].date+'T00:00:00Z'),max=Date.parse(points.at(-1).date+'T00:00:00Z');const width=1100,height=230,left=64,right=25,top=16,bottom=34;const values=points.filter(p=>p.value!=null&&p.shops===DATA.shops.filter(chosen).length).map(p=>p.value);const ceiling=Math.max(1,...values)*1.08;const x=p=>left+(Date.parse(p.date+'T00:00:00Z')-min)/Math.max(86400000,max-min)*(width-left-right),y=p=>height-bottom-p.value/ceiling*(height-top-bottom);const selectedCount=DATA.shops.filter(chosen).length;let prev=null,path='';for(const p of points){if(p.value==null||p.shops!==selectedCount){prev=null;continue;}const continuous=prev&&(Date.parse(p.date)-Date.parse(prev.date)===86400000);path+=`${continuous?'L':'M'}${x(p)},${y(p)} `;prev=p;}let svg=`<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日成交金额折线图"><title>每日成交金额；悬停数据点查看各日覆盖</title>`;for(let i=0;i<=4;i++){const v=ceiling*i/4,yy=height-bottom-v/ceiling*(height-top-bottom);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="#e5eaef"/><text x="${left-8}" y="${yy+4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;}svg+=`<path d="${path}" fill="none" stroke="#007d72" stroke-width="2"/>`;for(const [i,p] of points.entries()){if(p.value!=null&&p.shops===selectedCount)svg+=`<circle data-day="${p.date}" cx="${x(p)}" cy="${y(p)}" r="3.5" tabindex="0"><title>${p.date}：¥${money(p.value)}；覆盖 ${p.shops}/${selectedCount} 店</title></circle>`;if(i===0||i===points.length-1||i%Math.max(1,Math.ceil(points.length/6))===0)svg+=`<text x="${x(p)}" y="${height-7}" text-anchor="middle">${p.date.slice(5)}</text>`;}svg+='</svg>';$('chart').innerHTML=svg;}
+// Both the generated report and the live workspace render amounts in integer cents.
+const columnReports=new Map();
+const chartMoney=new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'});
+function dailyColumns(rows,checks,shopCount){
+  const days=new Map();
+  for(const r of rows){
+    if(!days.has(r.state_date))days.set(r.state_date,[]);
+    days.get(r.state_date).push(r);
+  }
+  const points=[],dayMs=86400000,iso=t=>new Date(t).toISOString().slice(0,10);
+  const start=Date.parse(checks.at(-1)?.day),last=Date.parse(checks[0]?.through||checks[0]?.day);
+  let cursor=start;
+  function gap(until){
+    // A date input can span millennia. Collapse only long, wholly absent periods.
+    const length=(until-cursor)/dayMs;
+    if(length>367){
+      points.push({day:iso(cursor),through:iso(until-dayMs),value:null});
+      cursor=until;
+    }
+    for(;cursor<until;cursor+=dayMs)points.push({day:iso(cursor),value:null});
+  }
+  for(const [day,group] of [...days].sort(([a],[b])=>a.localeCompare(b))){
+    gap(Date.parse(day));
+    const covered=new Set(group.filter(r=>r.pay_amt!=null&&String(r.pay_amt).trim()&&
+      Number.isFinite(Number(r.pay_amt))).map(r=>r.mall_id));
+    // Require one verified amount per selected shop before aggregating in report units.
+    const yuan=group.length===shopCount&&covered.size===shopCount?total(group,'pay_amt'):null;
+    const value=yuan===null?null:Math.round(yuan*100);
+    points.push({day,value,detail:'覆盖 '+covered.size+' / '+shopCount+' 店'});
+    cursor=Date.parse(day)+dayMs;
+  }
+  gap(last+dayMs);
+  reportColumns('chart',points,'每日成交金额','仅汇总所选店铺均有完整交易日报的日期','所选日期暂无可核验的交易日报');
+}
+function reportColumns(id,points,title,note,empty){
+  const host=$(id), width=host.clientWidth;
+  const known=points.filter(p=>Number.isSafeInteger(p.value));
+  if(!known.length){
+    columnReports.delete(id);
+    host.innerHTML='<div class="empty">'+esc(empty)+'</div>';
+    $(id+'-note').textContent='';
+    return;
+  }
+  columnReports.set(id,{points,title,note,empty,width});
+  $(id+'-note').textContent=note;
+  if(!width)return; // A hidden view is laid out by ResizeObserver when it opens.
+
+  // Keep zero on a labelled tick, including all-negative and sub-yuan ranges.
+  let low=0,high=0;
+  for(const p of known){low=Math.min(low,p.value);high=Math.max(high,p.value)}
+  const raw=Math.max(1,(high-low)/4),power=10**Math.floor(Math.log10(raw));
+  const step=[1,2,2.5,5,10].map(n=>n*power).find(n=>n>=raw&&Number.isInteger(n));
+  const min=Math.floor(low/step)*step,max=Math.ceil(high/step)*step;
+  const top=24,height=min===max?90:244,bottom=height-34;
+  const y=v=>min===max?bottom:bottom-(v-min)/(max-min)*(bottom-top),zero=y(0);
+  const ticks=[];
+  for(let v=min;v<=max;v+=step){
+    const label=(v<0?'-¥':'¥')+(Math.abs(v)/100).toLocaleString('zh-CN',{maximumFractionDigits:2});
+    ticks.push({value:v,label});
+  }
+  const axis=Math.ceil(14+Math.max(...ticks.map(t=>t.label.length))*7.5);
+  const plot=Math.max(width-axis,points.length*16);
+  const slot=plot/points.length,bar=Math.min(54,slot*.64);
+  const tickGap=Math.max(1,Math.ceil(62/slot));
+  const x=i=>(i+.5)*slot;
+  let svg=`<svg class="column-axis" width="${axis}" height="${height}" aria-hidden="true">`;
+  for(const t of ticks)svg+=`<text x="${axis-10}" y="${y(t.value)+4}" text-anchor="end">${t.label}</text>`;
+  svg+=`</svg><div class="column-scroll"><svg class="chart" width="${plot}" height="${height}" role="group" aria-label="${esc(title)}柱形图，左右方向键切换日期，回车查看当天">
+    <defs>
+      <linearGradient id="${id}-gain" x2="0" y2="1"><stop stop-color="#7cf8dd"/><stop offset="1" stop-color="#207fae"/></linearGradient>
+      <linearGradient id="${id}-loss" x2="0" y2="1"><stop stop-color="#ffb590"/><stop offset="1" stop-color="#ea6678"/></linearGradient>
+    </defs>`;
+  for(const t of ticks)svg+=`<line class="${t.value===0?'column-baseline':'column-grid'}" x1="0" x2="${plot}" y1="${y(t.value)}" y2="${y(t.value)}"/>`;
+  for(const [i,p] of points.entries()){
+    const cx=x(i),valid=Number.isSafeInteger(p.value);
+    const amount=valid?chartMoney.format(p.value/100):'暂无已核数据';
+    const date=p.through?p.day+' 至 '+p.through:p.day;
+    const label=esc([date,amount,p.detail].filter(Boolean).join(' · '));
+    const action=valid?`role="button" data-day="${esc(p.day)}"`:'role="img"';
+    svg+=`<g class="column-slot" ${action} aria-label="${label}" tabindex="${i===0?0:-1}">
+      <title>${label}</title><rect class="column-hit" x="${i*slot+1}" y="2" width="${slot-2}" height="${height-4}" rx="5"/>`;
+    const showValue=valid&&slot>amount.length*8+14;
+    if(!valid||p.value===0){
+      svg+=`<text class="${valid?'column-zero':'column-missing'}" x="${cx}" y="${zero+4}" text-anchor="middle">${valid?'0':'×'}</text>`;
+      if(showValue&&min===max)svg+=`<text class="column-value" x="${cx}" y="${zero-14}" text-anchor="middle">${amount}</text>`;
+    }else{
+      const negative=p.value<0,h=Math.max(2,Math.abs(zero-y(p.value)));
+      svg+=`<rect class="column-bar ${negative?'negative':'positive'}" x="${cx-bar/2}" y="${negative?zero:zero-h}"
+        width="${bar}" height="${h}" rx="${Math.min(4,h/2)}" fill="url(#${id}-${negative?'loss':'gain'})"/>`;
+      if(showValue)svg+=`<text class="column-value" x="${cx}" y="${negative?zero+h+15:zero-h-8}" text-anchor="middle">${amount}</text>`;
+    }
+    if(i===0||i===points.length-1||(i%tickGap===0&&i+tickGap<points.length)){
+      const tx=Math.min(plot-20,Math.max(20,cx));
+      svg+=`<text x="${tx}" y="${height-5}" text-anchor="middle">${p.through?'…':esc(p.day.slice(5))}</text>`;
+    }
+    svg+='</g>';
+  }
+  host.innerHTML=svg+'</svg></div>';
+}
 function filtered(){const search=$('search').value.trim().toLocaleLowerCase();return DATA[tab].filter(r=>chosen(r)&&(tab==='daily'?inDate(r.state_date):tab==='promotion'?inDate(r.date):tab==='orders'?inDate(dateOf(r.order_time)):true)&&(tab!=='goods'||!$('sale').value||String(r.is_onsale)===$('sale').value)&&(!search||cols[tab].some(([key,,type])=>String(type==='shop'?name(r[key]):r[key]??'').toLocaleLowerCase().includes(search))));}
 function promoDatePicker(){
   $('promo-filter').classList.toggle('hidden',tab!=='promotion');
@@ -491,7 +771,48 @@ $('all-dates').onclick=()=>{$('start').value=$('end').value='';page=1;render();}
 for(const id of ['shop','start','end','sale'])$(id).addEventListener('change',()=>{page=1;render();});$('search').addEventListener('input',()=>{page=1;renderDetails();});$('reset').addEventListener('click',reset);
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.tab;page=1;sortKey=tab==='daily'?'state_date':tab==='promotion'?'date':tab==='orders'?'order_time':'goods_id';sortDir=-1;document.querySelectorAll('[data-tab]').forEach(t=>{t.classList.toggle('active',t===b);t.setAttribute('aria-pressed',String(t===b));});renderDetails();}));
 $('details').addEventListener('click',e=>{const b=e.target.closest('[data-sort]');if(!b)return;if(sortKey===b.dataset.sort)sortDir*=-1;else{sortKey=b.dataset.sort;sortDir=1;}page=1;renderDetails();});
-$('chart').addEventListener('click',e=>{const p=e.target.closest('[data-day]');if(p){$('start').value=$('end').value=p.dataset.day;page=1;render();}});$('chart').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const p=e.target.closest('[data-day]');if(p){e.preventDefault();p.dispatchEvent(new MouseEvent('click',{bubbles:true}));}}});
+function connectColumns(id,selectDay){
+  const host=$(id),note=$(id+'-note');
+  function show(e){
+    const slot=e.target.closest('.column-slot');
+    if(slot)note.textContent=slot.getAttribute('aria-label');
+  }
+  function restore(){
+    note.textContent=columnReports.get(id)?.note||'';
+  }
+  host.onpointerover=show;
+  host.addEventListener('focusin',show);
+  host.onpointerleave=e=>{if(e.pointerType!=='touch')restore()};
+  host.addEventListener('focusout',restore);
+  host.onclick=e=>{
+    const target=e.target.closest('[data-day]');
+    if(target)selectDay(target.dataset.day);
+  };
+  host.onkeydown=e=>{
+    const target=e.target.closest('.column-slot');
+    if(!target)return;
+    if(e.key==='Enter'||e.key===' '){
+      e.preventDefault();
+      if(target.dataset.day){
+        selectDay(target.dataset.day);
+        host.querySelector('[data-day]')?.focus({preventScroll:true});
+      }
+    }else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      e.preventDefault();
+      const next=e.key==='ArrowRight'?target.nextElementSibling:target.previousElementSibling;
+      if(next?.classList.contains('column-slot')){
+        target.tabIndex=-1;next.tabIndex=0;next.focus();
+      }
+    }
+  };
+  if(typeof ResizeObserver==='undefined')return;
+  new ResizeObserver(()=>{
+    const report=columnReports.get(id);
+    if(report&&host.clientWidth&&host.clientWidth!==report.width)
+      reportColumns(id,report.points,report.title,report.note,report.empty);
+  }).observe(host);
+}
+connectColumns('chart',day=>{$('start').value=$('end').value=day;page=1;render()});
 $('prev').addEventListener('click',()=>{page--;renderDetails();});$('next').addEventListener('click',()=>{page++;renderDetails();});
 $('export').addEventListener('click',()=>{if($('start').value&&$('end').value&&$('start').value>$('end').value)return;const safe=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const lines=[cols[tab].map(c=>safe(c[1])).join(','),...current.map(r=>cols[tab].map(([key,,type])=>safe(type==='shop'?name(r[key]):r[key])).join(','))];const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`pdd-${tab}-${$('start').value}-${$('end').value}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 function renderQuick(){
@@ -544,7 +865,7 @@ if(location.origin===live){
  const currency=cents=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(cents/100);
  const DAY=86400000, iso=t=>new Date(t).toISOString().slice(0,10);
  const today=beijingToday();
- let db=null,chart=[],missing=[],editing=null;
+ let db=null,missing=[],editing=null;
  const select=el('switch');
  select.add(new Option(shop.label,route[1]));
  const params=new URLSearchParams(location.search);
@@ -592,32 +913,10 @@ if(location.origin===live){
  function syncState(){el('sync').disabled=$('sync-now').disabled;el('note').textContent=$('sync-status').textContent||$('generated').textContent}
  new MutationObserver(syncState).observe($('sync-status'),{childList:true,characterData:true,subtree:true});
  new MutationObserver(syncState).observe($('sync-now'),{attributes:true,attributeFilter:['disabled']});syncState();
- function draw(){
-  const canvas=el('chart'),w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
-  const scale=window.devicePixelRatio||1;canvas.width=w*scale;canvas.height=h*scale;
-  const g=canvas.getContext('2d');g.scale(scale,scale);
-  const x0=74,x1=w-20,y0=12,y1=h-27;
-  const peak=chart.reduce((m,r)=>Math.max(m,r.value??0),100);
-  const step=Math.pow(10,Math.floor(Math.log10(peak/4)));
-  const top=Math.ceil(peak/4/step)*step*4;
-  const x=i=>chart.length<2?(x0+x1)/2:x0+i*(x1-x0)/(chart.length-1);
-  const y=v=>y1-v/top*(y1-y0);
-  g.font='12px system-ui';g.fillStyle='#56697f';g.textAlign='right';
-  for(let i=0;i<=4;i++){const yy=y(top*i/4);g.strokeStyle='#e5eaef';g.beginPath();g.moveTo(x0,yy);g.lineTo(x1,yy);g.stroke();g.fillText('¥'+(top*i/400).toLocaleString('zh-CN'),x0-8,yy+4)}
-  g.textAlign='center';chart.forEach((r,i)=>{if(i===0||i===chart.length-1||i%Math.max(1,Math.ceil(chart.length/(w<500?3:7)))===0)g.fillText(r.day.slice(5).replace('-',String.fromCharCode(47)),x(i),h-5)});
-  const area=g.createLinearGradient(0,y0,0,y1);
-  area.addColorStop(0,'rgba(17,183,157,.24)');area.addColorStop(1,'rgba(17,183,157,0)');
-  for(let i=0;i<chart.length;){
-   if(chart[i].value===null){i++;continue}
-   let end=i;while(end+1<chart.length&&chart[end+1].value!==null)end++;
-   g.beginPath();g.moveTo(x(i),y1);for(let j=i;j<=end;j++)g.lineTo(x(j),y(chart[j].value));g.lineTo(x(end),y1);g.closePath();g.fillStyle=area;g.fill();
-   g.beginPath();for(let j=i;j<=end;j++){const yy=y(chart[j].value);if(j===i)g.moveTo(x(j),yy);else g.lineTo(x(j),yy)}g.lineWidth=2;g.strokeStyle='#007d72';g.stroke();
-   for(let j=i;j<=end;j++){if(chart.length>35&&j!==end)continue;g.beginPath();g.arc(x(j),y(chart[j].value),3.5,0,Math.PI*2);g.fillStyle='#ffffff';g.fill();g.stroke()}i=end+1;
-  }
- }
- new ResizeObserver(draw).observe(el('chart'));
- el('chart').onpointermove=e=>{if(!chart.length)return;const w=el('chart').clientWidth;
-  const i=Math.max(0,Math.min(chart.length-1,Math.round((e.offsetX-74)/Math.max(1,w-94)*(chart.length-1))));const r=chart[i];el('chart-note').textContent=r.day+' · '+(r.value===null?'当日暂无已核数据':currency(r.value))};
+ connectColumns('ledger-chart',day=>{
+  el('from').value=el('to').value=day;
+  el('from').dispatchEvent(new Event('change'));
+ });
  function showReceipts(lo,hi,count){
   const rows=Object.values(db.incremental?.days||{}).filter(r=>r.day>=lo&&r.day<=hi&&r.bill_ready&&Number.isSafeInteger(r.cash));
   const panel=el('receipt-panel'),origin=el('cash-origin'),link=el('cash-link');
@@ -651,11 +950,10 @@ if(location.origin===live){
   const profitLink=new URL('profit',location.href);
   if(valid){profitLink.searchParams.set('from',lo);profitLink.searchParams.set('to',hi)}
   el('profit-link').href=profitLink.href;
-  el('bridge').hidden=true;el('bridge').replaceChildren();chart=[];missing=[];el('rows').replaceChildren();el('break').replaceChildren();el('action').href=el('profit-link').href;el('action').textContent='查看对账';
+  el('bridge').hidden=true;el('bridge').replaceChildren();missing=[];el('rows').replaceChildren();el('break').replaceChildren();el('action').href=el('profit-link').href;el('action').textContent='查看对账';
   el('chart').closest('section').querySelector('h2').textContent='商家实收趋势';
-  if(!valid||!db){el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';el('chart-note').textContent='暂无可展示数据';draw();return}
+  if(!valid||!db){el('total').classList.remove('loss');el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';reportColumns('ledger-chart',[],'','','暂无可展示数据');return}
   const {known,issues,points,profit,incrementDays,manualDays,matched,orderCount,missingDays,unpriced,catalog,at}=ledgerRange(db,lo,hi);
-  chart=points;
   const turnover=known.get('日报成交金额'),orders=known.get('日报成交单数');
   const received=known.get('商家实收'),collected=known.get('已采订单数');
   const mismatch=issues.has('日报与已采订单数不一致');
@@ -671,6 +969,7 @@ if(location.origin===live){
   }
   el('turnover').hidden=false;
   showReceipts(lo,hi,n+1);
+  el('total').classList.toggle('loss',profit<0);
   el('total').textContent=profit==null?'待核算':currency(profit);
   el('total').closest('section').querySelector('h2').textContent=incrementDays?'预估经营利润':'参考经营利润';
   if(profit!=null){
@@ -686,7 +985,9 @@ if(location.origin===live){
      const col=document.createElement('div'),plot=document.createElement('div'),bar=document.createElement('i'),label=document.createElement('small');
      label.textContent=b.label;bar.style.bottom=(100*(Math.min(b.before,b.after)-low)/(high-low))+'%';
      bar.style.height=(100*Math.abs(b.after-b.before)/(high-low))+'%';
-     bar.className=(i===0||i===bars.length-1)?'balance':(b.after<b.before?'out':'in');
+     col.title=b.label+' · '+currency(b.after-b.before);
+     bar.className=(i===0||i===bars.length-1)?(b.after<0?'balance out':'balance'):(b.after<b.before?'out':'in');
+     if(b.after===b.before)bar.classList.add('zero');
      plot.append(bar);col.append(plot,label);el('bridge').append(col);
     }
     el('bridge').hidden=false;
@@ -719,11 +1020,11 @@ if(location.origin===live){
    b.onclick=()=>{editing=sku;el('item').textContent=[r?.name,r?.spec,sku].filter(Boolean).join(' / ');el('since').value=unpriced.get(sku)||hi;el('price').value='';el('save-note').textContent='';el('dialog').showModal();el('price').focus()}}
   if(!missing.length){const cell=el('rows').insertRow().insertCell();cell.colSpan=4;cell.textContent='当前没有待补成本的 SKU'}
   const useTrade=!known.has('商家实收')&&known.has('日报成交金额');
-  if(useTrade)for(const point of chart)point.value=point.trade;
   const title=useTrade?'日报成交金额趋势':'商家实收趋势';
   el('chart').closest('section').querySelector('h2').textContent=title;
-  el('chart').setAttribute('aria-label',title);
-  el('chart-note').textContent=useTrade?'来自交易日报，缺失日期留空':chart.some(r=>r.value!==null)?(incrementDays?'按成交日汇总，含增量估算':'仅统计官方报表覆盖日期'):'所选期间暂无已覆盖的订单报表';draw();
+  const note=useTrade?'来自交易日报':incrementDays?'按成交日汇总，含增量估算':'仅统计官方报表覆盖日期';
+  reportColumns('ledger-chart',useTrade?points.map(p=>({...p,value:p.trade})):points,
+                title,note,'所选期间暂无已覆盖的订单报表');
  }
  async function refreshFinance(){const res=await fetch('/profit/data',{cache:'no-store'});if(!res.ok)throw Error('对账数据读取失败');db=await res.json();showRange()}
  el('from').onchange=el('to').onchange=()=>{
@@ -744,6 +1045,94 @@ if(location.origin===live){
   }catch(err){el('save-note').textContent=err.message}finally{el('save').disabled=false}
  };
  try{await refreshFinance()}catch{db=null;showRange()}
+})();
+</script>
+<script data-atlas>
+(() => {
+  // The globe is a purely decorative orthographic projection, independent of report data.
+  const atlas=document.getElementById('atlas');
+  const ledger=document.body.classList.contains('ledger-on');
+  const sky=ledger?document.querySelector('.ledger-hero'):atlas.parentElement;
+  if(ledger){
+    function placeGlobe(){
+      const host=document.getElementById('ledger-overview').hidden?document.querySelector('.ledger-top'):sky;
+      if(host!==atlas.parentElement)host.prepend(atlas);
+    }
+    placeGlobe();
+    addEventListener('hashchange',placeGlobe);
+  }
+  const rad=Math.PI/180,tilt=26*rad,sin=Math.sin,cos=Math.cos;
+  function project(lon,lat){
+    const a=(lon-90)*rad,b=lat*rad,z=sin(tilt)*sin(b)+cos(tilt)*cos(b)*cos(a);
+    if(z<=0)return null;
+    return [(157*cos(b)*sin(a)).toFixed(1),(157*(sin(tilt)*cos(b)*cos(a)-cos(tilt)*sin(b))).toFixed(1)];
+  }
+  // Coarse outlines for a field of luminous land dots. No map tiles or network calls.
+  const shapes=[
+    [[-10,36],[-9,44],[3,44],[-5,49],[21,55],[6,59],[24,72],[41,68],[53,70],[62,67],[68,73],[76,71],[97,77],[114,73],[126,73],[139,71],[155,72],[179,67],[163,60],[158,51],[155,51],[159,61],[147,59],[140,53],[141,47],[135,43],[128,42],[129,35],[125,38],[121,40],[122,36],[119,35],[122,31],[119,25],[109,20],[105,21],[109,12],[105,9],[100,13],[104,2],[100,4],[97,13],[96,16],[91,22],[88,22],[82,16],[78,8],[72,20],[68,23],[59,25],[56,27],[55,24],[59,23],[51,15],[44,13],[35,28],[35,36],[26,36],[23,38],[18,43],[16,40],[11,44],[5,43],[3,37]],
+    [[-18,15],[-8,30],[8,37],[24,32],[33,31],[36,23],[44,11],[52,12],[43,-1],[39,-11],[35,-19],[33,-29],[18,-35],[12,-21],[12,-4],[10,4],[-4,5],[-13,10]],
+    [[112,-22],[128,-14],[131,-11],[138,-17],[143,-11],[147,-18],[154,-27],[150,-36],[144,-39],[137,-34],[131,-31],[117,-35]],
+    [[95,6],[102,2],[107,-6],[101,-4]],[[108,1],[117,8],[120,1],[116,-4],[111,-3]],
+    [[105,-6],[114,-7],[119,-9],[110,-8]],[[132,-1],[140,-3],[151,-10],[140,-8]],
+    [[130,31],[137,35],[142,44],[145,44],[142,37],[138,33]],
+    [[119,19],[123,18],[125,8],[126,5],[121,10]],[[49,-13],[51,-17],[46,-26],[44,-23]]
+  ];
+  function inside(poly,x,y){
+    let hit=false;
+    for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+      const [a,b]=poly[i],[c,d]=poly[j];
+      if((b>y)!==(d>y)&&x<(c-a)*(y-b)/(d-b)+a)hit=!hit;
+    }
+    return hit;
+  }
+  let land='',mesh='',stars='';
+  for(let lat=-48;lat<78;lat+=1.6){
+    const spacing=1.6/cos(lat*rad);
+    for(let lon=-15;lon<180;lon+=spacing){
+      const point=project(lon,lat);
+      if(point&&shapes.some(poly=>inside(poly,lon,lat)))land+='M'+point+'h.01';
+    }
+  }
+  for(let axis=0;axis<2;axis++){
+    for(let fixed=axis?0:-75;fixed<(axis?360:90);fixed+=15){
+      let drawing=false;
+      for(let n=-90;n<=(axis?90:270);n+=2){
+        const p=axis?project(fixed,n):project(n,fixed);
+        if(p)mesh+=(drawing?'L':'M')+p;
+        drawing=!!p;
+      }
+    }
+  }
+  for(let i=1;i<=215;i++)stars+='M'+((i*239)%835-500)+','+((i*i*241)%407-203)+'h.22';
+  document.getElementById('stars').setAttribute('d',stars);
+  document.getElementById('mesh').setAttribute('d',mesh);
+  document.getElementById('continents').setAttribute('d',land);
+  const hub=project(116,33);
+  const destinations=[[113,23],[84,31],[133,42],[100,16],[59,46],[73,21],[140,-24],[121,54]].map(pair=>project(...pair));
+  let signals='';
+  for(const [i,p] of destinations.entries()){
+    const controlX=(Number(hub[0])+Number(p[0]))/2,controlY=Math.min(hub[1],p[1])-34-i*4;
+    const route='M'+hub+'Q'+controlX+','+controlY+' '+p;
+    signals+='<path d="'+route+'" stroke="#80ffea" stroke-opacity=".56" stroke-width=".8"/>'+
+      '<path class="orbit-flight" d="'+route+'" stroke="#e2fff8" stroke-width="1.5" pathLength="100" style="animation-delay:-'+i+'s;animation-duration:8s"/>';
+  }
+  for(const [i,p] of [hub,...destinations].entries()){
+    signals+='<g transform="translate('+p+')"><circle r="16" fill="url(#glow)"/><circle r="7" class="beacon" stroke="#90ffec" style="animation-delay:-'+i+'s"/><circle r="2.4" fill="white"/></g>';
+  }
+  document.getElementById('signals').innerHTML=signals;
+  if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{
+    atlas.classList.toggle('paused',!entry.isIntersecting);
+  }).observe(atlas);
+  const motion=matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)');
+  sky.addEventListener('pointermove',event=>{
+    if(!motion.matches||document.documentElement.hasAttribute('data-static'))return;
+    const box=sky.getBoundingClientRect();
+    sky.style.setProperty('--dx',((event.clientX-box.left)/box.width-.5)*20+'px');
+    sky.style.setProperty('--dy',((event.clientY-box.top)/box.height-.5)*14+'px');
+  });
+  sky.addEventListener('pointerleave',()=>{
+    sky.style.removeProperty('--dx');sky.style.removeProperty('--dy');
+  });
 })();
 </script>
 </body></html>

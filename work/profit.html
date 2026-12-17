@@ -9,103 +9,217 @@
 })()
 </script>
 <style>
-:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
-*{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
-main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
-main{padding-bottom:48px}
+:root{color-scheme:dark;--ink:#edf7ff;--muted:#acc2d8;--line:#24415a;--jade:#79f6dc;--ice:#77cfff;--warm:#ffca89;--loss:#ff9b8a;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
+*{box-sizing:border-box;scrollbar-color:#326080 #091928;scrollbar-width:thin}
+body{margin:0;color:var(--ink);background:#050e1c;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,.masthead{max-width:1550px;margin:auto;padding:0 var(--pad)}
+main{padding-bottom:50px}
 h1,h2,p{margin:0;overflow-wrap:anywhere}
-h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
-h2{font-size:19px;line-height:1.45}
+h1{font-size:clamp(21px,2vw,32px);font-weight:580;line-height:1.45;letter-spacing:.01em}
+h2{font-size:19px;font-weight:570;line-height:1.45}
 p,small,.note{color:var(--muted);font-size:14px}
 [hidden]{display:none!important}
 a{color:var(--jade);text-decoration:none}
-a:hover{text-decoration:underline;text-underline-offset:4px}
-button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
+a:hover{color:white}
+button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:#0b1d31;padding:9px 13px;border:1px solid #30506c;border-radius:8px;line-height:1.5;transition:color .18s,background .18s,border-color .18s,box-shadow .22s,transform .22s var(--ease)}
+input::placeholder{color:#8da7be;opacity:1}
 button,select{cursor:pointer}
-button{font-weight:550}
-button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
-@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
-button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
-button.primary:enabled:hover{background:#00675f}
+button{font-weight:530}
+button:hover:enabled,input:focus,select:focus{background:#153049;border-color:#69cfc6}
+button.primary{color:#032625;font-weight:620;background:linear-gradient(115deg,#abffe9,#58e9d5);border-color:#87ffdf;box-shadow:0 5px 20px #36fdd314}
+button.primary:hover:enabled{background:#abffe9;box-shadow:0 6px 28px #47ffcf35;transform:translateY(-2px)}
+button:active:enabled{transform:scale(.98)}
 button:disabled{opacity:.55;cursor:default}
-:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
-.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
-.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
-.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
-.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
-.masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
-.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
+:focus-visible{outline:3px solid var(--ice);outline-offset:3px}
+::selection{color:white;background:#236989}
+.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:70px;overflow:auto;white-space:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:680;margin-right:auto;letter-spacing:-.02em}
+.brand svg{width:33px;height:35px}
+.masthead>a,.masthead>[aria-current]{color:var(--muted);font-weight:540;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
+.masthead>a:hover,.masthead>[aria-current]{color:var(--jade)}
+.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);box-shadow:0 0 14px #49ffddbb;transform:scaleX(0);transition:transform .26s var(--ease)}
 .masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
-@media(max-width:760px){
-  .masthead{min-height:66px;font-size:14px}
+.scene{position:relative;isolation:isolate;padding:clamp(30px,3.4vw,52px) 0;display:flex;flex-direction:column;justify-content:center;min-height:306px}
+.scene::before{content:"";position:absolute;inset:0 calc(-1 * var(--pad));z-index:-2;background:radial-gradient(ellipse 38% 75% at 72% 49%,var(--aura,#0a5863),transparent),radial-gradient(ellipse 67% 70% at 60% 42%,#0c2540,transparent);mask-image:linear-gradient(0deg,transparent,#000 18%,#000 82%,transparent)}
+.sky{position:absolute;inset:0 calc(-1 * var(--pad)) 0 39%;z-index:-1;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent)}
+.sky svg{display:block;width:100%;height:100%;animation:approach 1.25s var(--ease) backwards}
+.scene>:not(.sky){width:56%;animation:rise .62s var(--ease) backwards}
+.scene .actions{display:flex;gap:12px 20px;align-items:center;flex-wrap:wrap;margin-top:25px;animation-delay:.14s}
+.actions button{display:inline-flex;align-items:center;gap:9px;padding-inline:18px}
+.symbol{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.actions button:disabled .symbol{animation:spin 1.25s linear infinite}
+.panel{background:linear-gradient(122deg,#0d2238cf,#0b1d3199 78%);border:1px solid var(--line);border-radius:15px;box-shadow:0 15px 52px #0002,inset 0 1px #bfefff07;animation:rise .63s .12s var(--ease) backwards}
+.orbits{transform-origin:350px 170px;animation:spin 60s linear infinite}
+.pulse{animation:shine 3s ease-in-out infinite alternate}
+.float{animation:float 5.2s ease-in-out infinite alternate}
+@keyframes rise{from{opacity:.25;transform:translateY(12px)}}
+@keyframes approach{from{opacity:.14;transform:scale(.86) translateX(5%)}}
+@keyframes reveal{from{opacity:.28}}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes shine{from{opacity:.5}to{opacity:1}}
+@keyframes float{from{transform:translateY(4px)}to{transform:translateY(-6px)}}
+@media(max-width:900px){
+  .masthead{min-height:64px;font-size:14px}
   .brand{font-size:21px;gap:7px}
   .brand svg{width:29px;height:29px}
-  h1{margin:23px 0 16px}
   input,select{font-size:16px}
+  .scene{min-height:245px}
+  .sky{left:45%}
 }
-@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
-@keyframes reveal{from{opacity:.3}}
+@media(max-width:680px){
+  .scene{padding:24px 0}
+  .scene::before{background:radial-gradient(ellipse 70% 42% at 50% 57%,var(--aura,#0a5863),transparent)}
+  .scene>:not(.sky){width:100%}
+  .scene .actions{margin-top:4px;gap:10px}
+  .sky{position:relative;inset:auto;margin:0 calc(-1 * var(--pad));height:clamp(155px,48vw,218px)}
+}
+@media(min-width:370px) and (max-width:540px){
+  .masthead{min-height:58px;font-size:13px;gap:12px}
+}
+@media(max-width:369px){
+  .masthead{flex-wrap:wrap;gap:0 14px;padding-top:12px;font-size:13px}
+  .brand{flex-basis:100%}
+  .masthead>a,.masthead>[aria-current]{padding:12px 0}
+}
+.scroll{max-width:100%;overflow:auto;max-height:480px;scrollbar-gutter:stable}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap;text-align:left}
+td,th{padding:12px 14px;border-bottom:1px solid #20384d}
+th{position:sticky;top:0;background:#102a43;color:#c3d8ea;font-weight:550;z-index:2}
+td{background:#091a2c;color:#e1eef9;transition:background .16s}
+tr:hover td{background:#103349}
+td:first-child,th:first-child{position:sticky;left:0;text-align:left;border-right:1px solid var(--line);z-index:1}
+th:first-child{z-index:3}
+@media(max-width:760px){td,th{padding:11px 10px}}
 
 body>nav[aria-label="店铺导航"]{display:none}
-#gap:not(:empty),#pending:not(:empty){color:#854318;background:#fff7ea;padding:10px 14px;border-radius:6px;margin:16px 0;animation:rise .26s var(--ease)}
-@media(max-width:440px){
-  .masthead{flex-wrap:wrap;gap:0 14px;padding-top:12px}
-  .brand{flex-basis:100%}
-  .masthead>a{padding:12px 0}
-}
-
-/* The horizon is decorative. Keep it behind the figures and controls. */
-.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
-.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
-.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
-.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
-@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
-
-.scroll{max-width:100%;overflow:auto;max-height:480px}
-table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap;text-align:left}
-td,th{padding:11px 14px;border-bottom:1px solid var(--line)}
-th{position:sticky;top:0;background:#f5f8fb;color:#425771;font-weight:600;z-index:2}
-td{background:white}
-tr:hover td{background:#f4fbfa}
-@media(max-width:760px){td,th{padding:10px}}
-
-.section-nav,.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.section-nav{gap:12px 25px;margin-bottom:18px}
-section{border-top:1px solid var(--line);padding:22px 0 30px;scroll-margin-top:60px}
+#total{margin-top:22px;color:#d3e8f7;font-size:16px}
+#total strong{display:block;color:var(--ink);font-size:clamp(38px,4.9vw,80px);line-height:1.2;letter-spacing:-.045em;font-weight:530;margin-top:6px;animation:amount .58s var(--ease)}
+#total strong.loss,.error{color:var(--loss)}
+#total strong.pending{color:var(--warm);font-size:clamp(34px,4vw,53px)}
+#periodRange{color:var(--ice);margin-left:12px}
+@keyframes amount{from{clip-path:inset(0 0 95%);transform:translateY(7px)}}
+.section-nav a{display:inline-flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid #65c9b955;transition:border-color .2s}
+.section-nav a::after{content:"";height:6px;width:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);transition:translate .24s var(--ease)}
+.section-nav a:hover{border-color:currentColor}
+.section-nav a:hover::after{translate:3px}
+#msg:not(:empty){position:sticky;top:8px;background:#103545;border:1px solid #23868a;border-radius:9px;padding:10px 14px;overflow-wrap:anywhere;z-index:5;animation:rise .22s var(--ease)}
+section{padding:clamp(16px,1.75vw,26px);scroll-margin-top:68px;margin-bottom:22px}
+section:target{border-color:#498990}
 section:target h2{animation:focus-section .85s var(--ease)}
 @keyframes focus-section{from{color:var(--jade);transform:translateX(5px)}}
-h2{margin-bottom:12px}
-p:not(:empty),.scroll{margin-top:12px}
-label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:7px;color:#425771;font-size:14px;max-width:100%;margin:4px 6px 4px 0}
+h2{display:flex;align-items:center;gap:11px;margin-bottom:18px}
+h2 .symbol{color:var(--jade);width:22px;height:22px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);font-size:14px;max-width:100%;margin:4px 6px 4px 0}
 label input,label select{color:var(--ink);font-size:15px}
+#reload:disabled .symbol{animation:spin 1.25s linear infinite}
+#reload{margin-left:auto;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+#pg,#skuCount{color:var(--ice);font-size:14px}
 #fees button{margin:6px 4px 6px 0}
-#msg:not(:empty){position:sticky;top:0;background:#eef8f6;padding:10px 14px;overflow-wrap:anywhere;z-index:5;animation:rise .22s var(--ease)}
-#total:not(:empty){color:white;font-size:clamp(24px,2.5vw,38px);font-weight:600;line-height:1.4;letter-spacing:-.02em;margin:20px 0;animation:rise .36s var(--ease)}
-#total:empty{display:none}
-#days td:last-child{white-space:normal;min-width:220px}
-#days td:nth-child(8){font-weight:600}
-#days table{animation:reveal .2s var(--ease)}
+section p:not(:empty){margin-top:12px}
+.note{font-size:13px}
+#gap:not(:empty),#pending:not(:empty){color:var(--warm);background:#ffb0390d;border-left:2px solid #ffb963;padding:10px 14px;animation:rise .26s var(--ease)}
+.scroll{margin-top:18px;border:1px solid var(--line);border-radius:9px}
+#days td:last-child{white-space:normal;min-width:220px;color:var(--muted)}
+#days td:nth-child(8){font-weight:620;color:var(--jade)}
+#days td.loss:nth-child(8){color:var(--loss)}
+#days td.pending:nth-child(8){color:var(--warm)}
+#days table,#detail table,#catalog table{animation:reveal .25s var(--ease)}
+#days :is(td,th):not(:first-child,:last-child){text-align:right}
 td input{width:108px}
-.error{color:#a4432e}
+#catalog :is(td,th):first-child{white-space:normal;min-width:180px;max-width:340px;overflow-wrap:anywhere}
+#catalog td button{color:var(--jade);border-color:#275862}
+@media(max-width:1060px){#reload{margin-left:0}}
 @media(max-width:760px){
   .bar{gap:8px}
   label,.bar>input,.bar>select{width:100%;margin-right:0}
   label input,label select{flex:1;font-size:16px}
-  #oneday,#yesterday,#week,#reload{flex:1 1 45%;padding:8px 5px;font-size:14px}
-  .section-nav{font-size:14px;gap:13px}
+  #oneday,#yesterday,#week,#reload{flex:1 1 44%;padding:9px 3px;font-size:13px}
+  .section-nav{font-size:14px;justify-content:space-between}
+  #catalog :is(td,th):first-child{position:static;min-width:165px;max-width:220px}
+  #catalog th:first-child{position:sticky;left:auto}
+  #periodRange{display:block;margin:4px 0 0}
+  #total{margin-top:14px}
 }
-
+@media(max-width:380px){#reload svg{display:none}.section-nav{font-size:13px}}
 html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style><body><nav class="masthead" aria-label="主导航"><strong class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
 <defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
 <linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
-<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><main><h1>经营利润</h1><nav class="section-nav" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav><div id="msg" role="status"></div>
-<section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload" class="primary">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="horizon"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
-<section id="costs"><h2>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll"></div></section>
-<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave" class="primary">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
-<section id="orders"><h2>订单商品与售后明细</h2><div class="bar"><select id="which"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail"></div></section>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><main>
+<header class="scene">
+<div><h1>经营利润</h1><p id="total" class="horizon" aria-live="polite">读取中</p></div>
+<div class="sky" aria-hidden="true"><svg viewBox="0 0 700 340" fill="none">
+<defs>
+  <pattern id="skyDust" width="221" height="179" patternUnits="userSpaceOnUse" fill="#d6f5ff">
+    <circle cx="45" cy="60" r=".85"/><circle cx="13" cy="28" r=".5"/><circle cx="109" cy="166" r=".7"/><circle cx="206" cy="104" r="1"/>
+    <path d="M19 142h1m60-47h2m38-71h1m80 27h1m-35 39h1m2 55h1m-42-23h2m-46-70h1m-32 73h2" stroke="#9ad8ff"/>
+  </pattern>
+  <linearGradient id="rim"><stop stop-color="#00a5bb"/><stop offset=".17" stop-color="#c7fff5"/><stop offset=".48" stop-color="#4bffd4"/><stop offset=".7" stop-color="#15799d"/><stop offset=".95" stop-color="#9fe8ff"/><stop offset="1" stop-color="#2c83cf"/></linearGradient>
+  <radialGradient id="flare"><stop stop-color="#fff"/><stop offset=".1" stop-color="#fffbe2"/><stop offset=".3" stop-color="#ffe5a7" stop-opacity=".6"/><stop offset="1" stop-color="#ffb650" stop-opacity="0"/></radialGradient>
+  <radialGradient id="frost"><stop stop-color="white"/><stop offset=".14" stop-color="#a7fffa"/><stop offset="1" stop-color="#47eaff" stop-opacity="0"/></radialGradient>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+  <linearGradient id="alloy" x2="1" y2=".36"><stop stop-color="#298b96"/><stop offset=".18" stop-color="#104f62"/><stop offset=".3" stop-color="#85edce"/><stop offset=".38" stop-color="#338795"/><stop offset=".76" stop-color="#153f66"/><stop offset="1" stop-color="#62cef0"/></linearGradient>
+  <linearGradient id="obverse" x2=".8" y2="1"><stop stop-color="#5cf4df"/><stop offset=".35" stop-color="#0d8c98"/><stop offset=".58" stop-color="#07526c"/><stop offset="1" stop-color="#061937"/></linearGradient>
+  <linearGradient id="gold" x2=".25" y2="1"><stop stop-color="#fffce1"/><stop offset=".55" stop-color="#ffd88f"/><stop offset="1" stop-color="#ffa942"/></linearGradient>
+  <g id="disc">
+    <path d="M-144 0v12a144 41 0 0 0 288 0V0" fill="url(#alloy)" stroke="#2988af"/>
+    <ellipse rx="144" ry="41" fill="#0c3551" stroke="url(#rim)" stroke-width="2"/>
+    <ellipse rx="132" ry="36" stroke="#65e8ec" stroke-dasharray="2 5"/>
+  </g>
+  <path id="yuan" d="M-50-56H-26L0-14 26-56H50L17-7H41V7H10V19H41V33H10V59H-10V33H-41V19H-10V7H-41V-7H-17Z"/>
+</defs>
+<path fill="url(#skyDust)" opacity=".6" d="M0 0h700v340H0z"/>
+<g transform="translate(350 245) scale(1 .245) translate(-350 -170)">
+  <g stroke="#49c6e6">
+    <circle cx="350" cy="170" r="299" opacity=".27"/><circle cx="350" cy="170" r="245" opacity=".6" stroke-dasharray="2 10"/>
+    <circle cx="350" cy="170" r="202" opacity=".45" stroke-width="2"/>
+  </g>
+  <g class="orbits"><circle cx="350" cy="170" r="271" stroke="url(#rim)" stroke-width="2" stroke-dasharray="160 200 80 410"/>
+    <circle cx="620" cy="170" r="8" fill="#b5faff"/><circle cx="620" cy="170" r="60" fill="url(#frost)"/>
+  </g>
+</g>
+<g transform="translate(350 240)">
+  <use href="#disc" y="15"/><use href="#disc"/><use href="#disc" y="-15"/>
+  <ellipse cy="-12" rx="101" ry="27" fill="#36ffe1" filter="url(#glow)" opacity=".75"/>
+</g>
+<g transform="rotate(-16 350 155)">
+  <ellipse cx="350" cy="155" rx="291" ry="50" stroke="#62effe" opacity=".4"/>
+  <ellipse cx="350" cy="155" rx="328" ry="64" stroke="#a5edff" stroke-dasharray="1 6" opacity=".6"/>
+</g>
+<g class="float">
+  <g transform="translate(350 128) rotate(-16) skewY(-6) scale(.91 1)">
+    <circle r="106" fill="#1bf6d7" filter="url(#glow)" opacity=".3"/>
+    <circle cx="13" cy="6" r="105" fill="url(#alloy)" stroke="url(#rim)" stroke-width="3"/>
+    <circle cx="10" cy="5" r="104" stroke="#a2fff2" stroke-dasharray="1 4" stroke-width="9" opacity=".58"/>
+    <circle r="104" fill="url(#obverse)" stroke="url(#rim)" stroke-width="6"/>
+    <circle r="96" stroke="#063644" stroke-width="2"/>
+    <circle r="89" stroke="url(#rim)" stroke-dasharray="1.8 4.4" stroke-width="9"/>
+    <circle r="79" stroke="#93ffea" opacity=".8"/>
+    <circle r="76" stroke="#004454"/>
+    <use href="#yuan" fill="#ffb945" filter="url(#glow)" opacity=".7"/>
+    <use href="#yuan" x="3" y="4" fill="#82492b" stroke="#cd7733" stroke-width="2"/>
+    <use href="#yuan" fill="url(#gold)" stroke="#fff6ca" stroke-width="1.5"/>
+    <circle cx="-55" cy="-90" r="22" fill="url(#frost)"/>
+  </g>
+</g>
+<g transform="rotate(-16 350 155)">
+  <path d="M59 155a291 50 0 0 0 582 0" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M68 167Q145 216 440 203" stroke="#49ffd8" stroke-width="5" filter="url(#glow)"/>
+  <g class="pulse">
+    <circle cx="551" cy="191" r="29" fill="url(#flare)"/><ellipse cx="551" cy="191" rx="91" ry="3" fill="url(#flare)"/>
+    <circle cx="167" cy="194" r="12" fill="url(#frost)"/><circle cx="167" cy="194" r="3" fill="white"/>
+  </g>
+</g>
+</svg></div>
+<nav class="section-nav actions" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav>
+</header>
+<div id="msg" role="status"></div>
+<section class="panel"><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload" class="primary"><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6M20 10a8.5 8.5 0 0 0-16-1M4 14a8.5 8.5 0 0 0 16 1"/></svg>刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days" tabindex="0" role="region" aria-label="逐日经营利润"></div></section>
+<section class="panel" id="costs"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 4l9 5"/></svg>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll" tabindex="0" role="region" aria-label="SKU 成本记录"></div></section>
+<section class="panel" id="fees"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5a2 2 0 0 1 2-2h13v4M4 7h17v13H4V7M21 11h-6v5h6M17 13.5h.2"/></svg>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave" class="primary">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
+<section class="panel" id="orders"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-4-2-3 2-3-2-4 2zM9 8h6M9 12h6"/></svg>订单商品与售后明细</h2><div class="bar"><select id="which" aria-label="明细类型"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" aria-label="搜索订单号、售后号或 SKU" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail" tabindex="0" role="region" aria-label="订单和退款记录"></div></section>
 </main><script>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '—').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -162,7 +276,12 @@ function daily() {
       notes.join('；') || '正式结果请查看工作台']);
   }
   const title=(span ? '区间' : '当日')+(estimates ? '预估经营利润' : '参考经营利润');
-  $('total').textContent = title+'  '+(missing ? '待核算' : '¥'+money(sum));
+  const amount=document.createElement('strong'), dates=document.createElement('small');
+  dates.id='periodRange';
+  dates.textContent=lo===hi?lo:lo+' 至 '+hi;
+  amount.textContent=missing?'待核算':'¥'+money(sum);
+  amount.className=missing?'pending':sum<0?'loss':'';
+  $('total').replaceChildren(title+' ',dates,amount);
   $('gap').textContent = [
     D.profitNote,
     D.incremental.error,
@@ -172,6 +291,10 @@ function daily() {
     manualOnly ? manualOnly+' 天仅登记了平台净费，未计入其他经营净扣款。' : ''
   ].filter(Boolean).join(' · ');
   $('days').innerHTML = table(['日期','商家实收','SKU 成本','成功退款','推广消耗','平台净费','其他扣款','经营利润','核对结果'],rows);
+  $('days').querySelectorAll('tbody tr').forEach((row,i)=>{
+    const profit=summaries.get(rows[i][0])?.profit;
+    row.cells[7].className=profit==null?'pending':profit<0?'loss':'';
+  });
 }
 function catalog() {
   if (!D) return;
@@ -306,7 +429,7 @@ $('next').onclick=()=>{page++;details()};
 async function refresh() {
   $('reload').disabled=true;
   try {await load(!D); $('msg').textContent=''}
-  catch(e) {$('msg').textContent='无法更新数据，请稍后重试。'+e.message}
+  catch(e) {if(!D)$('total').textContent='数据暂不可用';$('msg').textContent='无法更新数据，请稍后重试。'+e.message}
   finally {$('reload').disabled=false}
 }
 $('reload').onclick=refresh;
