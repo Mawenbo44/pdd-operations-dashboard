@@ -544,7 +544,7 @@ if(location.origin===live){
   el('turnover').hidden=false;
   showReceipts(lo,hi,n+1);
   el('total').textContent=profit==null?'待核算':currency(profit);
-  el('total').closest('section').querySelector('h2').textContent=incrementDays?'预估经营利润':'经营利润';
+  el('total').closest('section').querySelector('h2').textContent=incrementDays?'预估经营利润':'参考经营利润';
   if(profit!=null){
    const steps=[['成交',known.get('商家实收').sum],['成本',-known.get('商品成本').sum],
                 ['退款',-known.get('成功退款').sum],['推广',-known.get('推广消耗').sum],
@@ -565,6 +565,7 @@ if(location.origin===live){
    }
   }
   const notes=[...issues].slice(0,3);
+  if(profit!=null&&db.profitNote)notes.push(db.profitNote);
   if(missingDays)notes.unshift(missingDays+' 天待核算');
   if(issues.size>3)notes.push('其余缺口请看账务明细');
   if(manualDays)notes.push(manualDays+' 天采用手填平台费用，未计入其他经营扣款');

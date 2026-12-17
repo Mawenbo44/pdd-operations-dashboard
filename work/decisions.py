@@ -3,6 +3,8 @@ from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
 from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import json
 import sqlite3
 
 from business_ledger import TZ
@@ -119,6 +121,26 @@ def verified_payment(day):
             and day.get('detailOrders')==p['sameDay']+p['priorPaid'])
 
 
+def profit_pending_reason(row, today):
+    """Return the shared reason a shop-day cannot certify operating profit."""
+    if not row:return '日期未覆盖'
+    if row['day']>=today:return '当日未结'
+    if row.get('profitConfirmed') is False:return row.get('profitPendingReason') or '利润待核'
+    if row.get('gaps'):return '、'.join(row['gaps'])
+    available=row.get('available',{})
+    if (available.get('dealConflict') or not available.get('trade') or not available.get('orders')
+            or row.get('reportedOrders')!=row.get('orders') or row.get('gmv') is None
+            or (not available.get('dealEvidence') and row.get('detailOrders',row.get('orders'))!=row.get('orders'))):
+        return '交易与订单待核'
+    if not available.get('ads'):
+        return row.get('adStatus') or '推广账户与分天报表待核'
+    if not all(available.get(k) for k in ('refunds','debits','bills')):
+        return '退款与资金待核'
+    if row.get('estimated') or row.get('incomeEstimated'):return '仅有预估数据'
+    if type(row.get('profit')) is not int:return '利润待核'
+    return None
+
+
 def analyze(info,tables,items,stock,window=None):
     """One consistent generation, current selection compared with the adjacent equal period."""
     today=dt.date.fromisoformat(info['today'])
@@ -160,10 +182,11 @@ def analyze(info,tables,items,stock,window=None):
                 issues=set(row.get('gaps',[]))
                 if row.get('audit')!='核心核验通过':
                     issues.update((row.get('audit') or '待核验').split('；'))
+                if not issues and row.get('profitPendingReason'):issues.add(row['profitPendingReason'])
                 problems.update(sorted(issues))
         return '、'.join(f'{k} {v} 天' for k,v in problems.most_common(4))
     covered=sum(d in db and db[d].get('audit')=='核心核验通过' for d in current)
-    profit_days=sum(db.get(d,{}).get('profit') is not None for d in current)
+    profit_days=sum(not profit_pending_reason(db.get(d),info['today']) for d in current)
     issues=notes(current)
     sync=info.get('sync') or {}
     live='实时资金接口受限，历史账单单独核验。' if info.get('onlineDenied') else ''
@@ -191,8 +214,7 @@ def analyze(info,tables,items,stock,window=None):
     def exact(period):
         return sales_ok(period) and all(not db[d].get('incomeEstimated') for d in period)
     def profit_ok(period):
-        return exact(period) and trade_ok(period) and ready(period,'orders','ads','refunds','debits','bills') and all(
-            not db[d]['gaps'] and not db[d].get('estimated') and db[d]['profit'] is not None for d in period)
+        return all(not profit_pending_reason(db.get(d),info['today']) for d in period)
     def rollup(period):
         checked=trade_ok(period)
         paid=exact(period)
@@ -375,9 +397,13 @@ def analyze(info,tables,items,stock,window=None):
             net=value('adNet')
             focus=''
             query=''
+            incomplete=False
             if not conflict and un==0:
                 ads=groups(rows('adproducts'),lambda r:r[1])
-                if ads:
+                incomplete=not ads or any(total(group,4) is None for group in ads.values())
+                if incomplete:
+                    focus='商品消耗有未披露项，暂不排名。'
+                else:
                     g=max(ads.values(),key=lambda rs:total(rs,4))
                     query=g[0][1]
                     focus=f'消耗最高的商品 {query} 花费 {cash(total(g,4))}，净归因 {cash(total(g,6))}。'
@@ -389,8 +415,9 @@ def analyze(info,tables,items,stock,window=None):
                 if value('views',previous) and value('views') and value('clicks',previous) is not None:
                     ctr_drop=value('clicks')*value('views',previous)<value('clicks',previous)*value('views')
                     prior_text+=f'上期点击率 {rate(value("clicks",previous),value("views",previous))}。'
-            add(9,'待核' if conflict or un!=0 else '关注' if net<=0 or net<spend or decline or ctr_drop else '稳定',
+            add(9,'待核' if conflict or un!=0 or incomplete else '关注' if net<=0 or net<spend or decline or ctr_drop else '稳定',
                 f'消耗 {cash(spend)}，归因净成交 {cash(net)}，净投产 {net/spend:.2f}。',
+                '先核对未披露的商品消耗，暂缓单品预算判断。' if incomplete else
                 '核对归因窗口与退款，优先看有消耗无净成交的计划。' if net<=0 else
                 '点击率下降，先抽查高消耗商品的展示价格与素材，单独测试一项改动。' if ctr_drop else
                 '净投产下降，拆查点击后的成交与退款。暂缓追加预算。' if decline else
@@ -528,7 +555,14 @@ def compare(results,missing):
                 action='检查缺失日期，或选择已完成同步的相同周期。',evidence='暂估收入不参与正式利润对比。')
 
 
-def dashboard(base,workspace,ids,window,fetch):
+def evidence_hash(card,ids):
+    """Identify the exact cohort and evidence shown, independent of card ordering."""
+    fields=('id','query','target','status','fact','sample','evidence','action','check','basis','impact')
+    data=[sorted(ids),{key:card.get(key) for key in fields}]
+    return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def dashboard(base,workspace,ids,window,fetch,*,visible_labels=None):
     import re
     if not ids or len(ids)!=len(set(ids)) or any(not re.fullmatch('[a-f0-9]{32}',k) for k in ids):
         raise LookupError('店铺不可用')
@@ -538,18 +572,27 @@ def dashboard(base,workspace,ids,window,fetch):
                 "select id,label,mall from accounts where workspace=? and status='ready' and mall is not null",(workspace,))}
         scope=visible()
         if not set(ids)<=scope.keys():raise LookupError('店铺不可用')
+        if visible_labels is not None:
+            # The assistant can detect an explicit shop outside the selection.
+            # No unselected report is loaded or returned to the client.
+            visible_labels.update(label for label,_ in scope.values() if label)
         results=[]
         missing=[]
         for k in ids:
             label,mid=scope[k]
             try:
                 result=fetch(base/k,int(mid),label,'decisions',window=window)
-                results.append(dict(result,id=k,label=label))
+                item=dict(result,id=k,label=label)
+                for field in ('cards','insights'):
+                    if field in item:
+                        item[field]=[dict(c,evidenceHash=evidence_hash(c,[k])) for c in item[field]]
+                results.append(item)
             except (sqlite3.Error,ValueError,TypeError,KeyError,OSError):
                 missing.append(dict(id=k,label=label,reason='店铺报表暂不可读，请检查同步和来源'))
         current=visible()
         if any(current.get(k)!=scope[k] for k in ids):raise LookupError('店铺已变化')
     comparison=compare(results,missing)
+    comparison['evidenceHash']=evidence_hash(comparison,ids)
     comparison.update(owner='店主',stop='若店铺范围或核算口径变化，暂停排名。')
     return dict(version=1,shops=results,missing=missing,comparison=comparison,
                 selected=len(ids),covered=len(results),asOf=dt.datetime.now(TZ).isoformat(timespec='seconds'))

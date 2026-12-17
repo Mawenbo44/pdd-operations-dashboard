@@ -146,9 +146,9 @@ def dashboard(base,workspace,key,qty=1,view='all'):
                 publishing=ops_publish.status(mid),version=1)
 
 
-def _compose(body,mid,ai):
+def _compose(body,mid,ai,workspace):
     try:
-        product=ops_product.build(body['input'],ai=ai)
+        product=ops_product.build(body['input'],ai=ai,workspace=workspace)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     if body.get('title'):
@@ -256,7 +256,7 @@ def _track(mid,draft):
     return draft
 
 
-def _listing(db,mid,data,op,body,now,ref):
+def _listing(db,mid,data,op,body,now,ref,workspace):
     if op=='draft':
         require(len(data['draft'])<300,'草稿已达上限，请联系管理员整理历史记录')
         ai=body.get('ai') is True
@@ -265,7 +265,7 @@ def _listing(db,mid,data,op,body,now,ref):
                             (mid,body['nonce'])).fetchone()
             require(not last or (dt.datetime.fromisoformat(now)-dt.datetime.fromisoformat(last[0])).total_seconds()>=5,
                     '请稍等 5 秒再生成 AI 草稿')
-        d=dict(_compose(body,mid,ai),id=ref,checked=now,state='draft')
+        d=dict(_compose(body,mid,ai,workspace),id=ref,checked=now,state='draft')
         return _put(db,mid,'draft',d)
     d=_find(data,'draft',body['id'])
     if d.get('launchId') and op in ('request','confirm'):
@@ -321,10 +321,10 @@ def _listing(db,mid,data,op,body,now,ref):
     return _put(db,mid,'draft',d)
 
 
-def _perform(folder,mid,role,op,body):
+def _perform(folder,mid,role,op,body,workspace):
     now=stamp()
     if op=='estimate':
-        return _compose(body,mid,False)
+        return _compose(body,mid,False,workspace)
     nonce=body.get('nonce')
     require(isinstance(nonce,str) and re.fullmatch('[a-f0-9]{32}',nonce),'缺少有效的操作编号')
     signature=hashlib.sha256(_dump(body).encode()).hexdigest()
@@ -340,10 +340,10 @@ def _perform(folder,mid,role,op,body):
         data=_items(db,mid)
         if op in LAUNCH:
             import launch_ops
-            result=launch_ops.perform(db,mid,data,folder,op,body,now,ref)
+            result=launch_ops.perform(db,mid,data,folder,op,body,now,ref,workspace)
         elif op in ('draft','check','request','rehearse','discard','confirm','review') or (
                 op in ('approve','reject') and body.get('kind')=='draft'):
-            result=_listing(db,mid,data,op,body,now,ref)
+            result=_listing(db,mid,data,op,body,now,ref,workspace)
         else:
             result=_task(db,mid,data,folder,op,body,now,ref)
         db.execute('update journal set ref=?,state=? where mid=? and nonce=?',
@@ -363,7 +363,7 @@ def perform(base,workspace,role,body):
         with am.account_operation(folder):
             if _shop(base,workspace,key)!=(folder,mid,label):
                 raise LookupError()
-            return _perform(folder,mid,role,op,body)
+            return _perform(folder,mid,role,op,body,workspace)
     except ValueError as exc:
         if str(exc).startswith('店铺正在'):
             raise Invalid('店铺正在同步，请稍后重试') from None

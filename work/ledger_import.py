@@ -1,0 +1,142 @@
+"""Commit an official shop report and its independently checked evidence together."""
+from contextlib import closing, contextmanager
+import json
+import datetime as dt
+from pathlib import Path
+
+import business_ledger as ledger
+import import_conflicts
+import order_evidence as evidence
+import profit_import
+import profit_store
+
+
+@contextmanager
+def transaction(folder, mid, *, payments=False):
+    # executescript() can commit implicitly. Finish schema setup before BEGIN.
+    root = Path(folder).resolve()
+    if (root/'pdd.db') != Path(profit_store.DB).resolve() or (root/'collection.db').is_symlink():
+        raise ValueError('报表账本路径不符')
+    with closing(profit_store.connect()) as db:
+        if profit_store.shop(db) != mid:
+            raise ValueError('报表店铺不符')
+        with closing(ledger.connect(root)) as aux, aux:
+            evidence.init(aux)
+            import_conflicts.init(aux)
+            if payments:
+                import payment_evidence
+                payment_evidence.init(aux)
+        # Evidence helpers use the same unqualified table names on their own
+        # connection. Never fall through to a shadow table in the main file.
+        if db.execute("""select 1 from main.sqlite_master where lower(name) in
+                ('parts','cases','changes','source_days','payment_orders','payment_days','import_conflicts')""").fetchone():
+            raise ValueError('账本表名重叠，暂停导入')
+        db.execute('attach database ? as evidence', (str(root/'collection.db'),))
+        for schema in ('main', 'evidence'):
+            if db.execute(f'pragma {schema}.journal_mode').fetchone()[0] not in ('delete', 'persist', 'truncate'):
+                raise ValueError('当前数据库日志模式不支持跨库原子导入')
+        with db:
+            db.execute('begin immediate')
+            if profit_store.shop(db) != mid:
+                raise ValueError('报表店铺不符')
+            yield db
+
+
+def refund_snapshot(folder, mid, items, first, last, *, window=None):
+    """Main list includes today. History lookups include only complete application days."""
+    partial = first is None and last is None
+    if partial:
+        now = ledger.stamp()
+        rows = {k: evidence.case_row(mid, k, r, now) for k, r in items.items()}
+        counts = {}
+    else:
+        rows, counts = evidence.prepare_cases(mid, items, first, last)
+    with transaction(folder, mid) as db:
+        issues = evidence.case_conflicts(db, mid, rows, counts)
+        # Old copies may contain a main-ledger row without matching evidence.
+        for row in rows.values():
+            old = db.execute('select sn,day,cents from p_ref where mid=? and ref=?', row[:2]).fetchone()
+            if old and (old[0] != row[2] or old[1] and tuple(old[1:]) != row[4:6]):
+                issues.append(import_conflicts.Conflict(row[1], old[0], {old[1], row[3], row[4]},
+                              '退款主账冲突', tuple(old[1:]), row[4:6]))
+        blocked = {issue.item for issue in issues}
+        accepted = {k: r for k, r in items.items() if k not in blocked}
+        valid = {k: rows[k] for k in accepted}
+        db.execute("""create table if not exists profit_source(
+            shop integer,kind text,id text,data text,primary key(shop,kind,id))""")
+        db.executemany("insert or replace into profit_source values(?,'refunds',?,?)",
+                       [(mid, k, json.dumps(v, ensure_ascii=False)) for k, v in accepted.items()])
+        profit_import.upsert_refunds(db, mid, accepted)
+        import_conflicts.update(db, mid, 'refunds', valid if not partial else (), issues)
+        for day in import_conflicts.pending_days(db, mid, 'refunds'):
+            counts.pop(day, None)
+        evidence.write_cases(db, mid, valid, counts)
+        if window and not issues:
+            db.execute("""create table if not exists profit_scope(
+                shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))""")
+            db.execute("insert or replace into profit_scope values(?,'refunds',?,?,?)",
+                       (mid, *window, len(rows)))
+        if window:
+            counts.pop(str(last), None)  # Today is not a closed application day.
+        db.executemany("insert or replace into p_loaded values(?,'refunds',?,?,?)",
+                       [(mid, day, day, n) for day, n in counts.items()])
+    if issues:
+        raise ValueError('已确认售后变化，保留上次快照并等待复核')
+
+
+def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
+    """Persist all uncontested orders. A bad order can only invalidate its related days."""
+    import payment_evidence
+
+    scope = set(ledger.dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi)))
+    if covered is not None:
+        scope.intersection_update(covered)
+    profit_import.check_scope(mid, rows, lo, hi)
+    groups = evidence.prepare_parts(mid, rows)
+    multi = {sn for sn, lines in groups.items() if len(lines) > 1}
+    singles = [row for row in rows if row['订单号'].strip() not in multi]
+    sales = profit_import.sale_rows(singles, mid)
+    payment_rows = payment_evidence.prepare(mid, singles) if payments else {}
+    with transaction(folder, mid, payments=payments) as db:
+        issues = evidence.part_conflicts(db, mid, groups, scope)
+        issues.extend(profit_import.sale_conflicts(db, mid, sales, scope, multi))
+        if payments:
+            issues.extend(payment_evidence.conflicts(db, mid, payment_rows))
+        blocked = {issue.sn for issue in issues}
+        if not payments:
+            # A weaker file cannot settle a previously observed payment change.
+            blocked.update(import_conflicts.pending_payments(db, mid))
+        if covered is not None:
+            # Rolling exports still reveal explicit conflicts on retained days.
+            # Only insert rows from independently confirmed business days.
+            blocked.update(sn for sn, lines in groups.items() if lines[0][3] not in scope)
+        # Keep each multi-line item, but never allocate an order-level payment
+        # to individual lines, or mark its business day as fully covered.
+        affected = {sn: {groups[sn][0][3]} for sn in multi}
+        if payments and affected:
+            for row in rows:
+                sn = row['订单号'].strip()
+                if sn in affected:
+                    paid = profit_import.beijing_time(row['支付时间'])
+                    if paid:
+                        affected[sn].add(paid[:10])
+        for sn, days in affected.items():
+            issues.append(import_conflicts.Conflict(sn, sn, days, '多商品金额分摊待核', None, len(groups[sn])))
+        for sn in blocked:
+            groups.pop(sn, None)
+            sales.pop(sn, None)
+            payment_rows.pop(sn, None)
+        import_conflicts.update(db, mid, 'orders', sales, issues)
+        complete = scope - import_conflicts.pending_days(db, mid, 'orders')
+        evidence.write_parts(db, mid, groups, complete)
+        profit_import.write_sales(db, sales)
+        if payments:
+            payment_evidence.write(db, mid, payment_rows, complete)
+        counts = dict.fromkeys(complete, 0)
+        for row in sales.values():
+            if row[6] in counts:
+                counts[row[6]] += 1
+        db.executemany("insert or replace into p_loaded values(?,'orders',?,?,?)",
+                       [(mid, day, day, n) for day, n in counts.items()])
+    if issues:
+        raise ValueError('订单金额或商品行待核，已保留历史并单独保存未冲突订单')

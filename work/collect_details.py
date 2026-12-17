@@ -81,7 +81,7 @@ def catalog(cdp, shop, mid, *, photos=None):
     rows, skus = [], []
     sku_complete = True
     for g in goods.values():
-        def price(field):
+        def price(field,g=g):
             raw = g.get(field)
             return (raw[0] / 100) if isinstance(raw,list) and raw and isinstance(raw[0],(float,int)) else None
         gid = str(g['id'])

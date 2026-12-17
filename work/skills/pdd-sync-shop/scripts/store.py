@@ -13,6 +13,8 @@ store.py — 拼多多店铺数据的存储层（pdd-sync-shop / pdd-check-resto
 BI 派生指标（日均/动销/可售天数/库存健康）统一在 Python 计算，两后端口径一致。
 """
 import os, json, time, datetime, urllib.request, urllib.parse
+from decimal import Decimal, InvalidOperation
+from contextlib import closing
 try:
     import sqlite3
 except ImportError:  # 个别自编译 python 缺 sqlite3；标准发行版都有
@@ -168,20 +170,24 @@ def ensure_schema():
 def insert_snapshot(doc: dict) -> dict:
     collected_at, goods_rows, sku_rows = rows_from_doc(doc)
     if backend() == "sqlite":
-        c = _sq(); _sq_schema(c)
-        # Replace an identical batch and track its scope, including empty catalogs.
-        mall_ids = {r["mall_id"] for r in goods_rows}
-        if doc.get("mall_id"):
-            mall_ids.add(doc["mall_id"])
-        for mall_id in mall_ids:
-            c.execute("DELETE FROM goods_snapshot WHERE mall_id=? AND collected_at=?", (mall_id, collected_at))
-            c.execute("DELETE FROM sku_snapshot WHERE mall_id=? AND collected_at=?", (mall_id, collected_at))
-            c.execute("INSERT OR REPLACE INTO sync_snapshot VALUES (?, ?)", (mall_id, collected_at))
-        c.executemany(f"INSERT INTO goods_snapshot ({','.join(GOODS_COLS)}) VALUES ({','.join('?'*len(GOODS_COLS))})",
-                      [[r[k] for k in GOODS_COLS] for r in goods_rows])
-        c.executemany(f"INSERT INTO sku_snapshot ({','.join(SKU_COLS)}) VALUES ({','.join('?'*len(SKU_COLS))})",
-                      [[r[k] for k in SKU_COLS] for r in sku_rows])
-        c.commit(); c.close()
+        with closing(_sq()) as c, c:
+            _sq_schema(c)
+            c.execute("BEGIN IMMEDIATE")
+            if not goods_rows and c.execute("SELECT 1 FROM goods_snapshot WHERE mall_id=? LIMIT 1",
+                                            (doc.get("mall_id"),)).fetchone():
+                raise ValueError("商品列表为空，保留历史快照，请核对店铺在售状态")
+            # Replace an identical batch and track its scope, including empty catalogs.
+            mall_ids = {r["mall_id"] for r in goods_rows}
+            if doc.get("mall_id"):
+                mall_ids.add(doc["mall_id"])
+            for mall_id in mall_ids:
+                c.execute("DELETE FROM goods_snapshot WHERE mall_id=? AND collected_at=?", (mall_id, collected_at))
+                c.execute("DELETE FROM sku_snapshot WHERE mall_id=? AND collected_at=?", (mall_id, collected_at))
+                c.execute("INSERT OR REPLACE INTO sync_snapshot VALUES (?, ?)", (mall_id, collected_at))
+            c.executemany(f"INSERT INTO goods_snapshot ({','.join(GOODS_COLS)}) VALUES ({','.join('?'*len(GOODS_COLS))})",
+                          [[r[k] for k in GOODS_COLS] for r in goods_rows])
+            c.executemany(f"INSERT INTO sku_snapshot ({','.join(SKU_COLS)}) VALUES ({','.join('?'*len(SKU_COLS))})",
+                          [[r[k] for k in SKU_COLS] for r in sku_rows])
     else:
         body = "\n".join(json.dumps({**r, "raw": ""}, ensure_ascii=False) for r in goods_rows).encode()
         _ch("INSERT INTO pdd.pdd_goods_snapshot_history FORMAT JSONEachRow", body)
@@ -270,23 +276,49 @@ DAILY_COLS = ["state_date","mall_id","pay_amt","pay_cnt","pay_usr_cnt","aup","uv
 
 def insert_shop_daily(mall_id: int, day_list: list) -> int:
     """day_list = sydney queryMallTradeList(queryType=2).dayList；按 state_date 覆盖写（幂等）。"""
-    rows = [{"state_date": d.get("stateDate"), "mall_id": mall_id,
-             "pay_amt": d.get("payOrdrAmt") or 0, "pay_cnt": d.get("payOrdrCnt") or 0,
-             "pay_usr_cnt": d.get("payOrdrUsrCnt") or 0, "aup": d.get("payOrdrAup") or 0,
-             "uv_rto": d.get("payUvRto") or 0, "fav_cnt": d.get("mallFavCnt") or 0,
-             "rf_amt": d.get("sucRfOrdrAmt1d") or 0, "rf_cnt": d.get("sucRfOrdrCnt1d") or 0}
-            for d in (day_list or []) if d.get("stateDate")]
+    rows = []
+    fields = ("payOrdrAmt", "payOrdrCnt", "payOrdrUsrCnt", "payOrdrAup", "payUvRto",
+              "mallFavCnt", "sucRfOrdrAmt1d", "sucRfOrdrCnt1d")
+    for d in day_list or ():
+        if not isinstance(d, dict) or any(d.get(k) is not None and str(d[k]) != str(mall_id)
+                                          for k in ("mallId", "mall_id")):
+            continue
+        try:
+            day = datetime.date.fromisoformat(d["stateDate"]).isoformat()
+            row = {"state_date":day, "mall_id":mall_id}
+            for col, field in zip(DAILY_COLS[2:], fields):
+                value = d.get(field)
+                if value is None and col in ("pay_usr_cnt", "aup", "uv_rto", "fav_cnt") and backend()=="sqlite":
+                    row[col] = None
+                    continue
+                n = Decimal(str(value))
+                if not n.is_finite() or not 0 <= n <= 10**15:
+                    raise ValueError
+                if col.endswith("_cnt") and n != int(n):
+                    raise ValueError
+                if col.endswith("_amt") and n != n.quantize(Decimal("0.01")):
+                    raise ValueError
+                row[col] = int(n) if col.endswith("_cnt") else float(n)
+        except (KeyError, TypeError, InvalidOperation, ValueError):
+            continue
+        rows.append(row)
     if not rows:
         return 0
     if backend() == "sqlite":
-        c = _sq()
-        c.execute("""CREATE TABLE IF NOT EXISTS shop_daily (
-          state_date TEXT, mall_id INTEGER, pay_amt REAL, pay_cnt INTEGER, pay_usr_cnt INTEGER,
-          aup REAL, uv_rto REAL, fav_cnt INTEGER, rf_amt REAL, rf_cnt INTEGER,
-          PRIMARY KEY (mall_id, state_date))""")
-        c.executemany(f"INSERT OR REPLACE INTO shop_daily ({','.join(DAILY_COLS)}) VALUES ({','.join('?'*len(DAILY_COLS))})",
-                      [[r[k] for k in DAILY_COLS] for r in rows])
-        c.commit(); c.close()
+        with closing(_sq()) as c, c:
+            c.execute("""CREATE TABLE IF NOT EXISTS shop_daily (
+              state_date TEXT, mall_id INTEGER, pay_amt REAL, pay_cnt INTEGER, pay_usr_cnt INTEGER,
+              aup REAL, uv_rto REAL, fav_cnt INTEGER, rf_amt REAL, rf_cnt INTEGER,
+              PRIMARY KEY (mall_id, state_date))""")
+            # Preserve one coherent observation. Never mix an old optional metric
+            # with revised amounts or replace a known metric with a missing one.
+            cols = ','.join(DAILY_COLS)
+            changes = ','.join(f'{col}=excluded.{col}' for col in DAILY_COLS[2:])
+            protected = ' AND '.join(f'(excluded.{col} IS NOT NULL OR shop_daily.{col} IS NULL)'
+                                     for col in ('pay_usr_cnt','aup','uv_rto','fav_cnt'))
+            return c.executemany(f"""INSERT INTO shop_daily ({cols}) VALUES ({','.join('?'*len(DAILY_COLS))})
+                       ON CONFLICT(mall_id,state_date) DO UPDATE SET {changes} WHERE {protected}""",
+                       [[r[k] for k in DAILY_COLS] for r in rows]).rowcount
     else:
         _ch("""CREATE TABLE IF NOT EXISTS pdd.pdd_shop_daily (
           state_date Date, mall_id UInt64, pay_amt Float64, pay_cnt UInt32, pay_usr_cnt UInt32,

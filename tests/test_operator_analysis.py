@@ -57,6 +57,18 @@ class OperatingTests(unittest.TestCase):
             book.change(self.folder,1,dict(op='profile',revision=0),None)
         self.assertEqual(self.run_report()['cards'][12]['priority'],10)
 
+    def test_whole_chinese_size_tokens_never_match_a_suffix_or_all_rows(self):
+        rows=[[None,None,'g',code,'白砂糖',spec] for code,spec in
+              [('x1','10斤'),('x2','20斤'),('x3','二十斤'),('x4','1.5斤')]]
+        for text,codes in [('二十斤',['x2','x3']),('20斤',['x2','x3']),('十斤',['x1']),
+                           ('五斤',[]),('5斤',[]),('一百二十斤',[]),('一点五斤',['x4']),
+                           ('SKU:x2 二十斤',['x2']),('SKU x2 20 斤',['x2']),
+                           ('SKU:x1 二十斤',[]),('重点二十斤',['x2','x3'])]:
+            picked,token=op.locate(rows,text+'单均利润')
+            self.assertTrue(token)
+            self.assertEqual([r[3] for r in picked],codes)
+            self.assertEqual(op.locate(rows,op.selector(text))[0],picked)
+
     def test_receipt_delta_tracks_new_lost_and_matched_packs(self):
         def item(sku,n,v):
             r=list(self.items[0])

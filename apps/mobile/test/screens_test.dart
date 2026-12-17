@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,69 @@ import 'package:dianzhang_mobile/workspace.dart';
 import 'package:dianzhang_mobile/desk_connection.dart';
 
 void main() {
+  for (final backWhileSaving in [false, true]) {
+    testWidgets('档案保存遇表单错误可重试，权限失效后清除整个工作空间，提前返回 $backWhileSaving', (t) async {
+      final shop = demoShops.first;
+      final write = Completer<Json>();
+      var writes = 0;
+      final api = DecisionApi((request) async {
+        if (request.uri.path == '/desk/v1/action') {
+          if (++writes == 1) throw const DeskError('请检查表单内容');
+          return write.future;
+        }
+        final data = await demoTransport(request);
+        if (request.uri.path == '/desk/v1/decisions') {
+          data['shops'][0]['book'] = {
+            'mall': '1',
+            'revision': 0,
+            'profile': {'goal': '保利润', 'state': '待确认', 'resume': '', 'budget': 20000},
+            'actions': [],
+            'observations': [],
+          };
+        }
+        return data;
+      }, [shop.id]);
+      String? expired;
+      await t.pumpWidget(MaterialApp(
+        home: Builder(builder: (ctx) => Scaffold(body: TextButton(
+          onPressed: () async {
+            expired = await Navigator.of(ctx).push<String>(MaterialPageRoute(
+              builder: (_) => Workspace(shops: [shop], api: api, role: 'owner'),
+            ));
+          },
+          child: const Text('返回登录页'),
+        ))),
+      ));
+      await t.tap(find.text('返回登录页'));
+      await t.pumpAndSettle();
+      expect(find.text('¥5,126.40'), findsOneWidget);
+      await t.tap(find.byTooltip('经营档案与行动复盘'));
+      await t.pumpAndSettle();
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await t.tap(find.text('编辑'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('保存'));
+        await t.pump();
+        if (attempt == 0) {
+          await t.pumpAndSettle();
+          expect(find.text('请检查表单内容'), findsOneWidget);
+          expect(find.textContaining('日预算 200.00'), findsOneWidget);
+        }
+      }
+      await t.pump(const Duration(milliseconds: 500));
+      if (backWhileSaving) {
+        await t.pageBack();
+        await t.pumpAndSettle();
+      }
+      write.completeError(const DeskError('权限已失效', signedOut: true));
+      await t.pumpAndSettle();
+      expect(expired, '权限已失效');
+      expect(find.text('返回登录页'), findsOneWidget);
+      expect(find.textContaining('日预算 200.00'), findsNothing);
+      expect(find.text('¥5,126.40'), findsNothing);
+    });
+  }
+
   testWidgets('单店长名称与报表读取重试', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 680);
@@ -49,6 +114,63 @@ void main() {
     expect(find.text('只读成员'), findsOneWidget);
     expect(find.text('当前工作空间暂无已就绪店铺'), findsOneWidget);
     expect(find.byTooltip('选择店铺和日期'), findsNothing);
+  });
+
+  testWidgets('连续追问保留服务器确认的店铺与规格，切换筛选后清空', (t) async {
+    final shops = demoShops.take(2).toList();
+    final posts = <Json>[];
+    final api = DecisionApi((request) async {
+      final result = await demoTransport(request);
+      if (request.body == null) return result;
+      posts.add(request.body!);
+      return {
+        ...result,
+        'context': {
+          'shops': [shops.first.id],
+          'from': result['first'],
+          'to': result['last'],
+          'selector': 'SKU:x2',
+        },
+      };
+    }, shops.map((s) => s.id));
+    await t.pumpWidget(
+      MaterialApp(home: Workspace(shops: shops, api: api, role: 'viewer')),
+    );
+    await t.pumpAndSettle();
+    Future<void> tap(Finder target) async {
+      await t.tap(target);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> ask(String question) async {
+      await t.enterText(find.byType(TextField), question);
+      await tap(find.byTooltip('发送'));
+      await t.pump(const Duration(milliseconds: 200));
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.text('问答'));
+    await ask('${shops.first.label} SKU:x2 的利润？');
+    await ask('那推广呢？');
+    await ask('那退款呢？');
+    expect(posts.first.containsKey('context'), isFalse);
+    expect(posts[2]['previous'], '那推广呢？');
+    for (final post in posts.skip(1)) {
+      expect(post['context'], {
+        'shops': [shops.first.id],
+        'from': post['from'],
+        'to': post['to'],
+        'selector': 'SKU:x2',
+      });
+    }
+    await tap(find.byTooltip('选择店铺和日期'));
+    await tap(find.text('昨日'));
+    await tap(find.text('查看 2 家店铺'));
+    await tap(find.text('问答'));
+    await ask('利润是多少？');
+    expect(posts, hasLength(4));
+    expect(posts.last.containsKey('context'), isFalse);
+    expect(posts.last.containsKey('previous'), isFalse);
   });
 
   testWidgets('标准可用和深度回退按服务器状态展示，回答标注实际来源', (t) async {

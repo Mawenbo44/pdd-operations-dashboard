@@ -134,6 +134,8 @@ def source_health(folder,mid,summary,now=None):
                 and sources['product_traffic']['status']=='waiting'))
         stamps['traffic']=db.execute("""select max(stamp) from source_days
             where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')""",(mid,)).fetchone()[0]
+        pending_ads=db.execute("""select count(*) from source_days where mid=? and source='ad_performance'
+            and day>=? and day<? and status!='complete'""",(mid,summary['first'],summary['today'])).fetchone()[0]
         if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
             stamps['ad_report']=db.execute('select max(checked) from promotion_report where mid=?',(mid,)).fetchone()[0]
     with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
@@ -146,7 +148,7 @@ def source_health(folder,mid,summary,now=None):
     expected=len(days)
     coverage=summary['coverage']
     coverage['ad_report']=sum(x['adReport'] is not None for x in days)
-    coverage['profit']=sum(x['profit'] is not None for x in days)
+    coverage['profit']=sum(x.get('profitConfirmed',x.get('profit') is not None) for x in days)
     summary['onlineDenied']='bills' in sources and sources['bills']['status']=='denied'
     summary['needsLogin']='login' in sources and sources['login']['status']!='ok'
     rows=[]
@@ -163,6 +165,8 @@ def source_health(folder,mid,summary,now=None):
             if yesterday.get(metric) is None:
                 if now.hour<5:state='等待 05:00 同步'
                 elif k=='ad_account' and now.hour*60+now.minute<695:state='等待 11:35 复核'
+        if k=='ad_performance' and pending_ads:
+            state=f'{pending_ads} 天效果待补，保留已核记录'
         stamp=(stamps.get(k) or '')[:19].replace('T',' ') or None
         rows.append([title,n,expected,n/expected if expected else None,stamp,state])
     for k,title in [('bills','实时资金明细'),('fund_view','资金概览'),('receivables','待收款复查'),

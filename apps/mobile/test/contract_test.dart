@@ -40,6 +40,70 @@ void main() {
     expect(() => Scope([ids.first, ids.first], scope.first, scope.last),
         throwsArgumentError);
   });
+  test('引用必须匹配店铺、场景、规格和数据版本，兼容旧响应', () {
+    final data = demoReport(scope);
+    final shop = data['shops'][0];
+    final insight = {
+      ...shop['cards'][0] as Json,
+      'id': 25,
+      'query': 'x1',
+      'target': 'products.variants',
+    };
+    shop['insights'] = [insight];
+    final source = {
+      'shop': shop['id'],
+      'scene': 4,
+      'detailScene': 25,
+      'title': '主力规格与采购敏感度',
+      'target': 'products.variants',
+      'query': 'x2',
+    };
+    Finding? resolve() {
+      final answer = Answer(scope, {
+        'version': 1,
+        'first': scope.first,
+        'last': scope.last,
+        'provider': 'local',
+        'model': '本地分析',
+        'mode': 'standard',
+        'answer': '示例',
+        'sources': [source],
+      });
+      return answer.resolve(Report(scope, data), answer.sources.single);
+    }
+
+    expect(resolve(), isNull);
+    source['query'] = 'x1';
+    expect(resolve()?.query, 'x1');
+    insight['evidenceHash'] = 'a' * 64;
+    expect(resolve(), isNull);
+    source['evidenceHash'] = 'b' * 64;
+    expect(resolve(), isNull);
+    source['evidenceHash'] = 'a' * 64;
+    expect(resolve()?.id, 25);
+  });
+  test('拒绝超出当前店铺或回答日期的追问范围', () async {
+    final data = await demoTransport(DeskRequest(Uri(path: '/desk/v1/assistant'), {
+      'shops': scope.ids,
+      'from': scope.first,
+      'to': scope.last,
+      'question': '利润是多少？',
+      'mode': 'standard',
+    }));
+    final context = {
+      'shops': [ids.first],
+      'from': scope.first,
+      'to': scope.last,
+      'selector': '',
+    };
+    for (final invalid in [
+      {...context, 'shops': ids},
+      {...context, 'shops': [ids.first, ids.first]},
+      {...context, 'from': scope.last},
+    ]) {
+      expect(() => Answer(scope, {...data, 'context': invalid}), throwsFormatException);
+    }
+  });
   test('查询发送多个登记 ID，回答限定同一组店铺，金额保持整数分', () async {
     final requests = <DeskRequest>[];
     final api = DecisionApi((r) {

@@ -128,19 +128,30 @@ def needs_order_refresh(folder,today):
     if account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=root:
         raise ValueError('订单补采店铺不符')
     mid=int(account['mall'])
-    if not (root/'collection.db').is_file():return True
+    if not all((root/f).is_file() for f in ('collection.db','pdd.db')):return True
+    days=ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1))
     with closing(ledger.connect(root,True)) as db:
-        tables={x[0] for x in db.execute("select name from sqlite_master where type='table'")}
+        db.execute('attach database ? as mainshop',((root/'pdd.db').as_uri()+'?mode=ro',))
+        db.execute('begin')
+        tables={x[0] for x in db.execute("select name from main.sqlite_master where type='table'")}
         if not {'source_days','parts'}<=tables:return True
         verified=ledger.verified_days(db,mid,'orders')
-        return any(verified.get(d,'')[:10]<=d for d in
-                   ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1)))
+        if any((verified.get(d) or '')[:10]<=d for d in days):return True
+        # Older exports could commit parts before rejecting a multi-line order.
+        # An empty verified day needs no sale, but either book showing activity
+        # requires a matching, covered result from both books.
+        if not db.execute("select 1 from mainshop.sqlite_master where type='table' and name='p_sale'").fetchone():
+            return True
+        bounds=(mid,days[0],days[-1])
+        active={d for d, in db.execute('''select day from parts where mid=? and day between ? and ?
+            union select day from mainshop.p_sale where mid=? and day between ? and ?''',bounds+bounds)}
+        if not active:return False
+        parts=db.execute('select * from parts where mid=? and day between ? and ?',bounds)
+        confirmed,_=ledger.reconcile_sales(db,mid,((r['sn'],r) for r in parts),active,attached=True)
+        return not active.issubset(confirmed)
 
 
 def sync_stages(full,only_today):
-    started=time.monotonic()
-    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    failed=[]
     mode='晨间复查' if full=='review' else '补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
     folder=os.getenv('PDD_ACCOUNT_DIR')
     def journal(fn,*args):
@@ -148,6 +159,17 @@ def sync_stages(full,only_today):
         except (sqlite3.Error,OSError):
             print('任务历史暂时不可写',file=sys.stderr)
     job=journal(job_history.begin,mode)
+    try:
+        _run_stages(full,only_today,folder,mode,job,journal)
+    except Exception:
+        if job:journal(job_history.interrupt,job)
+        raise
+
+
+def _run_stages(full,only_today,folder,mode,job,journal):
+    started=time.monotonic()
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    failed=[]
     waiting=None
     pending_trade=None
     queue=plan(today,full,only_today)
@@ -252,7 +274,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/today': return self.reply(200,account_page('today'),'text/html; charset=utf-8')
         if self.path in ('/today/data','/profit/data'):
             try:
-                data=today_profit.snapshot() if self.path=='/today/data' else profit_store.data()
+                if self.path=='/today/data':
+                    data=today_profit.snapshot()
+                elif PRIMARY:
+                    data=profit_store.data()
+                else:
+                    account=account_manager.get(os.environ['PDD_ACCOUNT_ID'])
+                    if account['status']!='ready' or not account['mall']:
+                        raise ValueError('店铺未就绪')
+                    data=profit_store.data(expected_mid=account['mall'])
                 return self.reply(200,json.dumps(data,ensure_ascii=False,allow_nan=False).encode(),'application/json; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):
                 return self.reply(409,json.dumps({'error':'数据或店铺身份待核，请重新同步'}).encode(),'application/json')
@@ -281,8 +311,24 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<8192: raise ValueError('输入过长')
-                profit_store.save(json.loads(self.rfile.read(n)))
+                obj=json.loads(self.rfile.read(n))
+                if not isinstance(obj,dict):raise ValueError('操作格式错误')
+                with account_manager.account_operation(os.getenv('PDD_ACCOUNT_DIR')):
+                    mid=None
+                    actor='local'
+                    if not PRIMARY:
+                        account=account_manager.get(os.environ['PDD_ACCOUNT_ID'])
+                        mid=account['mall']
+                        if account['status']!='ready' or not mid:
+                            raise ValueError('店铺未就绪，请先核对店铺绑定')
+                        owner=self.headers.get('X-Pdd-Fee-Owner')
+                        if owner is not None:
+                            if owner!=account['workspace']:raise ValueError('店铺归属已变化，请刷新')
+                            actor='owner/'+owner
+                    profit_store.save(obj,expected_mid=mid,actor=actor)
                 return self.reply(200,b'{}','application/json')
+            except (OSError,sqlite3.Error):
+                return self.reply(503,json.dumps({'error':'暂时无法保存，请核对账本后重试'}).encode(),'application/json')
             except (ValueError,KeyError,TypeError,InvalidOperation) as e:
                 msg=str(e) if isinstance(e,ValueError) else '请填写完整有效的金额、日期和数量'
                 return self.reply(400,json.dumps({'error':msg}).encode(),'application/json')

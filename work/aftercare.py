@@ -43,6 +43,9 @@ def save(folder,mid,body):
     with closing(connect(folder,True)) as db:
         row=db.execute('select * from cases where mid=? and ref=?',(mid,ref)).fetchone()
         if not row or kind(row) not in ('补寄','退货待核'):raise ValueError('当前售后不能登记调整')
+        source=signature(row)
+        if body.get('signature')!=source:
+            raise ValueError('原始售后已变化，请刷新后重新核对')
     action=body.get('action')
     if action not in ('post','undo'):raise ValueError('操作无效')
     memo=body.get('memo','')
@@ -65,11 +68,12 @@ def save(folder,mid,body):
         c.execute("""create table if not exists review(
             revision integer primary key,mid integer,ref text,signature text,day text,
             recovery integer,extra integer,memo text,stamp text)""")
-        current=c.execute('select max(revision) from review where mid=? and ref=?',(mid,ref)).fetchone()[0] or 0
-        if current!=revision:raise ValueError('记录已更新，请刷新页面后再核对')
-        if action=='undo' and not current:raise ValueError('没有可撤销的记录')
+        last=c.execute('select revision,day from review where mid=? and ref=? order by revision desc limit 1',
+                       (mid,ref)).fetchone()
+        if (last[0] if last else 0)!=revision:raise ValueError('记录已更新，请刷新页面后再核对')
+        if action=='undo' and not (last and last[1]):raise ValueError('没有可撤销的记录')
         c.execute('insert into review(mid,ref,signature,day,recovery,extra,memo,stamp) values(?,?,?,?,?,?,?,?)',
-                  (mid,ref,signature(row),day,recovery,extra,memo.strip(),dt.datetime.now(TZ).isoformat(timespec='seconds')))
+                  (mid,ref,source,day,recovery,extra,memo.strip(),dt.datetime.now(TZ).isoformat(timespec='seconds')))
 
 
 def policy(cases,parts,matched,decisions,complete,orders,refunds):
@@ -79,6 +83,7 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
     for item in parts:by_order[item['sn']].append(item)
     exempt={}
     adjustments={}
+    signatures={}
     rows=[]
     for r in cases:
         mode=kind(r)
@@ -107,7 +112,8 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
                 pending=True
                 message='发货状态或全额扣回待核'
         elif mode in ('补寄','退货待核'):
-            if decision.get('day') and decision.get('signature')==signature(r):
+            signatures[ref]=signature(r)
+            if decision.get('day') and decision.get('signature')==signatures[ref]:
                 recovery,extra,day,memo=(decision[k] for k in ('recovery','extra','day','memo'))
                 message='已确认补寄成本' if mode=='补寄' else '已确认回收与额外成本'
             else:
@@ -124,7 +130,7 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
         if debit is not None and coupon is None and evidence and '同单退券待分配' in evidence[0]:
             message+='，同单退券待分配'
         rows.append([day,ref,sn,mode,r['status'],debit,coupon,recovery,extra,message,memo,decision.get('revision',0)])
-    return dict(exempt=exempt,adjustments=adjustments,rows=rows)
+    return dict(exempt=exempt,adjustments=adjustments,rows=rows,signatures=signatures)
 
 
 def no_fulfilment(exempt,sn,day,amount,qty):

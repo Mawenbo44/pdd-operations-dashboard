@@ -208,6 +208,7 @@ void main() {
           report: Report(_scope, data),
           role: 'owner',
           api: DecisionApi((r) async => {}, [_shop.id]),
+          onExpired: (message) => fail(message),
         ),
       ),
     );

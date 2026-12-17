@@ -141,6 +141,9 @@ def bind_account(row,login):
     try:
         result=login(row,env) if login else cli(env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
         if not result.get('login_persisted'):raise ValueError('登录未完成，请点击继续绑定')
+        candidate=result.get('mall_id')
+        if candidate and any(r['id']!=key and r['mall']==str(candidate) for r in listing()):
+            raise ValueError('该店铺已绑定，请使用原有看板或改用其他店铺扫码')
         update(key,'binding','登录完成，正在核对店铺并读取名称')
         result=cli(env,['sync','新店铺'],360)
         mall=str(result.get('mall_id') or '')
@@ -173,6 +176,33 @@ def remove_account(key,workspace='primary'):
             c.execute('DELETE FROM accounts WHERE id=?',(key,))
             c.commit()
 
+def isolate_unconfirmed(row):
+    """Never mix two first-login attempts in one browser profile or ledger."""
+    if row['mall'] or row['status']!='retry':
+        return
+    key=row['id']
+    if not re.fullmatch('[a-f0-9]{32}',key):raise ValueError('登记编号无效')
+    directory=BASE/key
+    if directory.is_symlink():raise ValueError('登记目录异常，请核对')
+    if not directory.exists():return
+    try:
+        with account_operation(directory):
+            # A timed-out first scan without a store ID or data may resume its login.
+            config=directory/'shops.yaml'
+            if not any(directory.glob('*.db')) and config.is_file() and not re.search(
+                    r'^\s*(?:-\s*)?mall_id\s*:',config.read_text(encoding='utf-8'),re.MULTILINE):
+                return
+            # A live browser may keep writing its original profile. Never move it.
+            with socket.socket() as sock:
+                if sock.connect_ex(('127.0.0.1',row['chrome']))==0:
+                    raise ValueError('上次登录窗口仍在使用，请待窗口关闭后重试')
+            quarantine=BASE/'.unconfirmed'
+            quarantine.mkdir(mode=0o700,exist_ok=True)
+            directory.rename(quarantine/(key+'-'+uuid.uuid4().hex))
+    except OSError as exc:
+        raise ValueError('无法隔离上次登录资料，请检查目录后重试') from exc
+
+
 def add(label=None,key=None,worker=None,workspace='primary'):
     if not re.fullmatch('primary|[a-f0-9]{32}',workspace):
         raise ValueError('工作空间无效')
@@ -182,10 +212,13 @@ def add(label=None,key=None,worker=None,workspace='primary'):
             if r['workspace']!=workspace:raise ValueError('账号不存在')
             if r['status'] not in ('ready','retry'):raise ValueError('当前状态无需重新绑定')
             with closing(db()) as c,c:
-                if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status IN ('ready','retry')",(key,)).rowcount:
+                if not c.execute("UPDATE accounts SET status='binding',message='请在专用浏览器中登录' WHERE id=? AND status=? AND mall IS ?",
+                                 (key,r['status'],r['mall'])).rowcount:
                     raise ValueError('店铺状态已变更，请刷新列表')
                 # An incomplete pre-upgrade scan never established a store identity.
-                if r['status']=='retry' and not r['mall']:auto_label(c,key)
+                if r['status']=='retry' and not r['mall']:
+                    isolate_unconfirmed(r)
+                    auto_label(c,key)
         else:
             if label is None:label=''
             if not isinstance(label,str) or len(label.strip())>40 or any(ord(c)<32 for c in label):raise ValueError('店铺别名无效')

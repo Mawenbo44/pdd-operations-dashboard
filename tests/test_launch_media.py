@@ -122,6 +122,22 @@ class Library(unittest.TestCase):
         self.assertEqual(media.library(self.folder, 1, previous[0]['key']), jpeg())
         self.assertEqual(self.http.call_count, 2)
 
+    def test_corrupt_cache_is_never_rehashed_as_a_fresh_download(self):
+        self.assertEqual(media.refresh(self.folder,1,[item(1)]),1)
+        key=media.library(self.folder,1)[0]['key']
+        damaged=jpeg().replace(b'JFIF',b'FAKE')
+        with closing(sqlite3.connect(self.file)) as db, db:
+            db.execute('update launch_media set photo=? where mid=1',(damaged,))
+        self.stamp.return_value=NEXT
+        self.response.status=503
+        self.assertEqual(media.refresh(self.folder,1,[item(1)]),0)
+        self.assertIsNone(media.library(self.folder,1,key))
+        self.assertEqual(media.library(self.folder,1)[0]['checked'],STAMP)
+        self.response.status=200
+        self.assertEqual(media.refresh(self.folder,1,[item(1)]),1)
+        self.assertEqual(media.library(self.folder,1,key),jpeg())
+        self.assertEqual(self.http.call_count,3)
+
     def test_catalog_caps_network_and_visible_entries(self):
         records = [item(i, URL.replace('large', str(i)), i) for i in range(1, 14)]
         self.assertEqual(media.refresh(self.folder, 1, records), 8)

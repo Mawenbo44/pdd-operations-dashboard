@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 DB=Path(os.environ.get('PDD_ACCOUNT_DIR',Path(__file__).resolve().parent/'live-data'))/'pdd.db'
+REFERENCE_NOTE='此处利润仅供参考，可能包含尚未核对推广账户或分天报表的日期。正式结果请查看工作台的利润分析。'
 def connect():
     c=sqlite3.connect(DB,timeout=15);c.row_factory=sqlite3.Row;c.execute('pragma journal_mode=PERSIST')
     c.executescript("""
@@ -49,10 +50,49 @@ def shop(c):
     return ids.pop()
 
 def query(c,sql,*args):return [dict(r) for r in c.execute(sql,args)]
-def save(obj):
+def save_fee(c,mid,day,obj,actor):
+    # Keep the legacy override readable. The audit and its effect share a transaction.
+    c.execute("""CREATE TABLE IF NOT EXISTS p_fee_log(
+        revision INTEGER PRIMARY KEY AUTOINCREMENT,mid INTEGER NOT NULL,day TEXT NOT NULL,
+        old_cents INTEGER,new_cents INTEGER,actor TEXT NOT NULL,memo TEXT NOT NULL,
+        stamp TEXT NOT NULL,undo_of INTEGER UNIQUE REFERENCES p_fee_log(revision))""")
+    c.execute('CREATE INDEX IF NOT EXISTS fee_versions ON p_fee_log(mid,day,revision)')
+    last=c.execute("""SELECT * FROM p_fee_log WHERE mid=? AND day=?
+                      ORDER BY revision DESC LIMIT 1""",(mid,day)).fetchone()
+    revision=obj.get('revision')
+    if type(revision) is not int or revision!=(last['revision'] if last else 0):
+        raise ValueError('该日费用版本已变化，请刷新后核对')
+    memo=obj.get('memo')
+    if not isinstance(memo,str) or not 1<=len(memo.strip())<=200:
+        raise ValueError('请填写 1 至 200 字的费用变更依据')
+    row=c.execute('SELECT cents FROM p_fee WHERE mid=? AND day=?',(mid,day)).fetchone()
+    old=row[0] if row else None
+    if last and old!=last['new_cents']:
+        raise ValueError('费用与变更记录不一致，请先核对账本')
+    undo=obj['kind']=='feeUndo'
+    if undo:
+        if not last or last['undo_of'] is not None:
+            raise ValueError('当前没有可撤销的费用变更')
+        new=last['old_cents']
+    else:
+        new=cash(obj['amount'],True)
+        if new==old:return
+    if new is None:
+        c.execute('DELETE FROM p_fee WHERE mid=? AND day=?',(mid,day))
+    else:
+        c.execute('INSERT OR REPLACE INTO p_fee VALUES(?,?,?)',(mid,day,new))
+    from business_ledger import TZ
+    c.execute("""INSERT INTO p_fee_log(mid,day,old_cents,new_cents,actor,memo,stamp,undo_of)
+                 VALUES(?,?,?,?,?,?,?,?)""",(mid,day,old,new,actor,memo.strip(),
+                 dt.datetime.now(TZ).isoformat(timespec='seconds'),revision if undo else None))
+
+
+def save(obj,*,expected_mid=None,actor='local'):
     with closing(connect()) as c, c:
         c.execute('BEGIN IMMEDIATE')
         mid=shop(c);day=date(obj['day']);kind=obj['kind']
+        if expected_mid is not None and str(mid)!=str(expected_mid):
+            raise ValueError('店铺目录与绑定身份不符')
         if kind=='cost':
             sku=str(obj['sku'] or '').strip()
             if not sku:
@@ -68,7 +108,7 @@ def save(obj):
             rate=dict(unit=cash(obj['cost']),fixed=0)
             if before!=rate:
                 cost_book.persist(c,mid,[[key,before,rate]],'legacy','单店录入',{})
-        elif kind=='fee':c.execute('insert or replace into p_fee values(?,?,?)',(mid,day,cash(obj['amount'],True)))
+        elif kind in ('fee','feeUndo'):save_fee(c,mid,day,obj,actor)
         else:raise ValueError('未知操作')
 def data(directory=None, expected_mid=None):
     from profit_calc import reconcile
@@ -92,6 +132,12 @@ def data(directory=None, expected_mid=None):
           'fees':'select * from p_fee where mid=?',
           'sales':'select * from p_sale where mid=?','refunds':'select * from p_ref where mid=?',
           'loaded':'select * from p_loaded where mid=?'}.items()}
+        if directory is None:
+            result['feeRevisions']={}
+            if has_table(c,'p_fee_log'):
+                for r in c.execute("""SELECT day,revision,undo_of FROM p_fee_log WHERE revision IN
+                      (SELECT max(revision) FROM p_fee_log WHERE mid=? GROUP BY day)""",(m,)):
+                    result['feeRevisions'][r['day']]=dict(revision=r['revision'],canUndo=r['undo_of'] is None)
         optional = {
             'catalog': (('detail_skus', 'detail_goods'), """
                 select s.sku_id sku,s.spec,g.goods_name name from detail_skus s
@@ -111,6 +157,12 @@ def data(directory=None, expected_mid=None):
         proof=trade_proof.lookup(c,folder,m)
         trade_proof.overlay(result,proof)
         result['incremental'] = financials(c, m, folder, cache=cache,proof=proof)
+        if cache and directory is not None:
+            # Use the same cache generation for the workbench's current-day
+            # line items. Historical days must use the verified ledger only.
+            from business_ledger import TZ
+            today=str(dt.datetime.now(TZ).date())
+            result['liveBills']={bid:v for bid,v in cache['bills'].items() if v[0]==today}
         if cache:
             result['refunds'] = refund_records(cache, c)
             mapping = sku_mapping(c, m)
@@ -128,13 +180,14 @@ def data(directory=None, expected_mid=None):
                 continue
             keys = mapping[str(gid), str(spec or '')]
             sku = next(iter(keys)) if len(keys) == 1 else ''
-            estimated = dict(line=sn, sn=sn, day=day, income=amount, sku=sku,
+            estimated = dict(line=sn, sn=sn, day=day, income=amount, sku=sku, goods_id=str(gid or ''),
                              goods=names.get(sku, ''), spec=spec, qty=qty, status='成交估算')
             if prior:
                 prior.update(estimated)
             else:
                 result['sales'].append(estimated)
     if directory is None:
+        result.update(profitReferenceOnly=True,profitNote=REFERENCE_NOTE)
         # The single-shop views receive this endpoint directly and must include
         # per-order charges, dispatch dates and pre-dispatch exemptions too.
         from cost_book import Rates,cost_orders

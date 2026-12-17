@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from collect_details import CM, CDP, _mms_call, find_pdd_page, resolve_mall_id, unwrap
+from profit_import import verify_mall
 from incremental_profit import TZ, day_of, read_cache, save_cache, midnight
 from business_ledger import CashDenied, allow_cash, cash_recovered, closed_bill_reports, closed_ad_reports, CASH_DENIED_NOTE
 
@@ -15,13 +16,16 @@ def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-def merchant_pages(cdp, endpoint, params, key, total_key, identity, size):
+def merchant_pages(cdp, endpoint, params, key, total_key, identity, size, *, mid=None):
     rows = {}
     expected = None
     for page in range(1, 1001):
         response = _mms_call(cdp, endpoint, dict(params, pageNumber=page, pageSize=size))
         require(isinstance(response,dict) and response.get('success') is not False,'商家列表未成功返回')
         value = unwrap(response)
+        if mid is not None:
+            verify_mall(response, mid)
+            verify_mall(value, mid)
         require(isinstance(value, dict) and isinstance(value.get(key), list)
                 and type(value.get(total_key)) is int and value[total_key]>=0, '商家列表不可读')
         if expected is None:
@@ -108,7 +112,7 @@ def read_bills(port, mid, start, end, *, detail=None):
             result = {}
             total = None
             for number in range(1, 1001):
-                with page.expect_response(lambda r:is_bill_query(r.request,start,end,number)) as response:
+                with page.expect_response(lambda r,number=number:is_bill_query(r.request,start,end,number)) as response:
                     if number == 1:
                         page.get_by_role('button', name='查询', exact=True).click()
                     else:
@@ -175,10 +179,11 @@ def collect_orders(cdp,cache,start,end):
     orders = merchant_pages(cdp,'/mangkhut/mms/recentOrderList',
         dict(orderType=0,afterSaleType=0,remarkStatus=-1,urgeShippingStatus=-1,
              groupStartTime=midnight(low),groupEndTime=min(int(time.time()),midnight(end)+86399),
-             hideRegionBlackDelayShipping=False),'pageItems','totalItemNum','order_sn',20)
+             hideRegionBlackDelayShipping=False),'pageItems','totalItemNum','order_sn',20,mid=cache['mid'])
     quick = {r['sn']:r for r in cache.get('quick',[])}
     sales = {}
     for sn,r in orders.items():
+        verify_mall(r, cache['mid'])
         stamp = r['order_time']
         require(str(low)<=day_of(stamp)<=str(end),'下单日期超出区间')
         quick[sn] = dict(sn=sn,ordered=dt.datetime.fromtimestamp(stamp/1000 if stamp>10**12 else stamp,TZ).isoformat(timespec='seconds'),
@@ -211,16 +216,18 @@ def collect_refunds(cdp,cache,start,end):
         found = merchant_pages(cdp,'/mercury/mms/afterSales/queryList',
             dict(orderByCreatedAtDesc=True,startCreatedTime=midnight(dt.date.fromisoformat(a)),
                  endCreatedTime=min(int(time.time()),midnight(dt.date.fromisoformat(b))+86399)),
-            'list','total','id',50)
+            'list','total','id',50,mid=cache['mid'])
         require(all(k in found for k,v in cache['refunds'].items() if a<=v[0]<=b),'已记录售后缺失')
         for key,r in found.items():
+            verify_mall(r, cache['mid'])
             status = r['afterSalesTitle'].split('，')[-1].strip()
             closed = day_of(r['closeTime']) if status=='退款成功' else None
             created = day_of(r['createdAt'])
-            require(a<=created<=b and type(r['refundAmount']) is int and r['refundAmount']>=0
+            require((not closed or closed>=created) and a<=created<=b and type(r['refundAmount']) is int and r['refundAmount']>=0
                     and r.get('orderSn') and status,'退款字段缺失')
             item = [created,closed,str(r['orderSn']),r['refundAmount'],status]
             prior = cache['refunds'].get(key)
+            require(not prior or (prior[0],prior[2])==(created,item[2]), '售后申请日或关联订单变化')
             require(not prior or prior[4]!='退款成功' or prior==item,'已完成退款发生变化')
             updates[key] = item
     cache['refunds'].update(updates)

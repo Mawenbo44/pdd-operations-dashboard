@@ -29,7 +29,7 @@ body:has(#shops) #home-link{margin:0}article button.remove{color:#9d3524;border-
 #days td:last-child{white-space:normal;min-width:220px}#days td:nth-child(8){font-weight:600}#gap,#pending{color:#935220}button:disabled{opacity:.55}label{flex-wrap:wrap}</style><main><nav class="blue-nav" aria-label="主导航"><strong>店账</strong><a href="/">经营</a><a href="/profit" aria-current="page">利润对账</a><a href="/today">今日快算</a><a href="/accounts">店铺</a></nav><h1>经营利润</h1><nav class="blue-section-nav" aria-label="账务明细"><a href="#costs">SKU 成本</a><a href="#fees">平台费用</a><a href="#orders">订单与退款</a></nav><div id="msg" role="status"></div>
 <section><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload">刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="total" class="value"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days"></div></section>
 <section id="costs"><h2>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll"></div></section>
-<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><button id="feeSave">保存费用</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
+<section id="fees"><h2>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
 <section id="orders"><h2>订单商品与售后明细</h2><div class="bar"><select id="which"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail"></div></section>
 </main><script>
 const $ = id => document.getElementById(id);
@@ -83,12 +83,13 @@ function daily() {
     const feeLabel = r?.fee_source==='manual' ? '手填' : r?.fee_source==='bill' ? '账单' : '';
     rows.push([day,money(r?.income),money(r?.cost),money(r?.refund),money(r?.spend)+(r?.spend_source==='推广账户'?'（账户）':r?.spend_source==='官方分天报表'?'（分天）':''),
       money(r?.fee)+(feeLabel?' · '+feeLabel:''),money(r?.other),
-      r?.profit == null ? '待核算' : money(r.profit)+(r.estimated?'（估算）':''),
-      notes.join('；') || '已核算']);
+      r?.profit == null ? '待核算' : money(r.profit)+(r.estimated?'（估算）':'（参考）'),
+      notes.join('；') || '正式结果请查看工作台']);
   }
-  const title=(span ? '区间' : '当日')+(estimates ? '预估经营利润' : '经营利润');
+  const title=(span ? '区间' : '当日')+(estimates ? '预估经营利润' : '参考经营利润');
   $('total').textContent = title+'  '+(missing ? '待核算' : '¥'+money(sum));
   $('gap').textContent = [
+    D.profitNote,
     D.incremental.error,
     D.incremental.stamp ? '增量数据截至 '+D.incremental.stamp.replace('T',' ').slice(0,19) : '',
     missing ? missing+' 天资料不全或对账有差异，补齐后再汇总。' : '',
@@ -200,13 +201,25 @@ function showFee() {
   if(!D) return;
   const v=D.fees.find(x=>x.day===$('feeDay').value);
   $('fee').value=v?.cents != null ? (v.cents/100).toFixed(2) : '';
+  $('feeMemo').value='';
+  $('feeUndo').disabled=!D.feeRevisions?.[$('feeDay').value]?.canUndo;
   const item=summaries.get($('feeDay').value);
   $('feeSource').textContent = item?.fee_source==='bill'
     ? '该日已自动采用账单净费用 ¥'+money(item.fee)+'。'
     : item?.fee_source==='manual' ? '该日已采用手工登记金额。' : '';
 }
 $('feeDay').onchange=showFee;
-$('feeSave').onclick=()=>save({kind:'fee',day:$('feeDay').value,amount:$('fee').value});
+function editFee(kind) {
+  const day=$('feeDay').value, memo=$('feeMemo').value.trim();
+  if(!D?.feeRevisions || !day || !memo) {
+    $('msg').textContent='请先载入对账数据并填写费用日期和变更依据。';
+    return;
+  }
+  if(kind==='feeUndo' && !confirm('撤销 '+day+' 最近一次手工费用登记并重新核算利润？')) return;
+  save({kind,day,memo,revision:D.feeRevisions[day]?.revision ?? 0,amount:$('fee').value});
+}
+$('feeSave').onclick=()=>editFee('fee');
+$('feeUndo').onclick=()=>editFee('feeUndo');
 for(const id of ['lo','hi']) $(id).onchange=()=>{page=0;daily();details()};
 $('oneday').onclick=()=>{$('hi').value=$('lo').value;daily();details()};
 $('yesterday').onclick=()=>setRange(1);

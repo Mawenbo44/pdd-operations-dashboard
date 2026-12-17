@@ -50,7 +50,7 @@ class DashboardTests(unittest.TestCase):
 
     def daily(self, mid, orders=1, refunded=0):
         detail_store.save_daily(self.c, mid, [dict(stateDate=DAY, payOrdrAmt=12.34,
-                                                  payOrdrCnt=orders, sucRfOrdrAmt1d=refunded)])
+                                                  payOrdrCnt=orders, sucRfOrdrAmt1d=refunded, sucRfOrdrCnt1d=int(refunded>0))])
 
     def test_empty_official_table_preserves_captured_orders(self):
         self.capture(11, '00001')

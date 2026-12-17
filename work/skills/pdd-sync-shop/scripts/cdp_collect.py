@@ -61,9 +61,9 @@ def resolve_mall_id(cdp, goods, expected=None):
       const m = document.cookie.match(/(?:^|;\\s*)mall_id=(\\d+)/);
       return m ? m[1] : new URL(location.href).searchParams.get('mall_id');
     })()""")
-    observed = {str(x) for x in [page_id, *(g.get('mall_id') for g in goods)]
-                if x is not None and str(x).isdigit() and int(x) > 0}
-    if len(observed) != 1:
+    identifiers = [page_id, *(g.get(k) for g in goods for k in ('mall_id','mallId'))]
+    observed = {str(x) for x in identifiers if x is not None and x != ''}
+    if len(observed) != 1 or not all(x.isdecimal() and int(x)>0 for x in observed):
         raise ValueError('missing_or_conflicting_mall_id')
     actual = observed.pop()
     if expected is not None and str(expected) != actual:
@@ -166,22 +166,39 @@ def _mms_call(cdp, path, body):
 def collect_goods(cdp, shop=None):
     """分页拉全量在售商品，逐页过熔断器（店维度独立）+ 页间礼貌间隔。"""
     all_goods, page, total = [], 1, None
+    seen = set()
+    incomplete = {"reason":"incomplete_catalog","action":{"type":"notify_user",
+                  "message":"商品页数、总数或商品编号不一致，保留上次完整快照"}}
     while page <= 60:
         body = {"page": page, "size": 50, "is_onsale": 1, "sold_out": 0,
                 "pre_sale_type": 4, "shipment_time_type": 3, "out_goods_sn_gray_flag": True}
-        ok, resp, err = R.run("goodsList", lambda: _mms_call(cdp, "/vodka/v2/mms/query/display/mall/goodsList", body),
+        ok, resp, err = R.run("goodsList", lambda body=body: _mms_call(cdp, "/vodka/v2/mms/query/display/mall/goodsList", body),
                               validate=R.v_nonempty_list("goods_list"), shop=shop)
         if not ok:
             return None, err
         r = resp.get("result") if isinstance(resp.get("result"), dict) else resp
-        lst = r.get("goods_list") or []
+        lst = r.get("goods_list")
+        if not isinstance(lst,list) or len(lst)>50:
+            return None, incomplete
+        count = r.get("total")
+        if isinstance(count,str) and count.isdecimal() and len(count)<=10:
+            count=int(count)
+        if type(count) is not int or count < 0 or (total is not None and total != count):
+            return None, incomplete
+        total = count
+        for g in lst:
+            gid = str(g.get("id", "")) if isinstance(g, dict) else ""
+            if not gid.isdecimal() or int(gid) <= 0 or int(gid) in seen:
+                return None, incomplete
+            seen.add(int(gid))
         all_goods.extend(lst)
-        total = r.get("total") or 0
-        if len(lst) < 50 or len(all_goods) >= total:
-            break
+        if len(all_goods) == total:
+            return all_goods, None
+        if len(lst) < 50 or len(all_goods) > total:
+            return None, incomplete
         page += 1
         time.sleep(INTER_CALL_SLEEP)
-    return all_goods, None
+    return None, incomplete
 
 
 def pass_id_hours_left(cdp):
@@ -260,11 +277,11 @@ def main():
         time.sleep(INTER_CALL_SLEEP)
         ok, resp, derr = R.run("mallTradeList",
                                lambda: _mms_call(cdp, "/sydney/api/mallTrade/queryMallTradeList",
-                                                 {"queryType": 2, "queryDate": datetime.date.today().isoformat()}),
+                                                 {"queryType": 2, "queryDate": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date().isoformat()}),
                                validate=R.v_has_keys("dayList"), shop=shop_name)
         if ok:
             _r = resp.get("result") if isinstance(resp.get("result"), dict) else resp
-            day_list = _r.get("dayList") or []
+            day_list = _r["dayList"] if isinstance(_r.get("dayList"),list) else []
 
         # 3) 商品改动事件（增强，1 次调用，失败不阻塞）
         commit_list = []

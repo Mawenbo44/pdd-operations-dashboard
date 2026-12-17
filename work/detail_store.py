@@ -11,7 +11,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parent.parent
 DB = Path(os.environ.get('PDD_DB_PATH', ROOT / 'work/live-data/pdd.db'))
 TZ = dt.timezone(dt.timedelta(hours=8))
-DAILY_REQUIRED = {'payOrdrCnt':1, 'payOrdrAmt':100, 'sucRfOrdrAmt1d':100}
+DAILY_REQUIRED = {'payOrdrCnt':1, 'payOrdrAmt':100, 'sucRfOrdrAmt1d':100, 'sucRfOrdrCnt1d':1}
 KINDS = ('goods', 'skus', 'orders', 'promotion')
 FIELDS = {
     'goods': ('goods_id', 'goods_name', 'is_onsale', 'quantity', 'price_yuan', 'group_price_yuan', 'sold_30d'),
@@ -373,13 +373,24 @@ def pending_days(c, mid, kind, start, end, backfill_days, *, gaps_only=False):
         known = verified_promotion_days(c,mid)
         return days - {dt.date.fromisoformat(day) for day,stamp in known.items()
                        if day<before.isoformat() and dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat()>day}
-    known = c.execute('''SELECT day FROM detail_coverage v
-                       WHERE mall_id=? AND kind='daily' AND day>=? AND day<?
-                       AND status='complete' AND datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')
-                       AND v.row_count=1 AND EXISTS (SELECT 1 FROM detail_daily d
-                       WHERE d.mall_id=v.mall_id AND d.state_date=v.day)''',
-                       (mid,oldest.isoformat(),before.isoformat()))
-    return days - {dt.date.fromisoformat(day) for day, in known}
+    # A pre-upgrade "complete" marker can lack the refund count. Recheck
+    # the stored payload without rewriting historical coverage on read.
+    known = c.execute("""SELECT v.day,d.payload FROM detail_coverage v JOIN detail_daily d
+                       ON v.mall_id=d.mall_id AND v.day=d.state_date
+                       WHERE v.mall_id=? AND v.kind='daily' AND v.day>=? AND v.day<?
+                       AND v.status='complete' AND datetime(v.updated_at,'+8 hours')>=datetime(v.day,'+27 hours')
+                       AND v.row_count=1""",(mid,oldest.isoformat(),before.isoformat()))
+    for day,payload in known:
+        try:
+            row=json.loads(payload)
+            parsed=dt.date.fromisoformat(day)
+        except (ValueError,TypeError):
+            continue
+        if (isinstance(row,dict) and row.get('stateDate')==day
+                and all(row.get(k) is None or str(row[k])==str(mid) for k in ('mallId','mall_id'))
+                and all(_number(row.get(k),scale) for k,scale in DAILY_REQUIRED.items())):
+            days.discard(parsed)
+    return days
 
 
 def template_files(destination):

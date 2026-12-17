@@ -268,7 +268,7 @@ class CenterTests(unittest.TestCase):
             self.call('draft',input=product(),ai=True)
             with self.assertRaises(center.Invalid):
                 self.call('draft',input=product(),ai=True)
-            build.assert_called_once_with(product(),ai=True)
+            build.assert_called_once_with(product(),ai=True,workspace=self.space)
             self.timer.return_value=str(self.today)+'T10:30:05+08:00'
             self.call('draft',input=product(),ai=True)
             self.assertEqual(build.call_count,2)

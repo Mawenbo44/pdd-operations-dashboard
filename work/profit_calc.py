@@ -86,8 +86,10 @@ def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=F
     elif refund is not None and reported != refund:
         gaps.append(f'退款日报与明细相差 ¥{abs(reported - refund)/100:.2f}')
     # Multiple after-sales references may belong to the same order.
-    if (refund_orders is not None and raw.get('sucRfOrdrCnt1d') is not None
-            and count(raw['sucRfOrdrCnt1d']) != refund_orders):
+    reported_count=count(raw.get('sucRfOrdrCnt1d'))
+    if reported_count is None:
+        gaps.append('退款日报单数待核')
+    elif refund_orders is not None and reported_count!=refund_orders:
         gaps.append('退款单数与日报不符')
     return gaps
 
@@ -228,12 +230,25 @@ def reconcile(data, today=None):
         if row['lo'] and row['hi'] and count(row['rows']) is not None:
             loaded[row['kind']].append((row['lo'], row['hi']))
 
-    incremental = data.get('incremental', {}).get('days', {})
+    flow = data.get('incremental', {})
+    incremental = flow.get('days', {})
     summaries = [
         calculate_day(day, sales[day], refunds[day], promos[day], fees.get(day), daily.get(day),
                       coverage, loaded, costs, today, incremental.get(day))
         for day in sorted(days)
     ]
+    # An import can reject a correction older than the rolling dashboard.
+    # The old row remains available for audit, never for a confirmed total.
+    for row in summaries:
+        day=row['day']
+        if day in incremental:continue
+        if day in flow.get('saleConflicts',{}):
+            from business_ledger import SALE_CONFLICT
+            row.update(income=None,cost=None,profit=None)
+            row['gaps'].append(SALE_CONFLICT)
+        if day in flow.get('rejectedRefundDays',()):
+            row.update(refund=None,profit=None)
+            row['gaps'].append('售后复采记录冲突，退款待核')
     # An undated success cannot be charged to a guessed day. Settled history
     # checks the independently reported daily refund amount before computing.
     selected = dict(incremental)

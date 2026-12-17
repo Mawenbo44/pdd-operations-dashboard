@@ -58,4 +58,39 @@ void main() {
     }
     expect(Report(scope, data).priorities.map((f) => f.id), [12, 10, 1]);
   });
+
+  test('基础、扩展和缺卡响应均逐分核对两期金额，单列缺少的基础场景', () async {
+    final scope = Scope([demoShops.first.id], '2026-12-12', '2026-12-12');
+    final data = demoReport(scope);
+    final shop = data['shops'][0];
+    final web = {
+      'stamp': shop['stamp'],
+      'label': shop['label'],
+      'days': <Json>[
+        {'day': '2026-12-11', ...shop['totals']['prior']},
+        {'day': '2026-12-12', ...shop['totals']['current']},
+      ],
+    };
+    Future<Result> compare() => reconcile(Report(scope, data), (_) async => web);
+    expect((await compare()).equal, 6);
+    shop['totals']['current']['profit'] += 1;
+    for (final last in [17, 28, 29, 30]) {
+      shop['insights'] = [
+        for (var id = 18; id <= last; id++)
+          {...shop['cards'][0] as Json, 'id': id},
+      ];
+      final result = await compare();
+      expect(result.equal, 5);
+      expect(result.different, 1);
+      expect(result.changing, 0);
+      expect(result.missingCards, 0);
+      expect(result.details.single, contains('本期经营利润：金额不一致'));
+    }
+    shop['cards'].removeWhere((card) => card['id'] == 13);
+    final incomplete = await compare();
+    expect(incomplete.missingCards, 1);
+    expect(incomplete.details.first, contains('缺少基础判断编号 13'));
+    expect(incomplete.equal, 5);
+    expect(incomplete.different, 1);
+  });
 }

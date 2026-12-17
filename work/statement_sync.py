@@ -117,7 +117,9 @@ def collect_reports(folder,cdp,mid,port,first,last):
     with closing(connect(folder)) as db:
         init(db)
         done={day for (day,) in db.execute("""select p.day from promotion_report p join ad_performance a
-               on p.mid=a.mid and p.day=a.day and p.digest=a.digest where p.mid=?""",(mid,))}
+               on p.mid=a.mid and p.day=a.day and p.digest=a.digest where p.mid=?
+               and not exists(select 1 from source_days s where s.mid=p.mid and s.day=p.day
+                   and s.source='ad_performance' and s.status!='complete')""",(mid,))}
         missing=set(dates(first,last))-done
         if not missing:return
         with portal(cdp,mid,port,'推广报表','yingxiao.pinduoduo.com') as page:

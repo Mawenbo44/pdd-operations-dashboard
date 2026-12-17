@@ -33,7 +33,7 @@ class Pricing(unittest.TestCase):
         for cost,rate,goal in [(3,10,20),(5,4999,5000),(11,60,1300),(370,150,2000),
                                (0,0,1500),(0,1,1),(1,0,9999),(0,0,0)]:
             proposal=ops._floor_price(cost,rate,goal)
-            def holds(n):
+            def holds(n,*,rate=rate,goal=goal,cost=cost):
                 fee=(n*rate+9999)//10000
                 return (n>0 or goal==0) and (n-fee-cost)*10000>=n*goal
             self.assertTrue(holds(proposal))
@@ -103,6 +103,19 @@ class Drafts(unittest.TestCase):
             self.assertNotIn(text,str([draft[k] for k in ('titles','bullets','description')]))
             self.assertNotIn('联系测试人员',draft['description'])
             self.assertIn('暂不采用',str(draft['checks']))
+
+    def test_draft_model_shares_workspace_quota_with_questions(self):
+        for _ in range(10):
+            self.assertTrue(assistant.permit('shop-team'))
+            assistant._slots.release()
+        blocked=ops.build(product(),ai=True,workspace='shop-team')
+        self.assertEqual(blocked['generator'],'local')
+        self.connect.assert_not_called()
+        self.reply(dict(titles=[['name','sku']],bullets=['origin']))
+        other=ops.build(product(),ai=True,workspace='other-team')
+        self.assertEqual(other['generator'],'deepseek')
+        self.assertEqual(len(assistant._calls['other-team']),1)
+        self.connect.assert_called_once()
 
     def test_ai_only_selects_layout_and_never_receives_sensitive_fields(self):
         self.reply(dict(titles=[['name','origin'],['sku','name']],bullets=['origin','brand']),

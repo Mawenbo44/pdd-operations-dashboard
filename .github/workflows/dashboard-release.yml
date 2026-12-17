@@ -1,0 +1,70 @@
+name: Dashboard release checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-contract:
+    uses: ./.github/workflows/mobile-contract.yml
+  dashboard-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check incoming changes and tracked scripts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            git show --check --format=oneline HEAD
+          else
+            git diff --check "$BASE_SHA" HEAD
+          fi
+          python -B -X utf8 deploy/ci/check.py syntax
+
+      - name: Run dashboard tests with Chromium and Playwright
+        run: |
+          python -m venv "$RUNNER_TEMP/dashboard"
+          source "$RUNNER_TEMP/dashboard/bin/activate"
+          python -m pip install -r requirements-reports.txt playwright==1.66.0 PyYAML==6.0.5
+          python -m pip check
+          # DeskBrowser selects the Chromium executable from PATH on ubuntu-24.04.
+          chromium --version
+          python -m playwright --version
+          python -B -X utf8 deploy/ci/check.py tests
+
+      - name: Run read-only API tests in a separate environment
+        run: |
+          python -m venv "$RUNNER_TEMP/api"
+          source "$RUNNER_TEMP/api/bin/activate"
+          python -m pip install -r backend/requirements-test.txt
+          python -m pip check
+          python -B -X utf8 deploy/ci/check.py backend/tests
+
+      - name: Verify tests left tracked files unchanged
+        run: |
+          git diff --check
+          git diff --cached --check
+          git diff --exit-code --stat
+          git diff --cached --exit-code --stat

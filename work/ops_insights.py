@@ -98,11 +98,12 @@ def _read(folder, mid):
             info = merchant_console.fetch(folder, mid, '', 'summary')
             tables = merchant_console.fetch(folder, mid, '', 'items')
             conflicts = _conflicting_skus(path, mid, info, tables)
+            conflicts.update(d['day'] for d in info['days'] if d.get('available',{}).get('dealConflict'))
             if conflicts:
                 # Never mutate the console cache when narrowing eligibility for a product analysis.
                 info = dict(info, days=[dict(d, available=dict(d['available'], dealEvidence=False))
                                        if d['day'] in conflicts else d for d in info['days']])
-                gaps.append(f'{len(conflicts)} 天商品、规格或件数未与成交订单逐单相符')
+                gaps.append(f'{len(conflicts)} 天商品、规格、件数或实收未与成交订单逐单相符')
         except (OSError, sqlite3.Error, ValueError):
             info, tables = {}, {}
             gaps.append('订单与推广明细尚未完成核验')
@@ -411,9 +412,9 @@ def _text(value):
 
 
 WEIGHT = re.compile(r'(?<![\d.])(\d{1,5}(?:\.\d{1,3})?)(公斤|千克|kg|斤|克|g)(?![a-wyz])')
-PACK = r'(?:袋|包|瓶|盒|罐|件|支|枝|朵|束|个|只|枚)'
+PACK = r'(?:袋|包|瓶|盒|箱|罐|提|筒|组|卷|套|件|支|枝|朵|束|个|只|枚)'
 COUNT = re.compile(r'(?<![\d.])(\d{1,4})(?:小|大|独立)?('+PACK+')')
-SPLIT = re.compile(r'(?:分为|分成|分装|分|共|合计)(\d{1,4})[^\d]{0,4}?('+PACK+')')
+SPLIT = re.compile(r'(?:分为|分成|分装|分|共计?|合计)(\d{1,4})[^\d]{0,4}?('+PACK+')')
 MASS = {'公斤':1000, '千克':1000, 'kg':1000, '斤':500, '克':1, 'g':1}
 QUALITY = ('优级','一级','二级','三级','特级','精制','优质级','头等')
 FLOWERS = ('玫瑰','康乃馨','洋桔梗','百合','绣球','向日葵','菊花','郁金香')
@@ -424,6 +425,13 @@ def _size(measure):
     if re.search(r'买\d+送|赠|随机|混装|任选|含包装|毛重|\d[-~至/]\d+(?:公斤|千克|kg|斤|克|g)', measure):
         return None, None, '', True
     weights = list(WEIGHT.finditer(measure))
+    # Do not quote a partial weight. Reject unsupported pack counts and
+    # nested multiplications instead of silently using the first factor.
+    if weights and re.search(r'(?:[零〇一二两三四五六七八九十百千万半]|\d{5,}|\d+\.\d+)(?:小|大|独立)?'+PACK, measure):
+        return None, None, '', True
+    operators = re.findall(r'[×*]|(?:x|乘以?)(?=\d|[零〇一二两三四五六七八九十百千万半])', measure)
+    if len(operators) > 1:
+        return None, None, '', True
     split = list(SPLIT.finditer(measure))
     pieces = {(int(p[1]),p[2]) for p in [*COUNT.finditer(measure), *split]}
     if len(pieces) > 1:
@@ -431,16 +439,22 @@ def _size(measure):
     count, unit = next(iter(pieces), (None, ''))
     if not weights:
         return None, count, unit, count == 0
+    remainder = SPLIT.sub('', WEIGHT.sub('净重', measure))
+    if re.search(r'(?:分为|分成|分装|共计?|合计)[零〇一二两三四五六七八九十百千万半\d]', remainder):
+        return None, count, unit, True
+    per = re.search(r'(?:每|(?:公斤|千克|kg|斤|克|g)/)('+PACK+')',measure)
+    if per and unit and (per[1]!=unit or len(weights)!=1):
+        return None, count, unit, True
     totals, multipliers = set(), set()
     for w in weights:
         # PDD often inserts the product name between the weight and '*2袋'.
-        times = (re.match(r'[^0-9+×*x]{0,18}[x×*](\d{1,4})(?!\d)', measure[w.end():])
-                 or re.search(r'(?<!\d)(\d{1,4})'+PACK+r'?[x×*]$', measure[:w.start()]))
+        times = (re.match(r'[^0-9+×*x]{0,18}[x×*](\d{1,4})(?![\d.])', measure[w.end():])
+                 or re.search(r'(?<![\d.])(\d{1,4})'+PACK+r'?[x×*]$', measure[:w.start()]))
         factor = int(times[1]) if times else 1
         if times:
             multipliers.add(factor)
         totals.add(Decimal(w[1])*MASS[w[2]]*factor)
-    if len(totals)!=1 or len(multipliers)>1:
+    if len(totals)!=1 or len(multipliers)>1 or (operators and not multipliers):
         return None, count, unit, True
     grams = next(iter(totals))
     if multipliers:
@@ -449,7 +463,7 @@ def _size(measure):
             return None, count, unit, True
         count = n
     elif count and count > 1:
-        if len(weights)==1 and re.search(r'每'+PACK+r'|(?:公斤|千克|kg|斤|克|g)/'+PACK,measure):
+        if per:
             grams *= count
         elif not split and not re.search(r'共计?|总重|合计',measure):
             return None, count, unit, True

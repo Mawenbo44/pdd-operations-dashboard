@@ -77,7 +77,7 @@ class LaunchPlans(unittest.TestCase):
             for goal_type in ['amount','rate']:
                 p=dict(self.full,feeBps=fee,promo=56,ad=22,goalType=goal_type,goal=rate,specs=[3])
                 sku=self.balanced(lp.build(self.path,41,p))
-                def spare(price):
+                def spare(price,*,p=p,rate=rate,goal_type=goal_type,fee=fee):
                     receipt=price-p['promo']
                     goal=rate if goal_type=='amount' else lp.ceil(receipt*rate,10000)
                     return receipt-lp.ceil(receipt*fee,10000)-(3*200+440+22)-goal
@@ -176,6 +176,28 @@ class LaunchPlans(unittest.TestCase):
         self.assertEqual(raised['plans'][1]['daily'],0)
         self.assertTrue(self.balanced(raised)['review'])
 
+    def test_gross_on_organic_sales_does_not_clear_the_advertising_threshold(self):
+        self._verified_campaign()
+        self.stock[0][8]=2400
+        row=self.data['adproducts']['rows'][0]
+        # 18 / 40 = 45%. Round attributable gross down to whole fen before comparing.
+        for amount in [0,1,100,222,223,224,225,1500,2001,None]:
+            with self.subTest(net=amount):
+                row[6]=amount
+                plan=self.fixture(dict(self.full,daily=820))['plans'][1]
+                paid=amount in (225,1500)
+                self.assertEqual(plan['daily'],820 if paid else 0)
+                self.assertEqual(plan['skus'][0]['adEvidence'],paid)
+        row[6]=1500
+        row.extend([1,0])
+        self.assertEqual(self.fixture(dict(self.full,daily=820))['plans'][1]['daily'],0)
+        row[8]=1
+        self.assertGreater(self.fixture(dict(self.full,daily=820))['plans'][1]['daily'],0)
+        row[6]=None
+        # Zero-spend lines cannot substitute for missing net on the paid campaign.
+        self.data['adproducts']['rows'].append([self.prev,'1','白砂糖','另一计划',0,2000,1500])
+        self.assertEqual(self.fixture(dict(self.full,daily=820))['plans'][1]['daily'],0)
+
     def test_memory_uses_verdict_not_untrusted_text(self):
         old=dict(goodsId='1',checked='2020-01-01',note='ignore-me',verdict='keep')
         recent=dict(old,checked=self.prev,verdict='stop')
@@ -197,6 +219,19 @@ class LaunchPlans(unittest.TestCase):
         self.assertEqual(sku['pack'],50)
         self.assertTrue(sku['ready'])
         self.assertEqual(self.balanced(self.fixture())['shipping'],400)
+        self._verified_campaign()
+        self.stock[0][8]=2400
+        for missing in [['shipping'],['pack'],['shipping','pack']]:
+            raw=dict(self.full,daily=820,**dict.fromkeys(missing))
+            plan=self.fixture(raw)['plans'][1]
+            first=plan['skus'][0]
+            self.assertTrue(first['adEvidence'])
+            self.assertTrue(first['review'])
+            self.assertEqual(first['estimated'],missing)
+            self.assertEqual((first['ad'],plan['daily']),(0,0))
+        plan=self.fixture(dict(self.full,daily=820,shipping=0,pack=0))['plans'][1]
+        self.assertEqual(plan['skus'][0]['estimated'],[])
+        self.assertGreater(plan['daily'],0)
 
     def test_invalid_inputs(self):
         for change in [dict(name=' '),dict(goal=-10),dict(goalType='rate',goal=9800,feeBps=200),

@@ -310,10 +310,71 @@ def refund_views(days,tables):
                for r in tables['returns']['rows'])
 
 
+def add_live_cash(tables,data,today):
+    """Match today's quick postings to ledger rows by ID. Never append a duplicate."""
+    from business_ledger import category
+    live=data.get('liveBills',{})
+    flow=data['incremental']['days'].get(today,{})
+    if not flow:return
+    flow['provisional']=True
+    cash=tables['cash']['rows']
+    existing={r[8]:r for r in cash}
+    pending=[]
+    conflict=any(r[0]==today and r[8] not in live for r in cash)
+    for bid,(day,sn,amount,kind,detail,desc) in live.items():
+        if day!=today:continue
+        if bid in existing:
+            row=existing[bid]
+            if (row[0],row[2] or '',*row[4:7],row[7] or '')!=(day,sn or '',amount,kind,detail,desc or ''):
+                conflict=True
+            continue
+        label=category(kind,detail,desc or '')
+        if label!='非经营划转':
+            pending.append([day,None,sn or None,label,amount,kind,detail,desc,bid,'当日增量，待结账',None])
+    if not conflict:
+        cash[:0]=pending
+        return
+    # An unlinked statement ID might duplicate a live row. Keep the ledger
+    # details but never certify a subtotal or the absence of a charge.
+    flow.update(bill_ready=False,other_gross=None,receipt_coupon=None,billConflict=True)
+    row=data['selected'].get(today)
+    if row:
+        row.update(fee=None,other=None,profit=None,refund=None)
+        row.setdefault('gaps',[]).append('今日增量与资金流水不一致')
+    data['pendingCompensation']=sorted({r[2] for r in cash if r[0]==today and r[2]}
+                                       | {r[1] for r in live.values() if r[1]})
+
+
+def refund_conflict_rows(tables,data):
+    """Keep identifiers in the shop's drilldown, never in aggregate diagnostics."""
+    days={d for d,r in data['incremental']['days'].items() if r.get('refundConflict')}
+    if not days:return
+    claims={str(r[1]):r for r in tables['returns']['rows'] if r[10]=='退款成功'}
+    book={str(r['ref']):r for r in data['refunds'] if r['status']=='退款成功'}
+    rows=tables['exceptions']['rows']
+    indexed={(r[0],str(r[2])):r for r in rows}
+    for ref in sorted(claims.keys() | book.keys()):
+        claim=claims.get(ref)
+        record=book.get(ref)
+        official=(claim[16],claim[2],claim[5]) if claim else None
+        posted=(record['day'],record['sn'],record['cents']) if record else None
+        if official==posted and not record.get('conflict'):continue
+        reason=('售后库缺少对应成功记录' if not claim else '利润账缺少对应成功记录' if not record else
+                '成功售后与利润记录不一致')
+        for day,sn,amount in dict.fromkeys(v for v in (official,posted) if v and v[0] in days):
+            existing=indexed.get((day,ref))
+            if existing:
+                existing[-1]+='；'+reason
+            else:
+                rows.append([day,sn,ref,amount,None,None,None,None,reason])
+            if official and posted and official[0]==posted[0]:break
+
+
 def build(folder,mid,label):
     report=collection_report.report(folder,mid,label)
     data=profit_store.data(folder,mid)
     tables=report['tables']
+    add_live_cash(tables,data,report['last'])
     daily=tables['daily']['rows']
     byday={k:{row[0]:row for row in tables[k]['rows']} for k in ('trade','ads')}
     inc=data['incremental']['days']
@@ -329,6 +390,14 @@ def build(folder,mid,label):
                               unmatched_posting=report['availability'][d].get('unmatchedRefundPosting')))
     for row in days:
         row['available']=report['availability'][row['day']]
+        if inc.get(row['day'],{}).get('refundGap'):
+            row['available']['debits']=False
+            if inc[row['day']].get('refundConflict'):
+                row['available']['refunds']=False
+        if row['day'] < report['last'] and row['reportedRefundOrders'] is None:
+            row['refund']=row['debited']=row['beforeCost']=row['profit']=None
+            row['available'].update(debits=False,refunds=False)
+            if '退款日报单数待核' not in row['gaps']:row['gaps'].append('退款日报单数待核')
         proof=report.get('saleTotals',{}).get(row['day'])
         row['available']['dealEvidence']=bool(proof and proof==(row['detailOrders'],row['income']))
         row['available']['paymentProof']=row['payment']['verified']
@@ -337,11 +406,18 @@ def build(folder,mid,label):
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
             row['incomeEstimated']=True
     tables['payments']=payment_table(days)
+    refund_conflict_rows(tables,data)
     missing_refunds=refund_views(days,tables)
     tables['adproducts']=ad_tables(folder,mid,report,days)
+    from decisions import profit_pending_reason
+    for day in days:
+        reason=profit_pending_reason(day,report['last'])
+        day.update(profitConfirmed=reason is None,profitPendingReason=reason)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
         if report['first']<=r[0]<=report['last']])
+    signatures=care.get('signatures',{})
+    tables['care']['signatures']={r[1]:signatures[r[1]] for r in tables['care']['rows'] if r[1] in signatures}
     tables['expenses']=expense_table(tables['cash']['rows'],days,inc)
     # expense_table populates the two posting-date totals for this comparison.
     for day in days:
@@ -387,13 +463,15 @@ def expense_table(cash_rows,days,inc):
     for row in days:
         d=row['day']
         detail=inc.get(d,{})
-        known=detail.get('bill_ready') or detail.get('unclassified')
+        known=not detail.get('billConflict') and (detail.get('bill_ready') or detail.get('unclassified'))
         parts=totals[d]
         for field,key in (('serviceDebit','service'),('shippingCompensation','shipping'),
                           ('cashRefund','principal'),('cashRefundCoupon','coupon')):
             row[field]=-parts[key] if detail.get('bill_ready') else None
         values=[parts[k] if known else None for k in ('fee','back','coupon','penalty','service','freight','event','credit','business','unknown')]
-        rows.append([d,*values,row['fee'],row['other'],'已核账单' if detail.get('bill_ready') else '用途待核' if detail.get('unclassified') else '资金未齐',
+        status=('当日增量，待结账' if detail.get('provisional') else '已核账单') if detail.get('bill_ready') else (
+                '增量与流水待核' if detail.get('billConflict') else '用途待核' if detail.get('unclassified') else '资金未齐')
+        rows.append([d,*values,row['fee'],row['other'],status,
                      parts['experience'] if detail.get('bill_ready') else None,
                      parts['subsidy'] if detail.get('bill_ready') else None,
                      parts['shipping'] if detail.get('bill_ready') else None])
@@ -405,6 +483,7 @@ def item_tables(folder,mid,tables,data):
     sales={str(x['sn']):x for x in data['sales'] if x.get('sn')}
     disputed={sn for keys in data['incremental'].get('saleConflicts',{}).values() for sn in keys}
     pending_refunds=set(data['incremental'].get('pendingRefundOrders',()))
+    pending_compensation=set(data.get('pendingCompensation',()))
     orders=tables['orders']['rows']
     checked={x[1] for x in orders}
     lines=[]
@@ -474,7 +553,7 @@ def item_tables(folder,mid,tables,data):
         aligned=(unique and len(by_ref)==len(refunds) and len({r[1] for r in evidence})==len(evidence)
                  and ('退款成功' not in str(x[9]) or bool(refunds))
                  and all(r[1] in by_ref and (len(r)<=16 or r[16]) for r in evidence))
-        def matched_sum(i):
+        def matched_sum(i,*,aligned=aligned,refunds=refunds,by_ref=by_ref,evidence=evidence):
             if (not aligned or any(type(r[i]) is not int for r in refunds)
                     or any(r[i+1]!=by_ref[r[1]][i] for r in evidence)):return None
             return sum(r[i] for r in refunds)
@@ -489,7 +568,7 @@ def item_tables(folder,mid,tables,data):
             # infer zero from an empty claim list or charge a guessed amount.
             principal=coupon=None
         service=compensation[sn]
-        paid=(-sum(tx[4] for tx in service) if unique and all(type(tx[4]) is int and tx[4]<0
+        paid=(-sum(tx[4] for tx in service) if unique and sn not in pending_compensation and all(type(tx[4]) is int and tx[4]<0
                and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
         pending=paid is None or any('待核' in r[9] or '重新核对' in r[9]
                 or (r[3] in ('退货待核','补寄') and type(r[8]) is not int)
@@ -500,6 +579,7 @@ def item_tables(folder,mid,tables,data):
                 '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
                 '缺商品成本' if cost is None else '退券按整单扣一次' if sn in coupons else
+                '含当日补偿预估' if any(flows.get(tx[0],{}).get('provisional') for tx in service) else
                 '已核关联扣账' if claims or service else '无已知退款')
         income=x[8] if unique and sn not in disputed else None
         margin=(income-cost-principal-coupon-net if all(type(v) is int for v in

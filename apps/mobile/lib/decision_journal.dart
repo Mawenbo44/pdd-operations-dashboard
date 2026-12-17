@@ -7,11 +7,13 @@ class DecisionJournal extends StatefulWidget {
   final DecisionApi api;
   final Report report;
   final String role;
+  final ValueChanged<String> onExpired;
   const DecisionJournal({
     super.key,
     required this.api,
     required this.report,
     required this.role,
+    required this.onExpired,
   });
   @override
   State<DecisionJournal> createState() => _JournalState();
@@ -99,6 +101,8 @@ class _JournalState extends State<DecisionJournal> {
       working = true;
       error = null;
     });
+    // The user can return to the workspace before the write completes.
+    final onExpired = widget.onExpired;
     try {
       final Json data = {...input, ...fixed, 'op': op};
       int? cents(String s) {
@@ -123,6 +127,10 @@ class _JournalState extends State<DecisionJournal> {
       await widget.api.record(shop, data);
       if (mounted) Navigator.pop(context, true);
     } on DeskError catch (e) {
+      if (e.signedOut) {
+        onExpired(e.message);
+        return;
+      }
       error = e.message;
     } on FormatException {
       error = '请检查数字格式与金额精度。';

@@ -56,6 +56,15 @@ def receipt_evidence(order,entries,settled):
         if buyer+promo!=received:return total,'订单构成差异待核'
         if sum(x[2] for x in entries if x[1]=='订单回款')!=buyer:
             return total,'回款分项差异待核'
+        first=min(x[0] for x in entries)
+        last=max(x[0] for x in entries)
+        if first<last:
+            cursor=dt.date.fromisoformat(first)
+            end=dt.date.fromisoformat(last)
+            while cursor<end:
+                if str(cursor) not in settled:
+                    return total,UNVERIFIED+'，已见分项相符，分笔回款期间账单缺失'
+                cursor+=dt.timedelta(days=1)
     return total,''
 
 

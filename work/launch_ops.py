@@ -158,7 +158,7 @@ def _source(r,sku):
     return dict(r['facts'],name=r['input']['name'],sku=sku['sku'],**sku['productInput'])
 
 
-def _select(db,mid,r,body,now,folder):
+def _select(db,mid,r,body,now,folder,workspace):
     require(r['state']=='planned','已确认的方案不可替换，修改后请重新生成')
     plan=next((p for p in r['plans'] if p['id']==body.get('plan')),None)
     require(plan,'请选择本次生成的经营方案')
@@ -175,7 +175,7 @@ def _select(db,mid,r,body,now,folder):
                         (mid,body['nonce'])).fetchone()
         require(not last or (dt.datetime.fromisoformat(now)-dt.datetime.fromisoformat(last[0])).total_seconds()>=5,
                 '请稍等 5 秒再生成 AI 方案')
-    copy=product.build(combined,ai=ai)
+    copy=product.build(combined,ai=ai,workspace=workspace)
     sections=copy['description'].splitlines()
     if len(chosen)>1:
         common=publish._bundle_copy(dict(input=combined,variants=[dict(input=_source(r,s)) for s in chosen]))
@@ -261,7 +261,7 @@ def _draft(db,mid,data,r,body,now,ref):
     return ops._put(db,mid,'draft',d)
 
 
-def perform(db,mid,data,folder,op,body,now,ref):
+def perform(db,mid,data,folder,op,body,now,ref,workspace):
     try:
         if op=='plan':return _plan(db,mid,data,folder,body,now,ref)
         key=body.get('id')
@@ -269,7 +269,7 @@ def perform(db,mid,data,folder,op,body,now,ref):
         rows=load(db,mid,key)
         require(rows,'当前店铺没有此方案')
         r=rows[0]
-        if op=='selectPlan':return _select(db,mid,r,body,now,folder)
+        if op=='selectPlan':return _select(db,mid,r,body,now,folder,workspace)
         if op=='launchDraft':return _draft(db,mid,data,r,body,now,ref)
         require(op=='launchTrial' and not r['demo'] and r['state'] in ('selected','drafted'),'演练方案仅支持历史回放')
         require({'amount','start','targetBps','goodsId'}<=body.keys(),'请核对待测商品、测试日期、累计预算和推广费率')

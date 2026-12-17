@@ -1,5 +1,5 @@
 """Persist only selected business columns and cross-reference after-sale records."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
 from business_ledger import connect,record,dates,stamp
@@ -31,12 +31,12 @@ def money(row,field):
     return cash(value) if value and value not in ('-','--') else None
 
 
-def parts(db,mid,rows,lo,hi):
-    from profit_import import check_trade_date
-    counts=dict.fromkeys(dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)),0)
+def prepare_parts(mid, rows):
+    from profit_import import check_trade_date, verify_mall
     groups=defaultdict(list)
     now=stamp()
     for row in rows:
+        verify_mall(row, mid)
         sn=row['订单号'].strip()
         when=check_trade_date(row)
         day=dt.datetime.fromisoformat(when).date().isoformat() if when else None
@@ -52,23 +52,53 @@ def parts(db,mid,rows,lo,hi):
         if any(prev[3]!=day or prev[4:8]==item[4:8] for prev in groups[sn]):
             raise ValueError('同单商品行重复或成交时间冲突')
         groups[sn].append(item)
-        if day in counts:counts[day]+=1
+    return groups
+
+
+def part_conflicts(db, mid, groups, scope, *, sealed=True):
+    from import_conflicts import Conflict
+    # The same new row must not satisfy two old rows with different specifications.
+    old = defaultdict(list)
+    for row in db.execute("""select sn,day,gid,sku,spec,qty,total,paid,platform,received
+                             from parts where mid=? and day is not null""", (mid,)):
+        if row[0] in groups or row[1] in scope:
+            old[row[0]].append(tuple(row[1:]))
+    issues = []
+    for sn, previous in old.items():
+        proposed = [r[3:12] for r in groups.get(sn, ())]
+        if (sealed and len(previous) != len(proposed)) or Counter(previous) - Counter(proposed):
+            # Only dates, quantities and amounts belong in conflict history.
+            def summary(lines):
+                return [(r[0], *r[4:]) for r in lines]
+            issues.append(Conflict(sn, sn, {r[0] for r in previous+proposed}, '成交商品行或金额变化',
+                                   summary(previous), summary(proposed)))
+    return issues
+
+
+def write_parts(db, mid, groups, scope):
+    counts = dict.fromkeys(scope, 0)
+    for sn, lines in groups.items():
+        old = db.execute('select status from parts where mid=? and sn=? limit 1', (mid, sn)).fetchone()
+        if old and old[0] != lines[0][-2]:
+            db.execute('insert or replace into changes values(?,?,?,?,?)',
+                       (mid, sn, lines[0][-1], old[0], lines[0][-2]))
+        db.execute('delete from parts where mid=? and sn=?', (mid, sn))
+        db.executemany('insert into parts values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', lines)
+        if lines[0][3] in counts:
+            counts[lines[0][3]] += len(lines)
+    record(db, mid, 'orders', counts)
+
+
+def parts(db, mid, rows, lo, hi):
+    scope = dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi))
+    groups = prepare_parts(mid, rows)
     with db:
         db.execute('begin immediate')
-        old=defaultdict(list)
-        for sn,day,sku,qty,status,gid in db.execute('select sn,day,sku,qty,status,gid from parts where mid=?',(mid,)):
-            old[sn].append((day,sku,qty,status,gid))
-            if day and lo<=day<=hi and sn not in groups:raise ValueError('官方报表缺少历史订单')
-        for sn,lines in groups.items():
-            for day,sku,qty,status,gid in old[sn]:
-                if day and not any((r[3],r[5],r[7],r[4])==(day,sku,qty,gid) for r in lines):
-                    raise ValueError('订单商品行缺失')
-                if status!=lines[0][-2]:
-                    db.execute('insert or replace into changes values(?,?,?,?,?)',(mid,sn,now,status,lines[0][-2]))
-            db.execute('delete from parts where mid=? and sn=?',(mid,sn))
-            db.executemany('insert into parts values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lines)
-        record(db,mid,'orders',counts)
-    return {sn for sn,g in groups.items() if len(g)>1}
+        # Standalone line collection may add an item before the sale is sealed.
+        if part_conflicts(db, mid, groups, scope, sealed=False):
+            raise ValueError('历史订单商品行缺失或金额变化')
+        write_parts(db, mid, groups, scope)
+    return {sn for sn, g in groups.items() if len(g)>1}
 
 
 def case_row(mid,key,r,now):
@@ -77,32 +107,66 @@ def case_row(mid,key,r,now):
     opened=day_of(r['createdAt'])
     if closed and closed<opened:
         raise ValueError('售后结案日早于申请日')
+    coupon = r.get('returnCouponAmount')
+    if coupon is not None and (type(coupon) is not int or coupon < 0):
+        raise ValueError('售后退券金额无效')
     return (mid,key,sn,opened,closed,amount,r.get('goodsNumber'),str(r.get('goodsSpec') or '').strip(),
             r.get('afterSalesReasonDesc'),r.get('afterSalesTypeName'),status,r.get('returnCouponAmount'),
             r.get('orderAmount'),now)
 
 
-def cases(db,mid,items,start,end):
-    counts=dict.fromkeys(dates(start,end),0)
-    now=stamp()
-    values=[]
-    for key,r in items.items():
-        row=case_row(mid,key,r,now)
-        opened=row[3]
-        if opened not in counts:
-            raise ValueError('售后来源缺少关键字段')
-        counts[opened]+=1
-        values.append(row)
+def prepare_cases(mid, items, start, end):
+    counts = dict.fromkeys(dates(start, end), 0)
+    now = stamp()
+    rows = {}
+    for key, item in items.items():
+        row = case_row(mid, key, item, now)
+        if row[3] not in counts:
+            raise ValueError('售后申请日超出范围')
+        rows[key] = row
+        counts[row[3]] += 1
+    return rows, counts
+
+
+def case_conflicts(db, mid, rows, counts):
+    from import_conflicts import Conflict
+    issues = []
+    for ref, sn, opened, day, amount, coupon, qty in db.execute(
+            'select ref,sn,opened,day,amount,coupon,qty from cases where mid=?', (mid,)):
+        row = rows.get(ref)
+        reason = None
+        touched = {opened, day}
+        if row is None:
+            if opened in counts:
+                reason = '历史售后缺失'
+        else:
+            touched.update(row[3:5])
+            if (sn, opened) != row[2:4]:
+                reason = '售后订单或申请日变化'
+            elif day and (day, amount) != row[4:6]:
+                reason = '售后完成日或金额变化'
+            elif day and coupon is not None and row[11] != coupon:
+                reason = '退券字段缺失' if row[11] is None else '退券金额变化'
+            elif day and qty is not None and qty != row[6]:
+                reason = '售后件数变化'
+        if reason:
+            issues.append(Conflict(ref, sn, touched, reason, (opened, day, amount, coupon, qty),
+                                   (row[3], row[4], row[5], row[11], row[6]) if row else None))
+    return issues
+
+
+def write_cases(db, mid, rows, counts):
+    db.executemany('insert or replace into cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows.values())
+    record(db, mid, 'refunds', counts)
+
+
+def cases(db, mid, items, start, end):
+    rows, counts = prepare_cases(mid, items, start, end)
     with db:
         db.execute('begin immediate')
-        for key,opened in db.execute('select ref,opened from cases where mid=?',(mid,)):
-            if opened in counts and key not in items:raise ValueError('已记录的售后单缺失')
-        for v in values:
-            old=db.execute('select sn,day,amount from cases where mid=? and ref=?',v[:2]).fetchone()
-            if old and (old[0]!=v[2] or old[1] and (old[1],old[2])!=(v[4],v[5])):
-                raise ValueError('已确认售后变化')
-        db.executemany('insert or replace into cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',values)
-        record(db,mid,'refunds',counts)
+        if case_conflicts(db, mid, rows, counts):
+            raise ValueError('已确认售后变化或缺失')
+        write_cases(db, mid, rows, counts)
 
 
 def persist(folder,fn,*args):

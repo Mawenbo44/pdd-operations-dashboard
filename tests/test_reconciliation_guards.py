@@ -203,3 +203,132 @@ class ReconciliationGuards(unittest.TestCase):
                 self.assertEqual(len(days),90)
                 self.assertEqual(result['selected'][f.b]['profit'],0)
                 self.assertEqual(incremental_profit.read_cache(f.root,1),cache)
+
+    def test_success_in_either_profit_source_holds_margin_until_both_case_and_debit_arrive(self):
+        f=self.f
+        self.sale_rows([('a',1000,1000),('b',1000,1000)])
+        f.report(f.b,700,1)
+        cache=dict(mid=1,stamp=ledger.stamp(),since=f.a,through=f.c,
+                   order_days=f.days,refund_days=f.days,bill_days=f.days,
+                   sales={},bills={},refunds={'r':[f.b,f.b,'a',700,'退款成功']})
+        incremental_profit.save_cache(f.root,cache)
+        for source in ('cache','p_ref'):
+            with self.subTest(source=source):
+                if source=='p_ref':
+                    incremental_profit.save_cache(f.root,dict(cache,refunds={}))
+                    with f.db:
+                        f.db.execute("insert into p_ref values(1,'r','a','退款成功',?,700,'退款')",(f.b,))
+                self.view()
+                self.assertIsNone(self.days[f.b]['profit'])
+                self.assertIsNone(self.items['a'][19])
+                self.assertIn('待核',self.items['a'][17])
+                issue,=self.tables['exceptions']['rows']
+                self.assertEqual(issue[:4],[f.b,'a','r',700])
+                self.assertIn('售后库缺少',issue[-1])
+                self.assertEqual(self.items['b'][19],500)
+                report=merchant_console.fetch(f.root,1,'合成店铺','decisions',window=(f.a,f.a))
+                self.assertNotIn('毛利最高',str(report))
+        with f.db:f.db.execute("delete from p_ref")
+        f.case('r',f.b,700)
+        f.bill('debit',f.c,-700)
+        f.results()
+        self.view()
+        self.assertEqual(self.items['a'][19],-200)
+        self.assertEqual([self.days[d]['profit'] for d in f.days],[1000,-700,0])
+
+    def test_missing_profit_refund_is_listed_in_reconciliation_and_clears_on_repair(self):
+        f=self.f
+        self.sale_rows([('a',1000,1000)])
+        f.report(f.b,700,1)
+        f.case('r',f.b,700)
+        f.bill('debit',f.b,-700)
+        with f.db:f.db.execute("delete from p_ref")
+        f.results()
+        def issues():
+            self.view()
+            summary=merchant_console.build(f.root,1,'合成店铺')[0]
+            return [r for r in summary['reconciliation']['rows'] if r[:2]==[f.b,'退款']]
+        row,=issues()
+        self.assertIn('成功售后与退款记录不一致',row[3])
+        self.assertFalse(self.days[f.b]['available']['debits'])
+        self.assertFalse(self.days[f.b]['available']['refunds'])
+        self.assertIsNone(self.items['a'][19])
+        issue,=self.tables['exceptions']['rows']
+        self.assertEqual(issue[:4],[f.b,'a','r',700])
+        self.assertIn('利润账缺少',issue[-1])
+        with f.db:f.db.execute("insert into p_ref values(1,'r','a','退款成功',?,700,'退款')",(f.b,))
+        self.assertFalse(issues())
+        self.assertFalse(self.tables['exceptions']['rows'])
+        self.assertEqual(self.items['a'][19],-200)
+
+    def test_generic_deductions_require_identified_purpose(self):
+        f=self.f
+        self.sale_rows([('a',1000,1000)])
+        f.bill('expense',f.a,-300,'扣款','其他扣款','待识别项目')
+        f.results()
+        day=self.view()
+        self.assertEqual(self.tables['cash']['rows'][0][3],'未分类')
+        self.assertIn('资金流水有待分类项目',day['gaps'])
+        self.assertIsNone(day['profit'])
+        self.assertIsNone(day['other'])
+        for description,amount,profit in [('延迟发货',-300,200),('延迟发货',300,800),('转账-店铺保证金',-300,500)]:
+            with self.subTest(description=description,amount=amount):
+                with f.ledger:
+                    f.ledger.execute('update bills set description=?,amount=?',(description,amount))
+                self.assertEqual(self.view()['profit'],profit)
+
+    def test_refund_count_must_be_explicit_for_report_and_archive(self):
+        f=self.f
+        self.sale_rows([('a',1000,1000)])
+        base=dict(stateDate=f.a,payOrdrCnt=1,payOrdrAmt=9.40,
+                  payOrdrUsrCnt=1,payUvRto=0.1,sucRfOrdrAmt1d=0)
+        for case in ({},{'sucRfOrdrCnt1d':''},{'sucRfOrdrCnt1d':1}):
+            with self.subTest(case=case):
+                detail_store.save_daily(f.db,1,[dict(base,**case)])
+                day=self.view()
+                self.assertFalse(day['available']['refunds'])
+                self.assertFalse(day['available']['debits'])
+                self.assertIsNone(day['profit'])
+                self.assertTrue(day['gaps'])
+                self.assertIsNone(merchant_console.fetch(f.root,1,'合成店铺','decisions',
+                                   window=(f.a,f.a))['totals']['current']['profit'])
+                with zipfile.ZipFile(io.BytesIO(merchant_console.fetch(f.root,1,'合成店铺','export'))) as archive:
+                    rows=csv.DictReader(io.StringIO(archive.read('01 经营日报.csv').decode('utf-8-sig')))
+                    row=next(r for r in rows if r['日期']==f.a)
+                    self.assertNotEqual(row['核算状态'],'已核算')
+                    self.assertEqual(row['经营利润（元）'],'')
+        detail_store.save_daily(f.db,1,[dict(base,sucRfOrdrCnt1d=0)])
+        self.assertEqual(self.view()['profit'],500)
+        # A legacy "complete" day may lack the field despite passing its old coverage test.
+        with f.db:
+            f.db.execute("update detail_daily set payload=json_remove(payload,'$.sucRfOrdrCnt1d') where state_date=?",(f.a,))
+        self.assertIn('退款日报单数待核',self.view()['gaps'])
+        self.assertIsNone(self.days[f.a]['profit'])
+
+    def test_disputed_order_rejects_prior_ticket_and_new_override(self):
+        import cost_book
+        f=self.f
+        self.sale_rows([('a',1000,1000),('b',1000,1000)])
+        book=cost_book.handle(f.root,1)
+        payload=dict(action='preview',op='order',sn='a',mode='actual',total='1.00',revision=book['revision'])
+        ticket=cost_book.handle(f.root,1,payload)['ticket']
+        for field,value in [('received',2000),('gid','999'),('sku','3'),('qty',2)]:
+            with self.subTest(field=field):
+                with f.ledger:
+                    f.ledger.execute("update parts set gid='1',sku='2',qty=1,received=1000 where sn='a'")
+                    f.ledger.execute(f"update parts set {field}=? where sn='a'",(value,))
+                day=self.view()
+                self.assertTrue(day['available']['dealConflict'])
+                self.assertIsNone(day['profit'])
+                self.assertIsNone(self.items['a'][19])
+                self.assertEqual(self.items['b'][19],500)
+                current=cost_book.handle(f.root,1)
+                self.assertNotEqual(current['revision'],book['revision'])
+                with self.assertRaisesRegex(ValueError,'更新'):
+                    cost_book.handle(f.root,1,dict(payload,action='commit',ticket=ticket))
+                with self.assertRaisesRegex(ValueError,'已匹配'):
+                    cost_book.handle(f.root,1,dict(payload,revision=current['revision']))
+                self.assertTrue(cost_book.handle(f.root,1,dict(payload,revision=current['revision'],sn='b'))['ticket'])
+        with f.ledger:f.ledger.execute("update parts set qty=1 where sn='a'")
+        self.assertEqual(self.view()['profit'],1000)
+        self.assertFalse(cost_book.handle(f.root,1)['log'])

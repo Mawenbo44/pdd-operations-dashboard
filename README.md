@@ -5,6 +5,8 @@
 ## 目录
 
 - [开发约定](AGENTS.md)、[系统架构](docs/ARCHITECTURE.md)和[接口规范](docs/API.md)随 `main` 维护。
+- [整改与回归清单](docs/REGRESSION.md)列出报表、核算、同步、工作台和移动端问题的验证方法与旧数据复核顺序。
+- [腾讯云自动更新](docs/AUTO_DEPLOY.md)说明如何让现有服务器接收通过测试的主线版本，以及如何核实上线、暂停和回退。
 - [backend/](backend/) 提供店铺列表和采集覆盖查询，仅供[独立只读试用](docs/API.md#只读-api-试点)。Web 与采集服务无需安装或启动它。
 - work/ 和 outputs/pdd-local.py 包含看板、采集、利润计算和店铺绑定源码。
 - deploy/login/ 包含管理登录页与认证服务。
@@ -67,7 +69,7 @@
 
 ## 备份和恢复
 
-每天北京时间 07:30 由 `pdd-operations-backup.timer` 运行 `work/shop_backup.py`。备份保存在项目上级目录的 `shop-snapshots` 中，包含注册表、就绪店铺的两套业务数据库、增量数据、任务历史、售后与费用核对记录。先在临时目录还原校验，成功后发布备份文件并更新 `latest.json`。保留至少 14 份及最近 14 天的备份。此为同机备份，浏览器登录资料和独立登录服务的成员库另行管理。
+每天北京时间 07:30 由 `pdd-operations-backup.timer` 运行 `work/shop_backup.py`。备份保存在项目上级目录的 `shop-snapshots` 中，包含注册表、[已绑定店铺](docs/SYNC_RECOVERY.md)的两套业务数据库（含重登失败但仍有店号的店铺）、增量数据、任务历史、售后与费用核对记录。先在临时目录还原校验，成功后发布备份文件并更新 `latest.json`。保留至少 14 份及最近 14 天的备份。此为同机备份，浏览器登录资料和独立登录服务的成员库另行管理。
 
 可用 `shop_backup.restore_copy(archive, target)` 在全新目录校验并恢复副本。先验证清单、店铺身份与日报，再决定是否切换数据。恢复或迁移时须保留当前数据副本，停止相关写入，核对工作空间和成员对应关系。请勿将运行数据或浏览器资料放入源码仓库。
 

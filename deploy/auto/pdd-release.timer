@@ -1,0 +1,12 @@
+[Unit]
+Description=Check GitHub for verified PDD releases
+
+[Timer]
+OnActiveSec=3min
+OnUnitInactiveSec=3min
+AccuracySec=10s
+RandomizedDelaySec=10s
+Unit=pdd-release.service
+
+[Install]
+WantedBy=timers.target

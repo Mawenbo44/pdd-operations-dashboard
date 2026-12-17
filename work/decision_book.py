@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 
 from business_ledger import TZ
-from decisions import DAY, cash, delta
+from decisions import DAY, cash, delta, profit_pending_reason
 
 DB = 'decisions.db'
 STATES = ('待确认', '正常经营', '计划暂停', '准备复售', '已确认可购买')
@@ -73,7 +73,7 @@ def measure(info, key, start):
         ok=r.get('available',{})
         if not {'orders':ok.get('trade') and r['orders']==r['reportedOrders'],
                 'uv':ok.get('traffic'),'spend':ok.get('ads'),
-                'profit':not r.get('estimated') and not r.get('gaps') and not r.get('incomeEstimated'),
+                'profit':not profit_pending_reason(r,info['today']),
                 'income':(ok.get('dealEvidence') or ok.get('orders')) and not r.get('incomeEstimated'),
                 'debited':all(ok.get(k) for k in ('debits','bills','refunds'))}[key]:
             return None

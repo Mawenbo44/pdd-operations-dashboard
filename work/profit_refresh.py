@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 from profit_collect import DATA,CM,connect_shop
-from profit_import import save_orders,read_order_file
+from profit_import import read_order_file
 from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
 from contextlib import closing
 
@@ -184,22 +184,18 @@ def _refresh(shop,step):
    step[0]='核对订单总量与历史覆盖'
    from order_windows import outside_count
    if outside_count(DATA,int(mid),orders,lo,hi,expected):return
-   from order_evidence import persist,parts
-   step[0]='核对并保存订单商品行'
-   multi=persist(DATA,parts,int(mid),orders,lo,hi)
-   if multi:
-    # Do not count a repeated order-level amount once per SKU in legacy profit tables.
-    raise ValueError('已保留所有商品行。多行订单金额分摊待核，暂停覆盖正式实收')
-   step[0]='核对并保存订单实收'
-   save_orders(orders,lo,hi,int(mid))
+   from ledger_import import order_snapshot
+   step[0]='核对并保存订单商品行、实收和支付证据'
+   payments=bool(include_payments and orders and all('支付时间' in r for r in orders))
+   try:
+    order_snapshot(DATA,int(mid),orders,lo,hi,payments=payments)
+   except (ValueError,KeyError,ArithmeticError):
+    mark(DATA,int(mid),'order_window','error','订单商品行、实收或支付凭据待核。')
+    if payments:mark(DATA,int(mid),'payment_export','error','支付证据未完整核实，已保留原凭据。')
+    raise
    mark(DATA,int(mid),'order_window','ok','')
-   if include_payments and orders and all('支付时间' in r for r in orders):
-    try:
-     from payment_evidence import save
-     save(DATA,int(mid),orders,lo,hi)
-     mark(DATA,int(mid),'payment_export','ok','')
-    except (ValueError,KeyError,ArithmeticError):
-     mark(DATA,int(mid),'payment_export','error','支付证据不完整，已保留原凭据。')
+   if payments:
+    mark(DATA,int(mid),'payment_export','ok','')
    else:
     mark(DATA,int(mid),'payment_export','unavailable','未取得支付时间列，支付与成团差异继续待核。')
   finally:

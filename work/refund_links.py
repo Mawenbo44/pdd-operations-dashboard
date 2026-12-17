@@ -165,7 +165,7 @@ def reconcile(cases,bills,verified):
         ids[key[0],str(b['bid'])]+=1
     for key,claims in orders.items():
         rows,vouchers=debits[key],coupons[key]
-        def reject(message):
+        def reject(message,claims=claims):
             for case in claims:unresolved(case['ref'],message)
         if not rows:continue
         if any(b['day'] not in verified for b in rows+vouchers):

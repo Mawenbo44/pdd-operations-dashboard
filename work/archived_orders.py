@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from business_ledger import connect,stamp,TZ
 from merchant_exports import provenance,require
-from profit_import import read_order_file
+from profit_import import read_order_file, beijing_time
 
 
 def init(db):
@@ -39,7 +39,7 @@ def select(rows,requested,before):
         row=lines[0]
         gid,sku,spec=(row[x].strip() for x in ('商品id','样式ID','商品规格'))
         qty=int(row['商品数量(件)'].strip())
-        when=row['订单成交时间'].strip()
+        when=beijing_time(row['订单成交时间'])
         if not when or not (gid.isdigit() and sku.isdigit() and int(sku)>0 and spec and qty>0):continue
         day=dt.datetime.fromisoformat(when).date()
         if day>=before:continue
