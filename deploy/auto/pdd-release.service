@@ -1,0 +1,19 @@
+[Unit]
+Description=Install the verified PDD dashboard main revision
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=pdd-release-control
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/pdd-release/controller.py deploy
+ExecStopPost=/usr/bin/python3 -I -B /usr/local/lib/pdd-release/controller.py recover
+TimeoutStartSec=25min
+TimeoutStopSec=10min
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pdd-dashboard

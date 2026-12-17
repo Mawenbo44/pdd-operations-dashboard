@@ -10,6 +10,8 @@ permissions:
   contents: read
 
 jobs:
+  mobile-contract:
+    uses: ./.github/workflows/mobile-contract.yml
   dashboard-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

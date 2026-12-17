@@ -6,6 +6,7 @@
 
 - [开发约定](AGENTS.md)、[系统架构](docs/ARCHITECTURE.md)和[接口规范](docs/API.md)随 `main` 维护。
 - [整改与回归清单](docs/REGRESSION.md)列出报表、核算、同步、工作台和移动端问题的验证方法与旧数据复核顺序。
+- [腾讯云自动更新](docs/AUTO_DEPLOY.md)说明如何让现有服务器接收通过测试的主线版本，以及如何核实上线、暂停和回退。
 - [backend/](backend/) 提供店铺列表和采集覆盖查询，仅供[独立只读试用](docs/API.md#只读-api-试点)。Web 与采集服务无需安装或启动它。
 - work/ 和 outputs/pdd-local.py 包含看板、采集、利润计算和店铺绑定源码。
 - deploy/login/ 包含管理登录页与认证服务。

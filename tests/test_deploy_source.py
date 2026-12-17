@@ -1,0 +1,287 @@
+"""Offline GitHub checks and a temporary Git object store with synthetic revisions."""
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs
+
+from deploy.auto import source
+
+SHA = '2a' * 20
+REPO = 'Mawenbo44/pdd-operations-dashboard'
+RUN = dict(
+    repository={'full_name': REPO},
+    head_repository={'full_name': REPO},
+    head_sha=SHA,
+    head_branch='main',
+    path='.github/workflows/dashboard-release.yml',
+    event='push',
+    status='completed',
+    conclusion='success',
+)
+
+
+class GitHubChecks(unittest.TestCase):
+    def test_latest_uses_one_anonymous_ref_request(self):
+        response = io.BytesIO(
+            json.dumps({'ref': 'refs/heads/main', 'object': {'sha': SHA, 'type': 'commit'}}).encode()
+        )
+        response.url = f'https://api.github.com/repos/{REPO}/git/ref/heads/main'
+        response.status = 200
+        with patch.object(source, 'build_opener') as make:
+            make.return_value.open.return_value = closing(response)
+            self.assertEqual(source.latest(), SHA)
+        make.return_value.open.assert_called_once()
+        request = make.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, response.url)
+        self.assertFalse(request.has_header('Authorization'))
+        self.assertIsNone(make.call_args.args[0].redirect_request())
+
+    def test_latest_rejects_wrong_ref_type_and_short_sha(self):
+        ref = dict(ref='refs/heads/main', object=dict(sha=SHA, type='commit'))
+        for response in (
+            dict(ref, ref='refs/heads/other'),
+            dict(ref, object=dict(sha=SHA, type='tag')),
+            dict(ref, object=dict(sha=SHA[:8], type='commit')),
+        ):
+            with patch.object(source, '_api', return_value=response), self.assertRaises(ValueError):
+                source.latest()
+
+    def test_verified_queries_only_latest_push_for_exact_sha(self):
+        with patch.object(source, '_api', return_value=dict(total_count=2, workflow_runs=[RUN])) as api:
+            self.assertTrue(source.verified(SHA))
+        api.assert_called_once()
+        route, query = api.call_args.args[0].split('?')
+        self.assertEqual(route, 'actions/workflows/dashboard-release.yml/runs')
+        self.assertEqual(
+            parse_qs(query), dict(branch=['main'], event=['push'], head_sha=[SHA], per_page=['1'])
+        )
+
+    def test_unverified_runs_never_fall_back_to_an_older_success(self):
+        wrong = {
+            'repository': {'full_name': 'other/repo'},
+            'head_repository': {'full_name': 'other/repo'},
+            'head_sha': 'a' * 40,
+            'head_branch': 'release',
+            'path': '.github/workflows/other.yml',
+            'event': 'pull_request',
+            'status': 'in_progress',
+            'conclusion': 'failure',
+        }
+        for key, value in wrong.items():
+            result = dict(total_count=2, workflow_runs=[dict(RUN, **{key: value})])
+            with self.subTest(field=key), patch.object(source, '_api', return_value=result):
+                self.assertFalse(source.verified(SHA))
+        for runs in (None, [], [{}], [None], [dict(RUN, status='queued'), RUN]):
+            with patch.object(source, '_api', return_value=dict(total_count=2, workflow_runs=runs)):
+                self.assertFalse(source.verified(SHA))
+        for count in (0, True, '1', None):
+            with patch.object(source, '_api', return_value=dict(total_count=count, workflow_runs=[RUN])):
+                self.assertFalse(source.verified(SHA))
+
+    def test_api_errors_and_bad_sha_fail_closed(self):
+        with patch.object(source, '_api', side_effect=TimeoutError) as api:
+            for sha in (None, SHA + '\n', '0' * 40, SHA[:-1], '--help', 'g' * 40):
+                self.assertFalse(source.verified(sha))
+            api.assert_not_called()
+            self.assertFalse(source.verified(SHA))
+            api.assert_called_once()
+        for body in (b'invalid', b'[]', b' ' * 524289):
+            reply = io.BytesIO(body)
+            reply.status = 200
+            with patch.object(source, 'build_opener') as make:
+
+                def respond(request, timeout, reply=reply):
+                    reply.url = request.full_url
+                    return closing(reply)
+
+                make.return_value.open.side_effect = respond
+                self.assertFalse(source.verified(SHA))
+
+
+class SourceFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / 'objects.git'
+        self.dest = self.root / 'candidate'
+        self.repo.mkdir()
+        self.git('init', '--bare', '--template=')
+        self.add('work/serve_dashboard.py')
+        self.add('outputs/pdd-local.py')
+        self.base = self.revision()
+
+        # Exercise real fetch, merge-base, diff, ls-tree and cat-file. Only the
+        # transport is replaced, with no network or access to the user's checkout.
+        run = subprocess.run
+
+        def offline(command, **kwargs):
+            env = kwargs['env']
+            self.assertIn('core.hooksPath=' + os.devnull, command)
+            self.assertNotIn('GIT_DIR', env)
+            self.assertNotIn('GIT_ASKPASS', env)
+            self.assertNotIn('GITHUB_TOKEN', env)
+            if 'fetch' in command:
+                self.assertEqual(command[-2], f'https://github.com/{REPO}.git')
+                self.assertEqual(env['GIT_ALLOW_PROTOCOL'], 'https')
+                self.assertIn('http.followRedirects=false', command)
+                self.assertIn('--no-recurse-submodules', command)
+                command[-2] = self.repo.as_uri()
+                env['GIT_ALLOW_PROTOCOL'] = 'file'
+            return run(command, **kwargs)
+
+        self.enterContext(patch.object(source.subprocess, 'run', offline))
+
+    def git(self, *args, data=b''):
+        return source._git(self.repo, *args, data=data).decode().strip()
+
+    def add(self, path, body=b'fixture\n', mode='100644'):
+        oid = self.git('hash-object', '-w', '--stdin', data=body)
+        self.git('update-index', '--add', '--cacheinfo', f'{mode},{oid},{path}')
+
+    def revision(self, parent=None):
+        # Anonymous commit objects only. No repository identity, branch or ref.
+        identity = 'Fixture <test@example.invalid> 1000000000 +0000'
+        history = f'parent {parent}\n' if parent else ''
+        data = (
+            f'tree {self.git("write-tree")}\n{history}author {identity}\ncommitter {identity}\n\nfixture\n'
+        )
+        return self.git('hash-object', '-t', 'commit', '-w', '--stdin', data=data.encode())
+
+    def test_fast_forward_exports_only_program_blobs(self):
+        expected = {
+            'work/serve_dashboard.py',
+            'outputs/pdd-local.py',
+            'work/desk.css',
+            'work/desk.webmanifest',
+            'work/desk-192.png',
+            'work/accounts.html',
+            'work/skills/pdd-sync-shop/scripts/_miniws.py',
+            'work/desk.js',
+        }
+        excluded = {
+            'work/accounts/shop/a.py',
+            'work/live-data/a.js',
+            'work/vendor/lib.py',
+            'work/test.db',
+            'work/.env',
+            'work/secret.py',
+            'work/a.log',
+            'work/private.js',
+            'work/local.py',
+            'work/api_key.js',
+            'work/runtime.py',
+            'work/data.json',
+            'outputs/live-cockpit.html',
+            'outputs/other.py',
+            'deploy/auto/pdd-auto-release.service',
+            'deploy/auto/pdd-auto-release.timer',
+        }
+        for name in expected | excluded:
+            self.add(name)
+        self.add('work/.gitattributes', b'desk.js export-subst\n')
+        self.add('work/desk.js', b'$Format:%H$\r\n')
+        head = self.revision(self.base)
+        with patch.dict(os.environ, GIT_DIR='wrong', GIT_ASKPASS='wrong', GITHUB_TOKEN='fixture'):
+            self.assertEqual(source.fetch(head, self.dest, previous=self.base), expected)
+        actual = {p.relative_to(self.dest).as_posix() for p in self.dest.rglob('*') if p.is_file()}
+        self.assertEqual(actual, expected)
+        self.assertEqual((self.dest / 'work/desk.js').read_bytes(), b'$Format:%H$\r\n')
+        self.assertTrue(all(source.allowed(p) for p in expected))
+        self.assertFalse(any(source.allowed(p) for p in excluded))
+        self.assertEqual(set(self.root.iterdir()), {self.repo, self.dest})
+
+    def test_initial_fetch_and_existing_paths(self):
+        names = source.fetch(self.base, self.dest)
+        self.assertEqual(names, {'work/serve_dashboard.py', 'outputs/pdd-local.py'})
+        link = self.root / 'shortcut'
+        link.symlink_to(self.dest)
+        with patch.object(source, '_download') as download:
+            for target in (self.dest, link, link / 'child'):
+                with self.assertRaises(ValueError):
+                    source.fetch(self.base, target)
+            with self.assertRaises(ValueError):
+                source.fetch(self.base, self.root / 'other', previous='')
+            download.assert_not_called()
+
+    def test_unrelated_revision_is_not_a_fast_forward(self):
+        self.add('work/desk.js')
+        with self.assertRaises(RuntimeError):
+            source.fetch(self.revision(), self.dest, previous=self.base)
+        self.assertFalse(self.dest.exists())
+
+    def test_infrastructure_changes_require_manual_release(self):
+        for name in (
+            'requirements-reports.txt',
+            'deploy/login/auth.py',
+            'deploy/nginx/site.conf',
+            'deploy/systemd/service.timer',
+            'deploy/pdd-desktop',
+        ):
+            self.add(name)
+            head = self.revision(self.base)
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                source.fetch(head, self.dest, previous=self.base)
+            self.assertFalse(self.dest.exists())
+            self.base = head
+
+    def test_symlink_aborts_entire_candidate(self):
+        self.add('work/helper.py', b'../../outside', mode='120000')
+        with self.assertRaises(ValueError):
+            source.fetch(self.revision(self.base), self.dest)
+        self.assertEqual(set(self.root.iterdir()), {self.repo})
+
+    def test_manifest_rejects_unsafe_paths_and_submodules(self):
+        def row(name, info='100644 blob'):
+            return f'{info} {SHA} 10\t{name}\0'.encode()
+
+        base = row('work/serve_dashboard.py') + row('outputs/pdd-local.py')
+        for name in (
+            '/work/a.py',
+            'work/../a.py',
+            'work/./a.py',
+            'work/.git/config',
+            'work//a.py',
+            'work\\a.py',
+            'work/a.py\n',
+            'work/' + 'a' * 260 + '.py',
+        ):
+            self.assertFalse(source.allowed(name))
+            with self.subTest(path=name), self.assertRaises(ValueError):
+                source._manifest(base + row(name))
+        with self.assertRaises(ValueError):
+            source._manifest(base + row('work/sub', '160000 commit'))
+        with self.assertRaises(ValueError):
+            source._manifest(base[:-1])
+
+    def test_file_count_and_sizes_limit_extraction(self):
+        for limit, value in (('MAX_FILE', 6), ('MAX_TOTAL', 15), ('MAX_FILES', 1)):
+            with (
+                self.subTest(limit=limit),
+                patch.object(source, limit, value),
+                self.assertRaises(ValueError),
+            ):
+                source.fetch(self.base, self.dest)
+            self.assertFalse(self.dest.exists())
+
+    def test_wrong_fetch_head_or_truncated_batch_never_published(self):
+        git = source._git
+        for operation, result in (('rev-parse', SHA.encode()), ('cat-file', b'partial')):
+
+            def damaged(repo, action, *args, operation=operation, result=result, **kwargs):
+                return result if action == operation else git(repo, action, *args, **kwargs)
+
+            with (
+                self.subTest(operation=operation),
+                patch.object(source, '_git', damaged),
+                self.assertRaises(ValueError),
+            ):
+                source.fetch(self.base, self.dest)
+            self.assertEqual(set(self.root.iterdir()), {self.repo})
