@@ -1,0 +1,33 @@
+[Unit]
+Description=Watch the public dashboard main ref without repository credentials
+PartOf=pdd-release.timer
+Requisite=pdd-release.timer
+After=pdd-release.timer pdd-release-watch.path network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=pdd-release-watch
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/pdd-fast-release/watch.py
+Restart=on-failure
+RestartSec=30s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/pdd-dashboard -/var/lib/pdd-auth-pages -/var/lib/pdd-release-control
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=128M
+TasksMax=16
+
+[Install]
+WantedBy=pdd-release.timer

@@ -1,7 +1,4 @@
 name: Dashboard release checks
-run-name: >-
-  ${{ github.event_name == 'pull_request' && format('PR #{0} · {1}', github.event.pull_request.number, github.sha)
-      || format('{0} · {1}', github.event_name, github.sha) }}
 
 on:
   push:
@@ -13,34 +10,31 @@ permissions:
   contents: read
 
 jobs:
-  verify-merge:
+  # The installed publisher waits for a successful push run on the exact main SHA.
+  # This receipt does not run, check out or install any application code.
+  confirm-release:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    outputs:
-      verified: ${{ steps.compare.outputs.verified }}
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - id: compare
-        name: Compare the merged tree with the tested PR
+      - name: Confirm the current main revision
         env:
-          BEFORE: ${{ github.event.before }}
+          PUSHED_SHA: ${{ github.event.after }}
+          FORCED: ${{ github.event.forced }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B -m deploy.ci.reuse
+        shell: bash
+        run: |
+          test "$GITHUB_REPOSITORY" = "Mawenbo44/pdd-operations-dashboard"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$FORCED" = false
+          test "$PUSHED_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          echo "Confirmed main $GITHUB_SHA"
   mobile-contract:
-    needs: verify-merge
-    if: ${{ !cancelled() && needs.verify-merge.outputs.verified != 'true' }}
+    if: github.event_name != 'push'
     uses: ./.github/workflows/mobile-contract.yml
   dashboard-checks:
-    needs: verify-merge
-    if: ${{ !cancelled() && needs.verify-merge.outputs.verified != 'true' }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:

@@ -28,6 +28,20 @@ RUN = dict(
 
 
 class GitHubChecks(unittest.TestCase):
+    def test_cache_defaults_only_for_the_two_installed_copies(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertIsNone(source._cache_path())
+            for service, suffix in [('pdd-release', 'app'), ('pdd-pages-release', 'pages')]:
+                path = f'/usr/local/lib/{service}/source.py'
+                with patch.object(source, '__file__', path):
+                    self.assertEqual(source._cache_path(), Path('/var/cache/pdd-release-' + suffix))
+                    with patch.dict(os.environ, PDD_RELEASE_CACHE=''):
+                        self.assertIsNone(source._cache_path())
+                    with patch.dict(os.environ, PDD_RELEASE_CACHE='/tmp/override'):
+                        self.assertEqual(source._cache_path(), Path('/tmp/override'))
+                with patch.object(source, '__file__', '/tmp' + path):
+                    self.assertIsNone(source._cache_path())
+
     def test_latest_uses_one_anonymous_ref_request(self):
         response = io.BytesIO(
             json.dumps({'ref': 'refs/heads/main', 'object': {'sha': SHA, 'type': 'commit'}}).encode()
@@ -117,6 +131,8 @@ class SourceFiles(unittest.TestCase):
         self.add('work/serve_dashboard.py')
         self.add('outputs/pdd-local.py')
         self.base = self.revision()
+        self.enterContext(patch.dict(os.environ, PDD_RELEASE_CACHE=''))
+        self.depths = []
 
         # Exercise real fetch, merge-base, diff, ls-tree and cat-file. Only the
         # transport is replaced, with no network or access to the user's checkout.
@@ -129,6 +145,7 @@ class SourceFiles(unittest.TestCase):
             self.assertNotIn('GIT_ASKPASS', env)
             self.assertNotIn('GITHUB_TOKEN', env)
             if 'fetch' in command:
+                self.depths.extend(arg for arg in command if arg.startswith('--depth='))
                 self.assertEqual(command[-2], f'https://github.com/{REPO}.git')
                 self.assertEqual(env['GIT_ALLOW_PROTOCOL'], 'https')
                 self.assertIn('http.followRedirects=false', command)
@@ -210,6 +227,194 @@ class SourceFiles(unittest.TestCase):
             with self.assertRaises(ValueError):
                 source.fetch(self.base, self.root / 'other', previous='')
             download.assert_not_called()
+
+    def seed(self):
+        cache = self.root / 'cache'
+        cache.mkdir(mode=0o700)
+        os.environ['PDD_RELEASE_CACHE'] = str(cache)
+        source.fetch(self.base, self.root / 'base')
+        self.assertEqual(self.depths, ['--depth=1'])
+        self.depths.clear()
+        pack = cache / source.CACHE_FILE
+        self.assertEqual(pack.read_bytes()[:4], b'PACK')
+        return pack
+
+    def test_cache_seeds_each_new_repo_with_objects_only(self):
+        pack = self.seed()
+        (pack.parent / 'config').write_text('invalid configuration')
+        (pack.parent / 'HEAD').write_text('bad ref')
+        previous = self.base
+        for count in (1, 2, 3):
+            tip = previous
+            for _ in range(count):
+                self.add('work/desk.js', tip.encode())
+                tip = self.revision(tip)
+            dest = self.root / f'candidate{count}'
+            baseline = self.root / f'baseline{count}'
+            source.fetch(tip, dest, previous, baseline=baseline)
+            self.assertEqual((dest / 'work/desk.js').read_bytes(), self.git('show', tip + ':work/desk.js').encode())
+            self.assertEqual((baseline / 'work/serve_dashboard.py').read_bytes(), b'fixture\n')
+            self.assertEqual(self.depths, ['--depth=4'] * count)
+            previous = tip
+
+    def test_distant_and_unrelated_revisions_use_normal_ancestry_limit(self):
+        self.seed()
+        tip = self.base
+        for _ in range(5):
+            tip = self.revision(tip)
+        source.fetch(tip, self.dest, self.base)
+        self.assertEqual(self.depths, ['--depth=4', '--depth=256'])
+        self.add('work/desk.js')
+        with self.assertRaises(source.ReleaseError):
+            source.fetch(self.revision(), self.root / 'unrelated', tip)
+        self.assertEqual(self.depths[2:], ['--depth=4', '--depth=256'])
+        self.assertFalse((self.root / 'unrelated').exists())
+
+    def test_cache_never_skips_manual_release_guard(self):
+        pack = self.seed()
+        prior = pack.read_bytes()
+        self.add('deploy/nginx/site.conf')
+        with self.assertRaises(source.ReleaseError):
+            source.fetch(self.revision(self.base), self.dest, self.base)
+        self.assertEqual(self.depths, ['--depth=4'])
+        self.assertEqual(pack.read_bytes(), prior)
+        self.assertFalse(self.dest.exists())
+
+    def test_bad_cache_falls_back_to_an_empty_repository(self):
+        pack = self.seed()
+        data = pack.read_bytes()
+        self.add('work/desk.js', b'new')
+        next_commit = self.revision(self.base)
+        for i, damaged in enumerate([b'', b'junk', data[:-1], data[:-8] + b'01234567']):
+            pack.write_bytes(damaged)
+            dest = self.root / f'candidate{i}'
+            source.fetch(next_commit, dest, self.base)
+            self.assertEqual((dest / 'work/desk.js').read_bytes(), b'new')
+        # A complete, well-formed pack for a different revision is also a miss.
+        source.fetch(next_commit, self.dest, self.base)
+        self.assertEqual(self.depths, ['--depth=256'] * 5)
+        pack.write_bytes(data)
+        with patch.object(source, 'MAX_CACHE', len(data) - 1):
+            source.fetch(next_commit, self.root / 'oversized', self.base)
+        self.assertEqual(self.depths[-1], '--depth=256')
+        self.assertEqual(pack.read_bytes(), data)
+
+    def test_untrusted_directories_and_links_are_not_touched(self):
+        pack = self.seed()
+        alias = self.root / 'alias'
+        alias.symlink_to(pack.parent)
+        sentinel = self.root / 'sentinel'
+        pack.rename(sentinel)
+        pack.symlink_to(sentinel)
+        tip = self.revision(self.base)
+        original = sentinel.read_bytes()
+        for i, path in enumerate([alias, pack.parent, self.root / 'missing', alias / '..' / 'cache']):
+            with patch.dict(os.environ, PDD_RELEASE_CACHE=str(path)):
+                source.fetch(tip, self.root / f'candidate{i}', self.base)
+            self.assertTrue(pack.is_symlink())
+            self.assertEqual(sentinel.read_bytes(), original)
+        pack.unlink()
+        sentinel.rename(pack)
+        pack.parent.chmod(0o755)
+        source.fetch(tip, self.dest, self.base)
+        self.assertEqual(self.depths, ['--depth=256'] * 5)
+        self.assertEqual(pack.read_bytes(), original)
+
+    def test_first_deployment_extracts_two_distinct_trees_with_one_fetch(self):
+        self.add('work/old.py')
+        self.add('work/accounts/shop/private.py')
+        previous = self.revision(self.base)
+        self.git('update-index', '--index-info', data=b'0 ' + b'0' * 40 + b'\twork/old.py\n')
+        self.add('work/desk.js')
+        self.add('work/serve_dashboard.py', b'new\n')
+        head = self.revision(previous)
+        baseline = self.root / 'inventory' / 'base'
+        baseline.parent.mkdir()
+        with patch.object(source, '_git', wraps=source._git) as git:
+            names = source.fetch(head, self.dest, previous, baseline=baseline)
+        downloads = [call for call in git.call_args_list if call.args[1] == 'fetch']
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0].args[-1], head)
+        common = {'outputs/pdd-local.py', 'work/serve_dashboard.py'}
+        self.assertEqual(names, common | {'work/desk.js'})
+        self.assertEqual(
+            {p.relative_to(baseline).as_posix() for p in baseline.rglob('*') if p.is_file()},
+            common | {'work/old.py'},
+        )
+        self.assertEqual((baseline / 'work/serve_dashboard.py').read_bytes(), b'fixture\n')
+        self.assertEqual((self.dest / 'work/serve_dashboard.py').read_bytes(), b'new\n')
+        self.assertFalse((self.dest / 'work/old.py').exists())
+
+    def test_baseline_requires_previous_and_separate_new_paths_without_links(self):
+        baseline = self.root / 'base'
+        link = self.root / 'link'
+        link.symlink_to(self.root)
+        dangling = self.root / 'dangling'
+        dangling.symlink_to(baseline)
+        with patch.object(source, '_download') as download:
+            for previous, path in (
+                (None, baseline),
+                ('short', baseline),
+                (self.base, self.repo),
+                (self.base, self.dest),
+                (self.base, self.dest / 'inside'),
+                (self.base, link / 'base'),
+                (self.base, dangling),
+            ):
+                with self.subTest(path=path, previous=previous), self.assertRaises(ValueError):
+                    source.fetch(self.base, self.dest, previous, baseline=path)
+            with self.assertRaises(ValueError):
+                source.fetch(self.base, baseline / 'inside', self.base, baseline=baseline)
+            download.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(baseline.exists())
+
+    def test_invalid_ancestor_tree_prevents_candidate_publication(self):
+        self.add('work/helper.py', b'../../outside', mode='120000')
+        previous = self.revision(self.base)
+        self.add('work/helper.py')
+        head = self.revision(previous)
+        with self.assertRaises(ValueError):
+            source.fetch(head, self.dest, previous, baseline=self.root / 'base')
+        self.assertEqual(set(self.root.iterdir()), {self.repo})
+
+    def test_unverified_ancestry_cannot_publish_either_tree(self):
+        self.add('work/desk.js')
+        unrelated = self.revision()
+        self.add('requirements-reports.txt')
+        changed = self.revision(self.base)
+        for sha in (unrelated, changed):
+            with self.subTest(sha=sha), self.assertRaises(RuntimeError):
+                source.fetch(sha, self.dest, self.base, baseline=self.root / 'base')
+            self.assertEqual(set(self.root.iterdir()), {self.repo})
+
+    def test_only_fetch_has_extended_timeout_and_logs_no_arguments(self):
+        for action, seconds in (('fetch', 240), ('merge-base', 90), ('cat-file', 90)):
+            expired = subprocess.TimeoutExpired(['git', action, 'sensitive'], seconds, stderr=b'private')
+            with (
+                self.subTest(action=action),
+                patch.object(source.subprocess, 'run', side_effect=expired) as run,
+                self.assertRaises(source.GitTimeout) as caught,
+            ):
+                source._git(self.repo, action, 'sensitive')
+            self.assertEqual(run.call_args.kwargs['timeout'], seconds)
+            self.assertEqual(str(caught.exception), f'git {action} 超时（{seconds} 秒）')
+            self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_timeout_leaves_both_directories_unpublished(self):
+        offline = source.subprocess.run
+
+        def stall(command, **kwargs):
+            if 'fetch' in command:
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return offline(command, **kwargs)
+
+        with (
+            patch.object(source.subprocess, 'run', stall),
+            self.assertRaisesRegex(RuntimeError, 'git fetch.*240'),
+        ):
+            source.fetch(self.base, self.dest, self.base, baseline=self.root / 'base')
+        self.assertEqual(set(self.root.iterdir()), {self.repo})
 
     def test_unrelated_revision_is_not_a_fast_forward(self):
         self.add('work/desk.js')

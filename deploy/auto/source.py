@@ -5,8 +5,11 @@ import io
 import json
 import os
 import re
+import secrets
+import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -24,6 +27,8 @@ MANUAL = (
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_FILES = 1024
+MAX_CACHE = 32 * 1024 * 1024
+CACHE_FILE = 'snapshot.pack'
 PRIVATE = {
     'private',
     'secret',
@@ -130,7 +135,15 @@ def allowed(path) -> bool:
     )
 
 
-def _git(folder, *args, data=b''):
+class ReleaseError(RuntimeError):
+    """Public reason for a failed source check."""
+
+
+class GitTimeout(ReleaseError):
+    """A timeout safe to report without the command arguments or child output."""
+
+
+def _git(folder, action, *args, data=b''):
     # No inherited Git dir/config, auth, hooks, URL rewrites, or caller-provided commands.
     env = {
         k: v
@@ -165,27 +178,102 @@ def _git(folder, *args, data=b''):
         'http.followRedirects=false',
         '-c',
         'fetch.fsckObjects=true',
+        action,
         *args,
     ]
-    return subprocess.run(
-        command,
-        cwd=folder,
-        env=env,
-        input=data,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=True,
-        timeout=90,
-    ).stdout
+    timeout = 240 if action == 'fetch' else 90
+    try:
+        return subprocess.run(
+            command,
+            cwd=folder,
+            env=env,
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=timeout,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(f'git {action} 超时（{timeout} 秒）') from None
 
 
-def _download(repo, sha, previous):
-    _git(repo, 'init', '--bare', '--template=')
+def _cache_path():
+    installed = {
+        '/usr/local/lib/pdd-release/source.py': '/var/cache/pdd-release-app',
+        '/usr/local/lib/pdd-pages-release/source.py': '/var/cache/pdd-release-pages',
+    }
+    value = os.environ.get('PDD_RELEASE_CACHE', installed.get(str(__file__)))
+    return Path(value) if value else None
+
+
+def _check_pack(meta):
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1
+            or stat.S_IMODE(meta.st_mode) != 0o600):
+        raise ValueError
+
+
+def _cache_dir(stack, path):
+    """Pin an existing private directory. Never read Git configuration from it."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError
+    fd = None
+    for part in path.parts:
+        fd = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        stack.callback(os.close, fd)
+    meta = os.fstat(fd)
+    if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+        raise ValueError
+    try:
+        _check_pack(os.stat(CACHE_FILE, dir_fd=fd, follow_symlinks=False))
+    except FileNotFoundError:
+        pass
+    return fd
+
+
+def _snapshot(cache):
+    with ExitStack() as stack:
+        directory = _cache_dir(stack, cache)
+        fd = os.open(CACHE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+                     dir_fd=directory)
+        stack.callback(os.close, fd)
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            meta = os.fstat(fd)
+            _check_pack(meta)
+            if not 0 < meta.st_size <= MAX_CACHE:
+                raise ValueError
+            pack = stream.read(MAX_CACHE + 1)
+            if len(pack) != meta.st_size:
+                raise ValueError
+            return pack
+
+
+def _save_snapshot(cache, repo, sha):
+    # Only the tip and its complete tree, without refs, configuration or older history.
+    with ExitStack() as stack:
+        directory = _cache_dir(stack, cache)
+        ids = _git(repo, 'rev-list', '--objects', '--no-object-names', '--max-count=1', sha)
+        pack = _git(repo, 'pack-objects', '--stdout', '--threads=1', data=ids)
+        if not 0 < len(pack) <= MAX_CACHE:
+            return
+        temp = '.pack-' + secrets.token_hex(12)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(pack)
+            os.replace(temp, CACHE_FILE, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+
+
+def _pull(repo, sha, depth):
     _git(
         repo,
         'fetch',
         '--quiet',
-        '--depth=256' if previous else '--depth=1',
+        f'--depth={depth}',
         '--no-tags',
         '--no-recurse-submodules',
         '--no-auto-maintenance',
@@ -194,12 +282,52 @@ def _download(repo, sha, previous):
     )
     if _git(repo, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}').strip() != sha.encode():
         raise ValueError('Git 提交与待发布版本不符')
+
+
+def _incremental(cache, repo, sha, previous):
+    # The previous revision comes from the release record, never from the cache.
+    # Use a disposable repo so an incomplete pack cannot taint a later cold fetch.
+    with tempfile.TemporaryDirectory(dir=repo.parent) as folder:
+        scratch = Path(folder) / 'repo'
+        try:
+            pack = _snapshot(cache)
+            scratch.mkdir()
+            _git(scratch, 'init', '--bare', '--template=')
+            (scratch / 'shallow').write_text(previous + '\n', encoding='ascii')
+            _git(scratch, 'index-pack', '--stdin', '--strict', '--threads=1', data=pack)
+            _git(scratch, 'update-ref', 'refs/heads/previous', previous)
+            if _git(scratch, 'fsck', '--connectivity-only', '--unreachable', previous):
+                return False
+        except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
+            return False
+        _pull(scratch, sha, 4)
+        try:
+            _git(scratch, 'merge-base', '--is-ancestor', previous, sha)
+        except subprocess.CalledProcessError:
+            # More than three new generations, or unrelated. Verify from scratch.
+            return False
+        scratch.rename(repo)
+        return True
+
+
+def _download(repo, sha, previous):
+    cache = _cache_path()
+    warm = cache and previous and _incremental(cache, repo, sha, previous)
+    if not warm:
+        _git(repo, 'init', '--bare', '--template=')
+        _pull(repo, sha, 256 if previous else 1)
     if previous:
         try:
-            _git(repo, 'merge-base', '--is-ancestor', previous, sha)
+            if not warm:
+                _git(repo, 'merge-base', '--is-ancestor', previous, sha)
             _git(repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', previous, sha, '--', *MANUAL)
         except subprocess.CalledProcessError:
-            raise RuntimeError('提交无法快进或依赖、服务配置已变化，需人工核对') from None
+            raise ReleaseError('提交无法快进或依赖、服务配置已变化，需人工核对') from None
+    if cache:
+        try:
+            _save_snapshot(cache, repo, sha)
+        except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
+            pass  # Caching is optional. Publication still uses the verified fresh repo.
 
 
 def _manifest(tree):
@@ -254,21 +382,42 @@ def _extract(repo, sha, stage):
     return set(files)
 
 
-def fetch(sha, dest: Path, previous=None) -> set[str]:
-    """Publish a new candidate directory only after validating the entire release."""
+def _check_new(path):
+    if (
+        path.exists()
+        or path.is_symlink()
+        or not path.parent.is_dir()
+        or path.parent.resolve(strict=True) != path.parent
+    ):
+        raise ValueError('候选和基线目录必须是新路径，且不能经过符号链接')
+
+
+def fetch(sha, dest: Path, previous=None, *, baseline: Path | None = None) -> set[str]:
+    """Extract a candidate and optional ancestor from one verified Git fetch."""
     _sha(sha)
-    if previous is not None:
+    if previous is not None or baseline is not None:
         _sha(previous)
     dest = Path(dest).absolute()
-    if dest.exists() or dest.is_symlink() or dest.parent.resolve(strict=True) != dest.parent:
-        raise ValueError('候选目录必须是新路径，且不能经过符号链接')
+    if baseline is not None:
+        baseline = Path(baseline).absolute()
+        if dest.is_relative_to(baseline) or baseline.is_relative_to(dest):
+            raise ValueError('基线目录和候选目录不能重叠')
+        _check_new(baseline)
+    _check_new(dest)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix='.fetch-') as directory:
         repo = Path(directory) / 'repo'
         repo.mkdir()
         _download(repo, sha, previous)
         stage = Path(directory) / 'candidate'
         files = _extract(repo, sha, stage)
-        if dest.exists() or dest.is_symlink():
-            raise FileExistsError('候选目录已存在')
+        if baseline is not None:
+            # Both trees must pass the same checks before either becomes visible.
+            with tempfile.TemporaryDirectory(dir=baseline.parent, prefix='.base-') as temp:
+                base = Path(temp) / 'baseline'
+                _extract(repo, previous, base)
+                _check_new(baseline)
+                _check_new(dest)
+                base.rename(baseline)
+        _check_new(dest)
         stage.rename(dest)
     return files

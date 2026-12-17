@@ -1,7 +1,8 @@
 """Offline release checks against synthetic GitHub responses."""
 
+import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from deploy.auto.source import MANUAL
 from deploy.ci import publish
@@ -102,3 +103,107 @@ class PublishChecks(unittest.TestCase):
                 self.assertRaises(RuntimeError),
             ):
                 publish.wait_for_checks('pull_request', BRANCH, SHA, pr)
+
+
+class ReleaseCommand(unittest.TestCase):
+    def setUp(self):
+        self.commands = {
+            ('branch', '--show-current'): BRANCH, ('status', '--porcelain'): '',
+            ('remote', 'get-url', '--all', 'origin'): publish.REMOTE,
+            ('remote', 'get-url', '--push', '--all', 'origin'): publish.REMOTE,
+            ('fetch', '--no-tags', 'origin', 'refs/heads/main'): '',
+            ('rev-parse', 'HEAD'): SHA, ('rev-parse', 'FETCH_HEAD'): BASE,
+            ('merge-base', BASE, SHA): BASE,
+            ('diff', '--name-only', '--no-renames', '-z', BASE, SHA): 'work/desk.js\0',
+            ('diff', '--check', BASE, SHA): '',
+            ('push', 'origin', f'{SHA}:refs/heads/main'): '',
+            ('push', 'origin', f'{SHA}:refs/heads/{BRANCH}'): '',
+        }
+        self.git = self.enterContext(patch.object(publish, 'git', side_effect=self.command))
+        self.api = self.enterContext(patch.object(publish, 'api', side_effect=AssertionError))
+        self.watch = self.enterContext(patch.object(publish, 'watch_main'))
+        self.enterContext(patch('builtins.print'))
+
+    def command(self, *args):
+        value = self.commands[args]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def pushes(self):
+        return [op.args for op in self.git.call_args_list if op.args[0] == 'push']
+
+    def test_default_pushes_only_reviewed_sha_and_watches_receipt(self):
+        publish.publish()
+        self.assertEqual(self.pushes(), [('push', 'origin', f'{SHA}:refs/heads/main')])
+        self.assertIn(call('diff', '--check', BASE, SHA), self.git.call_args_list)
+        self.api.assert_not_called()
+        self.watch.assert_called_once_with(SHA)
+
+    def test_retry_existing_main_only_watches_receipt(self):
+        self.commands[('rev-parse', 'HEAD')] = BASE
+        publish.publish()
+        self.assertFalse(self.pushes())
+        self.watch.assert_called_once_with(BASE)
+
+    def test_invalid_local_or_remote_state_stops_before_push(self):
+        for command, value in [
+            (('branch', '--show-current'), 'main'),
+            (('status', '--porcelain'), ' M work/desk.js'),
+            (('remote', 'get-url', '--all', 'origin'), 'other'),
+            (('remote', 'get-url', '--push', '--all', 'origin'), 'other'),
+            (('merge-base', BASE, SHA), 'ff' * 20),
+            (('diff', '--name-only', '--no-renames', '-z', BASE, SHA), 'deploy/login/login.html\0'),
+            (('diff', '--check', BASE, SHA), subprocess.CalledProcessError(2, 'git')),
+        ]:
+            with self.subTest(command=command), patch.dict(self.commands, {command: value}):
+                with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                    publish.publish()
+                self.assertFalse(self.pushes())
+                self.watch.assert_not_called()
+
+    def test_changed_local_commit_during_fetch_does_not_publish(self):
+        with patch.object(publish, 'local_revision', side_effect=[(BRANCH, SHA), (BRANCH, BASE)]):
+            with self.assertRaisesRegex(RuntimeError, '已变化'):
+                publish.publish()
+        self.assertFalse(self.pushes())
+        self.watch.assert_not_called()
+
+    def test_rejected_push_never_retries_or_changes_strategy(self):
+        self.commands[('push', 'origin', f'{SHA}:refs/heads/main')] = subprocess.CalledProcessError(1, 'git')
+        with self.assertRaises(subprocess.CalledProcessError):
+            publish.publish()
+        self.assertEqual(self.pushes(), [('push', 'origin', f'{SHA}:refs/heads/main')])
+        self.api.assert_not_called()
+        self.watch.assert_not_called()
+
+    def test_title_or_body_cannot_unintentionally_publish_directly(self):
+        with self.assertRaisesRegex(RuntimeError, '--pr'):
+            publish.publish(title='Example', body='Example')
+        self.git.assert_not_called()
+
+    def test_explicit_pr_mode_preserves_checks_and_merge(self):
+        pr = dict(number=12, html_url='https://example.invalid/pr', state='open', draft=False,
+                  head=dict(repo=REPO, ref=BRANCH, sha=SHA), base=dict(repo=REPO, ref='main', sha=BASE))
+        merged = 'ef' * 20
+        self.api.side_effect = [[], pr, pr, dict(merged=True, sha=merged)]
+        with patch.object(publish, 'wait_for_checks') as wait:
+            publish.publish(title='Example', body='Reviewed', via_pr=True)
+        self.assertEqual(self.pushes(), [('push', 'origin', f'{SHA}:refs/heads/{BRANCH}')])
+        self.assertEqual(self.api.call_args_list[1],
+                         call('pulls', 'POST', base='main', head=BRANCH, title='Example', body='Reviewed'))
+        wait.assert_called_once_with('pull_request', BRANCH, SHA, pr)
+        self.api.assert_called_with('pulls/12/merge', 'PUT', sha=SHA, merge_method='merge')
+        self.watch.assert_called_once_with(merged)
+
+    def test_quick_polling_then_backoff(self):
+        run = dict(id=13, html_url='https://example.invalid/run', repository=REPO, head_repository=REPO,
+                   event='push', path='.github/workflows/dashboard-release.yml', head_branch='main',
+                   head_sha=SHA, status='completed', conclusion='success')
+        self.api.side_effect = [dict(workflow_runs=[])] * 3 + [dict(workflow_runs=[run])]
+        with (
+            patch.object(publish.time, 'monotonic', side_effect=[0, 0, 1, 60, 61, 180, 181, 193]),
+            patch.object(publish.time, 'sleep') as sleep,
+        ):
+            publish.wait_for_checks('push', 'main', SHA)
+        self.assertEqual(sleep.call_args_list, [call(2), call(6), call(12)])

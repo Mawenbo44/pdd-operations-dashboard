@@ -1,6 +1,7 @@
-"""Push one reviewed branch, merge its checked PR, and verify the main push.
+"""Publish a reviewed, locally tested branch to main and confirm its GitHub receipt.
 
 Run from the repository root with python -B -m deploy.ci.publish.
+Use --pr to require a checked pull request before merging instead.
 Uses the operator's existing git and gh logins. No server credentials required.
 """
 
@@ -62,9 +63,9 @@ def api(path, method='GET', **fields):
 def wait_for_checks(event, branch, sha, pr=None):
     query = urlencode(dict(branch=branch, event=event, head_sha=sha, per_page=1))
     path = f'actions/workflows/{WORKFLOW}/runs?{query}'
-    end = time.monotonic() + 35 * 60
+    start = time.monotonic()
     last = None
-    while time.monotonic() < end:
+    while time.monotonic() - start < 35 * 60:
         runs = api(path)['workflow_runs']
         if runs:
             run = runs[0]
@@ -80,34 +81,45 @@ def wait_for_checks(event, branch, sha, pr=None):
                 raise RuntimeError('检查不属于当前合并请求和基线')
             if completed(run, event, branch, sha):
                 return
-        time.sleep(12)
+        elapsed = time.monotonic() - start
+        time.sleep(2 if elapsed < 60 else 6 if elapsed < 180 else 12)
     raise RuntimeError(f'{event} 检查仍未完成，请核实 GitHub Actions 状态')
 
 
 def watch_main(sha):
     if not re.fullmatch('[a-f0-9]{40}', sha):
-        raise RuntimeError('需给出完整合并提交号')
+        raise RuntimeError('需给出完整主线提交号')
     wait_for_checks('push', 'main', sha)
     if api('branches/main')['commit']['sha'] != sha:
         raise RuntimeError('主线已推进，请检查最新提交的发布结果')
-    print('GitHub 主线检查通过', sha)
+    print('GitHub 主线检查通过，已确认发布版本', sha)
     print('尚未核验上线状态，请以服务器拉取结果和健康检查为准。主机需已安装页面扩展才能自动更新登录页和团队页。')
 
 
-def publish(title=None, body=None):
+def local_revision():
     branch = git('branch', '--show-current')
     if not branch or branch == 'main' or git('status', '--porcelain'):
         raise RuntimeError('请在干净的功能分支提交后再发布')
+    return branch, git('rev-parse', 'HEAD')
+
+
+def release_base(sha):
     for args in ([], ['--push']):
         if git('remote', 'get-url', *args, '--all', 'origin').removesuffix('.git') != REMOTE.removesuffix('.git'):
             raise RuntimeError('origin 与目标仓库不符')
-    git('fetch', '--no-tags', 'origin', 'main')
-    base, sha = git('rev-parse', 'FETCH_HEAD'), git('rev-parse', 'HEAD')
-    if git('merge-base', base, sha) != base or sha == base:
+    git('fetch', '--no-tags', 'origin', 'refs/heads/main')
+    base = git('rev-parse', 'FETCH_HEAD')
+    if base == sha:
+        return base
+    if git('merge-base', base, sha) != base:
         raise RuntimeError('请基于最新主线整理变更并重新验证')
     paths = git('diff', '--name-only', '--no-renames', '-z', base, sha).split('\0')
     validate_paths(paths)
     git('diff', '--check', base, sha)
+    return base
+
+
+def merge_pr(branch, sha, base, title, body):
     git('push', 'origin', f'{sha}:refs/heads/{branch}')
     query = urlencode(dict(state='open', base='main', head=REPO.split('/')[0] + ':' + branch))
     prs = api('pulls?' + query)
@@ -121,23 +133,50 @@ def publish(title=None, body=None):
     wait_for_checks('pull_request', branch, sha, pr)
     path = 'pulls/' + str(pr['number'])
     validate_pr(api(path), branch, sha, base)
+    if local_revision() != (branch, sha):
+        raise RuntimeError('等待 PR 检查时本地分支或提交已变化，请重新核对')
     result = api(path + '/merge', 'PUT', sha=sha, merge_method='merge')
     if result.get('merged') is not True:
         raise RuntimeError('合并未完成，请检查分支规则')
     print('已合并，正在检查主线', result['sha'], flush=True)
-    watch_main(result['sha'])
+    return result['sha']
+
+
+def publish(title=None, body=None, *, via_pr=False):
+    if not via_pr and (title is not None or body is not None):
+        raise RuntimeError('--title 和 --body 仅用于 --pr 模式')
+    start = time.monotonic()
+    branch, sha = local_revision()
+    base = release_base(sha)
+    if local_revision() != (branch, sha):
+        raise RuntimeError('检查期间本地分支或提交已变化，请重新核对')
+    if base == sha:
+        print('当前提交已在主线，直接核对发布结果', sha, flush=True)
+    elif via_pr:
+        sha = merge_pr(branch, sha, base, title, body)
+    else:
+        # A single ordinary push pins the reviewed commit. Git rejects a
+        # non-fast-forward or concurrent ref update. Never force or retry it.
+        git('push', 'origin', f'{sha}:refs/heads/main')
+        print('已推送 main，正在确认发布版本', sha, flush=True)
+    watch_main(sha)
+    print(f'本次 GitHub 发布耗时 {time.monotonic() - start:.1f} 秒，不含服务器部署。')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--title')
-    parser.add_argument('--body')
-    parser.add_argument('--watch-main', metavar='SHA', help='仅核对已合并版本，不推送或合并')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--pr', action='store_true', help='通过 PR 完整回归后合并，默认直接快进 main')
+    mode.add_argument('--watch-main', metavar='SHA', help='仅核对主线提交，不推送或合并')
+    parser.add_argument('--title', help='仅用于 --pr 创建合并请求时的标题')
+    parser.add_argument('--body', help='仅用于 --pr 创建合并请求时的说明')
     args = parser.parse_args()
+    if not args.pr and (args.title is not None or args.body is not None):
+        parser.error('--title 和 --body 仅用于 --pr 模式')
     try:
-        if args.watch_main:
+        if args.watch_main is not None:
             watch_main(args.watch_main)
         else:
-            publish(args.title, args.body)
+            publish(args.title, args.body, via_pr=args.pr)
     except (RuntimeError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from None

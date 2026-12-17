@@ -1,0 +1,12 @@
+[Unit]
+Description=Notify the verified dashboard publisher when main changes
+PartOf=pdd-release.timer
+Requisite=pdd-release.timer
+After=pdd-release.timer
+
+[Path]
+PathChanged=/run/pdd-release-watch/notify
+Unit=pdd-release.service
+
+[Install]
+WantedBy=pdd-release.timer
