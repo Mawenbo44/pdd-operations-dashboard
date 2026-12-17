@@ -112,7 +112,7 @@ def read_bills(port, mid, start, end, *, detail=None):
             result = {}
             total = None
             for number in range(1, 1001):
-                with page.expect_response(lambda r:is_bill_query(r.request,start,end,number)) as response:
+                with page.expect_response(lambda r,number=number:is_bill_query(r.request,start,end,number)) as response:
                     if number == 1:
                         page.get_by_role('button', name='查询', exact=True).click()
                     else:

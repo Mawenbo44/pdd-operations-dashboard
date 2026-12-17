@@ -86,7 +86,7 @@ def rapid(rows,source,validation=(),covered=None):
                     obs['fast']+=1
     tests=[]
     for key,daily in buckets.items():
-        def block(start,n):
+        def block(start,n,daily=daily):
             return sum((daily.get(start+i*DAY,Counter()) for i in range(n)),Counter())
         for d in sorted(daily):
             if str(d-5*DAY)<first or str(d+DAY)>last:

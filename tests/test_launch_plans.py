@@ -77,7 +77,7 @@ class LaunchPlans(unittest.TestCase):
             for goal_type in ['amount','rate']:
                 p=dict(self.full,feeBps=fee,promo=56,ad=22,goalType=goal_type,goal=rate,specs=[3])
                 sku=self.balanced(lp.build(self.path,41,p))
-                def spare(price):
+                def spare(price,*,p=p,rate=rate,goal_type=goal_type,fee=fee):
                     receipt=price-p['promo']
                     goal=rate if goal_type=='amount' else lp.ceil(receipt*rate,10000)
                     return receipt-lp.ceil(receipt*fee,10000)-(3*200+440+22)-goal

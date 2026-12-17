@@ -33,7 +33,7 @@ class Pricing(unittest.TestCase):
         for cost,rate,goal in [(3,10,20),(5,4999,5000),(11,60,1300),(370,150,2000),
                                (0,0,1500),(0,1,1),(1,0,9999),(0,0,0)]:
             proposal=ops._floor_price(cost,rate,goal)
-            def holds(n):
+            def holds(n,*,rate=rate,goal=goal,cost=cost):
                 fee=(n*rate+9999)//10000
                 return (n>0 or goal==0) and (n-fee-cost)*10000>=n*goal
             self.assertTrue(holds(proposal))

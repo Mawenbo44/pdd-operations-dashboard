@@ -172,7 +172,7 @@ def collect_goods(cdp, shop=None):
     while page <= 60:
         body = {"page": page, "size": 50, "is_onsale": 1, "sold_out": 0,
                 "pre_sale_type": 4, "shipment_time_type": 3, "out_goods_sn_gray_flag": True}
-        ok, resp, err = R.run("goodsList", lambda: _mms_call(cdp, "/vodka/v2/mms/query/display/mall/goodsList", body),
+        ok, resp, err = R.run("goodsList", lambda body=body: _mms_call(cdp, "/vodka/v2/mms/query/display/mall/goodsList", body),
                               validate=R.v_nonempty_list("goods_list"), shop=shop)
         if not ok:
             return None, err

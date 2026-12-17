@@ -18,7 +18,7 @@ def subsidies(orders,receipts):
         paid,promo,received=row[6:9]
         entries=deposits.get(sn,[])
         last=max((d for d,_,_ in entries),default=None)
-        def part(key,expected):
+        def part(key,expected,entries=entries):
             values=[v for _,cat,v in entries if key==cat]
             if values and all(type(x) is int for x in values):return sum(values)
             if not values and entries and expected==0:return 0

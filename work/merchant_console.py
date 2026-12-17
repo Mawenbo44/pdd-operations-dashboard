@@ -553,7 +553,7 @@ def item_tables(folder,mid,tables,data):
         aligned=(unique and len(by_ref)==len(refunds) and len({r[1] for r in evidence})==len(evidence)
                  and ('退款成功' not in str(x[9]) or bool(refunds))
                  and all(r[1] in by_ref and (len(r)<=16 or r[16]) for r in evidence))
-        def matched_sum(i):
+        def matched_sum(i,*,aligned=aligned,refunds=refunds,by_ref=by_ref,evidence=evidence):
             if (not aligned or any(type(r[i]) is not int for r in refunds)
                     or any(r[i+1]!=by_ref[r[1]][i] for r in evidence)):return None
             return sum(r[i] for r in refunds)

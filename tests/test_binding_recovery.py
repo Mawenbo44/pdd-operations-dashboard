@@ -135,3 +135,16 @@ class LegacySnapshots(unittest.TestCase):
             goods,err=cdp.collect_goods(None)
             self.assertIsNone(err)
             self.assertEqual(len(goods),70)
+
+    def test_catalog_callbacks_keep_the_original_page_when_replayed(self):
+        calls=[]
+        def capture(endpoint,request,**kwargs):
+            calls.append(request)
+            start=1 if len(calls)==1 else 51
+            return True,dict(total=51,goods_list=[dict(id=i) for i in range(start,min(52,start+50))]),None
+        with patch.object(cdp.R,'run',side_effect=capture):
+            rows,error=cdp.collect_goods(None)
+        self.assertIsNone(error)
+        self.assertEqual(len(rows),51)
+        with patch.object(cdp,'_mms_call',side_effect=lambda session,path,body:body['page']):
+            self.assertEqual([request() for request in calls],[1,2])

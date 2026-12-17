@@ -151,7 +151,7 @@ def collect(folder,cdp,mid,port,first,last):
                     if end==last and (end-start).days<6 and set(dates(max(first,end-dt.timedelta(days=6)),end))<=available:
                         start=max(first,end-dt.timedelta(days=6))
                     title=f'商品推广_分天数据_{start:%Y%m%d}至{end:%Y%m%d}'
-                    def report_row():
+                    def report_row(title=title):
                         return p.locator('tbody tr').filter(has_text=title).filter(has_text='推广商品').first
                     resolve_mall_id(cdp,[],mid)
                     if not report_row().count():generate(p,start,end)
