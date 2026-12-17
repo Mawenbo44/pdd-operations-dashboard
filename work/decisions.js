@@ -167,10 +167,10 @@ window.DecisionDesk=(()=>{
  function center(box,data,cards){
   const first=data.shops[0];
   const groups=byScene(cards);
-  const heading=first?`本期 ${first.first} 至 ${first.last}　/　上期 ${first.priorFirst} 至 ${first.priorLast}`:'等待可用数据';
+  const heading=first?`<span>本期 ${esc(first.first)} 至 ${esc(first.last)}</span><span>上期 ${esc(first.priorFirst)} 至 ${esc(first.priorLast)}</span>`:'等待可用数据';
   const stats=['待核','关注','增长','稳定','样本不足'];
   box.innerHTML=`<div class="dc-intro">
-    <div><h2>经营判断与下一步</h2><span>${esc(heading)}</span></div>
+    <div><h2>经营判断与下一步</h2><div class="dc-dates">${heading}</div></div>
     <div class="dc-kpi"><b>${data.covered} / ${data.selected}</b><span>已读取店铺</span></div>
     <div class="dc-kpi"><b>${groups.length}</b><span>分析场景</span></div>
    </div>
@@ -209,11 +209,20 @@ window.DecisionDesk=(()=>{
     for(const btn of buttons)btn.setAttribute('aria-pressed',String(btn.dataset.metric===metric));
     const ratio=metric==='cfmUvRto',fmt=n=>!Number.isFinite(n)?'待核':ratio?(n*100).toFixed(2)+'%':n.toLocaleString('zh-CN');
     const items=p.rows.filter(r=>r.metric===metric);
-    $('details').querySelector('.dc-market').innerHTML=items.length?grid(['日期','本店','同层均值','优秀值','与均值差'],items.map(r=>{
-     const diff=Number.isFinite(r.own)&&Number.isFinite(r.mean)?r.own-r.mean:null;
+    const gaps=items.map(r=>Number.isFinite(r.own)&&Number.isFinite(r.mean)?r.own-r.mean:null);
+    const largest=Math.max(0,...gaps.map(Math.abs));
+    const market=$('details').querySelector('.dc-market');
+    market.innerHTML=items.length?grid(['日期','本店','同层均值','优秀值','与均值差'],items.map((r,i)=>{
+     const diff=gaps[i];
      return row([r.day,r.reason||fmt(r.own),fmt(r.mean),fmt(r.excellent),
        diff==null?'—':(diff>0?'+':'')+(ratio?(diff*100).toFixed(2)+' 个百分点':Math.round(diff*100)/100)])
-    }).join('')):'<p>所选日期暂无该指标</p>'
+    }).join('')):'<p>所选日期暂无该指标</p>';
+    market.querySelectorAll('tbody td:last-child').forEach((cell,i)=>{
+     const diff=gaps[i];
+     if(diff==null)return;
+     cell.className='dc-gap'+(diff<0?' dc-negative':'');
+     cell.style.setProperty('--dc-length',(largest?50*Math.abs(diff)/largest:0)+'%')
+    })
    };
    for(const btn of buttons)btn.onclick=()=>paint(btn.dataset.metric);
    paint(order.find(m=>p.rows.some(r=>r.metric===m))||'uv')
@@ -250,9 +259,9 @@ window.DecisionDesk=(()=>{
   const el=document.createElement('section');
   el.className='panel dc-box'+(main?' dc-center':'');
   el.innerHTML='<span class="dc-tip">正在核对经营指标…</span>';
-  const v=$('view');
+  const v=$('view'),anchor=v.querySelector(':scope > :is(.kpis,.orbit-hero)');
   if(main)v.replaceChildren(el);
-  else if(v.firstElementChild?.classList.contains('kpis'))v.firstElementChild.after(el);
+  else if(anchor)anchor.after(el);
   else v.prepend(el);
   const hi=page==='costs'?shift(today(),-1):state.hi;
   const lo=(home&&hi===state.lo&&hi===shift(today(),-1)||page==='costs')?shift(hi,-6):state.lo;

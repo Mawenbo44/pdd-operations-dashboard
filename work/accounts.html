@@ -1,10 +1,89 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>店铺账号</title><style>
-body{background:#f5f4ef;color:#233b30;font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:36px auto;padding:0 18px}section{background:white;border:1px solid #d6ded4;border-radius:12px;padding:20px;margin-top:18px}a{color:#185f46}input,button{font:inherit;border-radius:6px;padding:7px 12px}input{border:1px solid #bbc8bf}button{background:#185f46;color:white;border:0;cursor:pointer}button:disabled{opacity:.6}article{padding:10px 0;border-top:1px solid #eee}small{display:block;color:#57665d}h2{font-size:19px}p{margin:6px 0}
-</style><main><a href="/">← 店铺首页</a><h1>店铺账号</h1><section><h2>添加新账号</h2><p>在专用 Chrome 窗口中登录拼多多商家后台，系统会自动识别店铺名称。</p><form id="add"><button id="submit">打开登录窗口</button></form><p id="notice" role="status"></p></section>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>店铺账号</title><script data-motion>
+(() => {
+  function update() {
+    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+  }
+  update()
+  addEventListener('pageshow', update)
+  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+})()
+</script>
+<style>
+:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
+main{padding-bottom:48px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
+h2{font-size:19px;line-height:1.45}
+p,small,.note{color:var(--muted);font-size:14px}
+[hidden]{display:none!important}
+a{color:var(--jade);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
+button,select{cursor:pointer}
+button{font-weight:550}
+button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
+@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
+button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
+button.primary:enabled:hover{background:#00675f}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
+.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
+.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
+.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
+.masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
+.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
+.masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
+@media(max-width:760px){
+  .masthead{min-height:66px;font-size:14px}
+  .brand{font-size:21px;gap:7px}
+  .brand svg{width:29px;height:29px}
+  h1{margin:23px 0 16px}
+  input,select{font-size:16px}
+}
+@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
+
+/* The horizon is decorative. Keep it behind the figures and controls. */
+.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
+.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
+.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
+.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
+.horizon p,.horizon small{color:#c7dbe9}
+.horizon button.primary{color:#05332f;text-shadow:none;background:#91f5df;border:0;padding:10px 17px;border-radius:7px;font-weight:600;transition:background-color .18s,transform .18s}
+.horizon button.primary:enabled:hover{background:#b6ffed}
+.horizon :focus-visible{outline-color:#9afae8}
+@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
+
+main{max-width:1160px}
+h1{margin-bottom:8px}
+h2{margin-bottom:12px}
+section{margin-top:28px;animation:rise .36s var(--ease)}
+#add,article{display:flex;align-items:center;flex-wrap:wrap;gap:12px 19px}
+#add h2{margin:0}
+#add p{margin-top:6px}
+article{padding:18px 0;border-top:1px solid var(--line)}
+article strong,article b{font-size:17px;font-weight:600;flex:1 1 185px;min-width:0;overflow-wrap:anywhere}
+article small{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
+article button{font-size:14px;padding:7px 11px}
+#notice:not(:empty){margin-top:12px;padding:10px 14px;color:#874d1f;background:#fff7e9;border-radius:6px;animation:rise .25s var(--ease);overflow-wrap:anywhere}
+@media(max-width:680px){article{gap:10px}article strong,article b,#add button{flex-basis:100%}article a,article button{font-size:13px}article button{padding:7px}#add{align-items:stretch}}
+
+#list small{order:1}
+#list button:first-of-type{color:var(--jade)}
+
+html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style><body><nav class="masthead" aria-label="主导航"><strong class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
+<defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账</strong><a href="/">← 店铺首页</a></nav><main><h1>店铺账号</h1><section><form id="add" class="horizon"><div style="flex:1 1 250px"><h2>添加新账号</h2><p>在专用 Chrome 窗口中登录拼多多商家后台，系统会自动识别店铺名称。</p></div><button class="primary" id="submit">打开登录窗口</button></form><p id="notice" role="status"></p></section>
 <section><h2>我的账号</h2><div id="list"></div></section></main><script>
 const el=id=>document.getElementById(id);
 async function post(path,body){const r=await fetch('/accounts/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard':'sync'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'操作失败');return d}
 async function load(){const r=await fetch('/accounts/data');if(!r.ok)throw Error('账号列表读取失败');const rows=await r.json();el('list').replaceChildren(...rows.map(row=>{const box=document.createElement('article'),name=document.createElement('b'),info=document.createElement('small');name.textContent=row.label;info.textContent=(row.mall?'店铺 ID '+row.mall+' · ':'')+row.message;box.append(name,info);if(row.status!=='binding'){const b=document.createElement('button');b.textContent=row.status==='ready'?'进入看板':'继续绑定';b.onclick=async()=>{b.disabled=true;try{if(row.status==='ready')location.assign((await post('open',{id:row.id})).url);else{await post('add',{id:row.id});await load()}}catch(e){el('notice').textContent=e.message;b.disabled=false}};box.append(b)}if(row.status==='ready'){const login=document.createElement('button');login.textContent='重新登录';login.onclick=async()=>{try{await post('add',{id:row.id});await load()}catch(e){el('notice').textContent=e.message}};box.append(login)}return box}))}
 el('add').onsubmit=async e=>{e.preventDefault();el('submit').disabled=true;try{await post('add',{});el('notice').textContent='请在专用浏览器中登录，绑定状态会在下方更新。';await load()}catch(e){el('notice').textContent=e.message}finally{el('submit').disabled=false}};
 load();setInterval(()=>load().catch(e=>el('notice').textContent=e.message),3000)
-</script></html>
+</script></body></html>

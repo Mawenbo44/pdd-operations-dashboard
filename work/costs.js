@@ -39,14 +39,15 @@ window.showCosts=async function(nonce){
  const missing=catalog.filter(x=>x.missing).sort((a,b)=>b.missing-a.missing);
  const count=orders.filter(r=>r.cost===null).length;
  const nav=Object.entries(tabs.costs).map(([k,t])=>`<button class="${k===tab?'active':''}" data-go="costs" data-tab="${k}">${t}${k==='missing'?' ('+missing.length+')':''}</button>`).join('');
- const metric=(k,t,n,txt)=>`<button data-go="costs" data-tab="${k}" class="cb-metric"><span>${t}</span><b>${n}</b><small>${txt}</small></button>`;
+ const priced=catalog.filter(r=>r.rate).length;
+ const metric=(k,t,n,txt)=>`<button data-go="costs" data-tab="${k}" class="cb-metric"><span>${t} ${icon('right')}</span><b>${n}</b><small>${txt}${k==='catalog'&&catalog.length?`<i class="cb-coverage" aria-hidden="true" style="--cb-width:${100*priced/catalog.length}%"></i>`:''}</small></button>`;
  const labels={set:'成本录入',adjust:'比例调价',order:'订单核算',undo:'撤销变更',import:'批量导入',legacy:'单店录入'};
  const modes={actual:'整单实际成本',ship:'按发货日',default:'恢复成交日'};
  const button=(op,text,attr='',cls='text')=>`<button type="button" data-cb="${op}" class="${cls}" ${attr}>${text}</button>`;
  const skuLabel=r=>`<b class="cb-product" title="${esc(spec(r))}">${esc(r.name||'未命名商品')}</b><small>${esc(r.spec||'未注明规格')} · ${esc(r.sku)}</small>`;
  const cell=(x,cls='')=>`<td class="left ${cls}">${x}</td>`;
  const table=(head,body)=>`<div class="grid cb-grid"><table><thead><tr>${head.map(t=>`<th class="left">${t}</th>`).join('')}</tr></thead><tbody id="cbRows">${body}</tbody></table></div>`;
- const navHtml=`<div class="cb-metrics">${metric('catalog','今日已有成本',catalog.filter(r=>r.rate).length+' / '+catalog.length,'按 SKU 统计')+metric('missing','有历史缺口的 SKU',missing.length,'点击补录缺少成本的日期')+metric('orders','待核成本的订单行',count,'含规格、件数待核')+metric('history','成本变更',log.length,'按保存批次追溯')}</div><div class="tabs">${nav}</div>`;
+ const navHtml=`<div class="cb-metrics">${metric('catalog','今日已有成本',priced+' / '+catalog.length,'按 SKU 统计')+metric('missing','有历史缺口的 SKU',missing.length,'点击补录缺少成本的日期')+metric('orders','待核成本的订单行',count,'含规格、件数待核')+metric('history','成本变更',log.length,'按保存批次追溯')}</div><div class="tabs">${nav}</div>`;
  const checked=new Set();
  const inventory=tab==='catalog'||tab==='missing';
  let filter='',pg=0,filtered=[];
@@ -70,7 +71,7 @@ window.showCosts=async function(nonce){
   const query=filter.toLowerCase().trim();
   filtered=rows.filter(r=>!query||(tab==='history'?[r.memo,labels[r.kind],...r.changes.map(c=>c[0].join(' '))].join(' '):[r.sn,r.sku,bySku.get(r.sku)?.name,bySku.get(r.sku)?.spec].join(' ')).toLowerCase().includes(query));
   const max=Math.max(1,Math.ceil(filtered.length/30));pg=Math.max(0,Math.min(pg,max-1));
-  const heads=inventory?['<input type="checkbox" id="cbAll" aria-label="全选筛选结果" title="全选全部筛选结果">','商品 / 规格 · SKU','今日成本','生效日 / 沿用','历史缺口','操作']:
+  const heads=inventory?['<input type="checkbox" id="cbAll" aria-label="全选筛选结果" title="全选全部筛选结果"><label for="cbAll">全选筛选结果</label>','商品 / 规格 · SKU','今日成本','生效日 / 沿用','历史缺口','操作']:
    tab==='orders'?['成交日 / 订单号','商品 / 规格','件数','成本合计','计价依据','操作']:['时间','操作','条数','受影响订单','备注','操作'];
   const body=filtered.slice(pg*30,pg*30+30).map((r,j)=>{
    const at='data-at="'+(pg*30+j)+'"';
@@ -87,6 +88,9 @@ window.showCosts=async function(nonce){
    return '<tr>'+cell(esc(r.stamp.slice(0,19).replace('T',' ')))+cell(esc(labels[r.kind]||r.kind)+' #'+r.id+(r.undo?' → #'+r.undo:''))+cell(r.changes.length)+cell(r.impact.orders??'—')+cell(`<span class="cb-product" title="${esc(r.memo)}">${esc(r.memo||'—')}</span>`)+cell(button('log','详情',at)+(r.canUndo?button('undo','撤销',at):''))+'</tr>'
   }).join('');
   $('cbTable').innerHTML=body?table(heads,body):empty(query?'没有匹配的记录':tab==='missing'?'已匹配的 SKU 暂无成本缺口':'暂无记录',query?'换一个关键词试试':'');
+  $('cbRows')?.querySelectorAll('td').forEach(td=>{
+   if(!inventory||td.cellIndex)td.dataset.label=heads[td.cellIndex]
+  });
   $('cbPager').innerHTML=`<span>共 ${filtered.length} 条</span><span class="spacer"></span>${button('prev','上一页',pg?'':'disabled','')}${pg+1} / ${max}${button('next','下一页',pg+1<max?'':'disabled','')}`;
   toggle()
  }

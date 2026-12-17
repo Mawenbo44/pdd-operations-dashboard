@@ -109,21 +109,27 @@
     const top=v=>100-(v-low)/(high-low)*100;
     const x=p=>left(p)*10,y=p=>top(p.v)*2;
     // Never join across a missing day, a cumulative lower bound or an unknown amount.
-    let previous=null,segments='',dots='';
+    let previous=null,segments='',dots='',area='';
     for(const p of valid){
       if(previous&&p.time-previous.time===86400000){
         segments+=`<line x1="${x(previous)}" y1="${y(previous)}" x2="${x(p)}" y2="${y(p)}"/>`;
+        // Shade only measured intervals. A signed delta has no bottom baseline.
+        if(metric!=='delta')area+=`M${x(previous)} 200V${y(previous)}L${x(p)} ${y(p)}V200Z`;
       }
       dots+=`<line class="oi-dot" x1="${x(p)}" y1="${y(p)}" x2="${x(p)}" y2="${y(p)}"/>`;
       previous=p;
     }
     const current=valid.at(-1);
+    const fill=area?`<defs><linearGradient id="oiPlotWash" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="200">
+      <stop stop-color="#12b6a7" stop-opacity=".3"/><stop offset="1" stop-color="#12b6a7" stop-opacity=".015"/>
+      </linearGradient></defs><path d="${area}" fill="url(#oiPlotWash)"/>`:'';
     const labels=[high,(high+low)/2,low].map((v,i)=>i===1&&high-low<2?'':
       `<span style="top:${50*i}%">${esc(heading(v))}</span>`).join('');
     return `<div class="oi-graph"><output aria-live="polite">${esc(current.day+'  '+current.shown)}</output>
       <div class="oi-plot"><div class="oi-labels">${labels}</div>
       <div class="oi-drawing" tabindex="0" role="slider" aria-label="${esc(name)}采集点" aria-valuemin="1" aria-valuemax="${valid.length}" aria-valuenow="${valid.length}" aria-valuetext="${esc(current.day+' '+current.shown)}">
-        <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">${segments}${dots}</svg>
+        <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">${fill}${segments}${dots}</svg>
+        <i class="oi-guide" aria-hidden="true" style="left:${left(current)}%"></i>
         <i class="oi-focus" style="left:${left(current)}%;top:${top(current.v)}%"></i>
         <div class="oi-axis"><span>${esc(points[0].day.slice(5))}</span><span>${esc(points.at(-1).day.slice(5))}</span></div>
       </div></div><small>${valid.length} 个采集日 · ${esc(explanation)}缺日不连线。</small></div>`;
@@ -344,6 +350,7 @@
     const all=graphSeries(t,metric),points=all.filter(p=>known(p.v));
     const start=all[0].time,end=all.at(-1).time;
     const dots=plot.querySelectorAll('.oi-dot'),marker=plot.querySelector('.oi-focus');
+    const guide=plot.querySelector('.oi-guide');
     let index=points.length-1;
     function select(i){
       if(i<0||i>=points.length||i===index)return;
@@ -351,6 +358,7 @@
       const p=points[i],label=p.day+'  '+p.shown;
       parent.querySelector('output').textContent=label;
       marker.style.left=Number(dots[i].getAttribute('x1'))/10+'%';
+      guide.style.left=marker.style.left;
       marker.style.top=Number(dots[i].getAttribute('y1'))/2+'%';
       plot.setAttribute('aria-valuenow',String(i+1));
       plot.setAttribute('aria-valuetext',label);

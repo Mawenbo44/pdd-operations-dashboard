@@ -1,21 +1,104 @@
 <!doctype html>
 <html lang="zh-CN"><head><title>店铺管理 ｜ 店账</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#08776a">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#007d72">
 <link rel="icon" href="data:,">
+<script data-motion>
+(() => {
+  function update() {
+    try { document.documentElement.toggleAttribute('data-static', localStorage.getItem('desk.motion') === 'off') } catch {}
+  }
+  update()
+  addEventListener('pageshow', update)
+  addEventListener('storage', event => { if (!event.key || event.key === 'desk.motion') update() })
+})()
+</script>
 <style>
-*{box-sizing:border-box}body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#f4f7f9;color:#172738;-webkit-font-smoothing:antialiased}a{color:#067568;text-decoration:none}a:hover{text-decoration:underline}h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:-.6px;line-height:1.4}h2{font-size:17px}p,small{color:#657488}input,button,select{font:inherit;line-height:1.4;border:1px solid #dce4e9;background:#fff;border-radius:9px;padding:11px 14px;color:inherit;min-width:0}button,select{cursor:pointer}button{font-weight:600}button:hover{background:#f4f7f7}button.primary{background:#08776a;color:white;border-color:#08776a}button.primary:hover{background:#05695d}button:disabled{opacity:.6;cursor:wait}:focus-visible{outline:3px solid #55beba66;outline-offset:2px}label{font-weight:600}input{font-weight:400}input:focus{border-color:#08776a}.brand{display:inline-flex;align-items:center;gap:10px;color:#172738;font-size:21px;font-weight:700}.brand svg{width:35px}.brand span{font-size:12px;color:#08776a;background:#e4f3ee;padding:2px 7px;border-radius:5px}.error{color:#a5412a} [hidden]{display:none!important}
-</style>
-<style>
-header,main{max-width:1000px;margin:auto;padding:0 24px}main{padding-bottom:40px}header,article,form,.tools,nav{display:flex;gap:15px;align-items:center;flex-wrap:wrap}
-header{min-height:82px;justify-content:space-between}section{background:#fff;border:1px solid #dfe6ec;border-radius:15px;padding:22px;margin-top:20px}h1{margin:10px 0 8px}h2{margin:0 0 12px}label{display:flex;align-items:center;gap:12px;flex:auto}label input{flex:1}
-article{gap:12px;padding:15px 0;border-top:1px solid #e7ecf0}article:last-child{padding-bottom:0}article strong{font-size:16px;font-weight:600;min-width:165px;flex:1;overflow-wrap:anywhere}
-details{flex-basis:100%;font-size:13px}summary{cursor:pointer;color:#926420}details p{margin-top:6px}article small{flex-basis:100%;font-size:13px;color:#637486;overflow-wrap:anywhere}button{padding:9px 13px}button.remove{color:#a94d38;border-color:#f3dad3}article button{padding:7px 11px}
-#notice:not(:empty){margin-top:12px;color:#93462d}#count{color:#637486;font-size:13px;font-weight:500;margin-left:10px}#guide{margin:10px 0}.tools{margin:12px 0}#viewer{height:clamp(350px,55vh,560px);position:relative;overflow:auto;background:#232627;border-radius:8px}
-#viewer iframe{display:block;width:100%;height:100%;border:0}#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
-@media(max-width:670px){main,header{padding:0 14px}header{min-height:72px}nav{gap:9px}.brand span{display:none}section{padding:15px}h1{font-size:23px}input{width:100%;font-size:16px}form{gap:10px}form button,article strong{width:100%;flex-basis:100%}article{gap:10px}article button{font-size:13px;padding:7px}article small{font-size:12px}article a{font-size:13px}main{padding-bottom:24px}}
-</style></head><body><header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" rx="11" width="34" height="34" fill="#08776a"/><path d="M9 23v-5l6-4v9l-6 4zm8-4v-8l6-4v8zm0 9v-6l10-7v6z" fill="white"/></svg>店账<span>商家版</span></div><nav><a href="/team">成员与邀请</a><a href="/desk">返回工作台</a></nav></header>
+:root{color-scheme:light;--ink:#111c2c;--muted:#56697f;--line:#e5eaef;--jade:#007d72;--pad:clamp(16px,5.3vw,84px);--ease:cubic-bezier(.19,.75,.18,1)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#fff;font:15px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,.masthead{max-width:1500px;margin:auto;padding:0 var(--pad)}
+main{padding-bottom:48px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(24px,2.2vw,32px);line-height:1.35;letter-spacing:-.035em;margin:32px 0 20px}
+h2{font-size:19px;line-height:1.45}
+p,small,.note{color:var(--muted);font-size:14px}
+[hidden]{display:none!important}
+a{color:var(--jade);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+button,select,input{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;padding:8px 13px;border:1px solid #d6dfe7;border-radius:7px;line-height:1.5;transition:color .18s,background-color .18s,border-color .18s,transform .18s var(--ease)}
+button,select{cursor:pointer}
+button{font-weight:550}
+button:hover:enabled,input:focus,select:focus{background:#f5fbfa;border-color:#76b7b0}
+@media(prefers-reduced-motion:no-preference){html:not([data-static]) button:active:enabled{transform:scale(.98)}}
+button.primary,button.primary:enabled:hover{color:#fff;background:var(--jade);border-color:var(--jade)}
+button.primary:enabled:hover{background:#00675f}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #009f9177;outline-offset:2px}
+.masthead{display:flex;align-items:center;gap:clamp(14px,2.7vw,40px);border-bottom:1px solid var(--line);min-height:74px;overflow:auto;white-space:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:25px;line-height:1.3;font-weight:700;margin-right:auto;letter-spacing:-.02em}
+.brand svg{width:33px;height:35px;filter:brightness(.76) saturate(1.15)}
+.masthead>a,.masthead>[aria-current]{color:#425771;font-weight:550;position:relative;display:flex;align-items:center;align-self:stretch;transition:color .18s}
+.masthead>a:hover,.masthead>[aria-current]{text-decoration:none;color:var(--jade)}
+.masthead>a::after,.masthead>[aria-current]::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--jade);transform:scaleX(0);transition:transform .26s var(--ease)}
+.masthead>a:hover::after,.masthead>[aria-current]::after{transform:scaleX(1)}
+@media(max-width:760px){
+  .masthead{min-height:66px;font-size:14px}
+  .brand{font-size:21px;gap:7px}
+  .brand svg{width:29px;height:29px}
+  h1{margin:23px 0 16px}
+  input,select{font-size:16px}
+}
+@keyframes rise{from{opacity:.45;transform:translateY(7px)}}
+
+/* The horizon is decorative. Keep it behind the figures and controls. */
+.horizon{position:relative;isolation:isolate;overflow:hidden;color:white;text-shadow:0 1px 3px #071529;padding:clamp(20px,2.6vw,38px);border-radius:12px;background:radial-gradient(ellipse at 93% 63%,#115560,transparent 38%),linear-gradient(114deg,#071325 10%,#0a2137)}
+.horizon::before,.horizon::after{content:"";position:absolute;pointer-events:none;z-index:-1}
+.horizon::before{top:34%;left:47%;width:90%;height:160%;border-radius:50%;border-top:1px solid #bcfff4;background:linear-gradient(180deg,#88eede 0,#158981 1.1%,#0f4854 3%,#07162a 12%,#081627);box-shadow:0 -5px 24px #45f1da83,0 -20px 67px #01c2af47,0 -2px 1px #cffff9;transform:rotate(-22deg);animation:dawn 1s var(--ease)}
+.horizon::after{inset:0;background:linear-gradient(100deg,#061325 6%,#07162aec 44%,#08172a69 83%,#08172a0a 95%),radial-gradient(circle at 71% 21%,#ecffff 1px,transparent 1.7px),radial-gradient(circle at 84% 10%,#c4fff6 1px,transparent 1.4px),radial-gradient(circle at 63% 12%,#d5fffb 1px,transparent 1.4px),radial-gradient(ellipse 63% 55% at 47% 3%,transparent 99%,#c7ffff48 99.35%,transparent 99.7%)}
+.horizon p,.horizon small{color:#c7dbe9}
+.horizon button.primary{color:#05332f;text-shadow:none;background:#91f5df;border:0;padding:10px 17px;border-radius:7px;font-weight:600;transition:background-color .18s,transform .18s}
+.horizon button.primary:enabled:hover{background:#b6ffed}
+.horizon :focus-visible{outline-color:#9afae8}
+@keyframes dawn{from{opacity:.45;transform:translateY(8%) rotate(-19deg)}}
+
+main{max-width:1160px}
+h1{margin-bottom:8px}
+h2{margin-bottom:12px}
+section{margin-top:28px;animation:rise .36s var(--ease)}
+#add,article{display:flex;align-items:center;flex-wrap:wrap;gap:12px 19px}
+#add strong{font-size:19px}
+#add p{margin-top:6px}
+article{padding:18px 0;border-top:1px solid var(--line)}
+article strong,article b{font-size:17px;font-weight:600;flex:1 1 185px;min-width:0;overflow-wrap:anywhere}
+article small{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
+article button{font-size:14px;padding:7px 11px}
+#notice:not(:empty),#success:not(:empty){margin-top:12px;padding:10px 14px;color:#874d1f;background:#fff7e9;border-radius:6px;animation:rise .25s var(--ease);overflow-wrap:anywhere}
+#success:not(:empty){color:var(--jade);background:#edfbf7}
+@media(max-width:680px){article{gap:10px}article strong,article b,#add button{flex-basis:100%}article a,article button{font-size:13px}article button{padding:7px}#add{align-items:stretch}}
+
+.brand span{color:var(--jade);background:#e6f8f3;border-radius:5px;padding:3px 7px;font-size:12px}
+#count,#timer{color:var(--muted);font-size:13px;font-weight:500;margin-left:10px}
+button.remove{color:#ab3f2d}
+button.remove:enabled:hover{background:#fff4f1;border-color:#eabab0}
+details{flex-basis:100%;min-width:0}
+summary{cursor:pointer;color:#89561a}
+details p{margin-top:6px}
+details[open] p{animation:rise .22s var(--ease)}
+.tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0}
+#guide{margin:10px 0}
+#viewer{height:clamp(350px,55vh,560px);position:relative;overflow:auto;background:#232627;border-radius:8px}
+#viewer iframe{display:block;width:100%;height:100%;border:0}
+#viewer.zoom iframe{width:2800px;height:1960px;max-width:none}
+@media(max-width:670px){.brand span{display:none}.masthead{gap:10px}}
+
+html[data-static] *,html[data-static] *::before,html[data-static] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style></head><body><header><nav class="masthead" aria-label="主导航"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40">
+<defs><linearGradient id="jade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5fff4"/><stop offset=".44" stop-color="#63ffe1"/><stop offset="1" stop-color="#12b998"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="1" x2=".9" y2="0"><stop stop-color="#009480"/><stop offset="1" stop-color="#4ef7e2"/></linearGradient></defs>
+<path d="M1 11.5 21 0V10L10.3 16.1V28.5L1 34Z" fill="url(#jade)"/><path d="M14.5 19.2 38.5 5.4 29 21 14.5 29.5Z" fill="url(#sea)"/><path d="M29 21 38.5 5.4V28L18 39.9V29.6L29 23.4Z" fill="url(#jade)"/></svg>店账<span>商家版</span></div><a href="/team">成员与邀请</a><a href="/desk">返回工作台</a></nav></header>
 <main><h1>店铺管理</h1><p>绑定拼多多店铺，首次同步完成后即可查看经营数据。</p>
-<section><form id="add"><div style="flex:1 1 250px"><strong>扫码绑定店铺</strong><p>使用拼多多商家版 App 扫码登录，系统会自动识别店铺名称。</p></div><button class="primary">添加店铺</button></form><div role="alert" id="notice"></div><div id="success" role="status" style="color:#067568"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<section><form id="add" class="horizon"><div style="flex:1 1 250px"><strong>扫码绑定店铺</strong><p>使用拼多多商家版 App 扫码登录，系统会自动识别店铺名称。</p></div><button class="primary">添加店铺</button></form><div role="alert" id="notice"></div><div id="success" role="status"></div></section><section id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
 <div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
 <button id="again" type="button" hidden>重新打开登录窗口</button></section><section><h2>我的店铺<span id="count"></span></h2><div id="shops" aria-live="polite"></div></section></main>
