@@ -153,6 +153,89 @@ class DeskLedger(unittest.TestCase):
 CHROME=shutil.which('chromium') or shutil.which('google-chrome') or shutil.which('chromium-browser')
 
 
+def analysis_tables(sold,success,posted,second):
+    """Real report builders over synthetic facts. Order AA-1 exists in both shops."""
+    import cash_review
+    import marketing_subsidies
+    import order_checks
+    import refund_analysis
+
+    orders,returns,cash,facts=[],[],[],{}
+
+    def sale(day,sn,paid,promo=0):
+        orders.append([day,sn,'G','SKU',1,paid+promo,paid,promo,paid+promo,'成交','一致'])
+
+    def refund(day,sn,ref,stage,extent,amount,principal,coupon=0,cumulative=None):
+        order=next(r for r in orders if r[1]==sn)
+        paid,promo=order[6:8]
+        clock=day+(' 12:00:00' if cumulative is not None else ' 11:00:00')
+        facts[ref]=dict(stage=stage,extent=extent,completedAt=clock,buyerPaid=paid,
+                        cumulative=principal if cumulative is None else cumulative,
+                        platformDiscount=promo,stageReason='合成履约记录',extentReason='累计本金核对',
+                        shippedAt=sold+' 08:00:00' if stage.startswith('已') else None,
+                        receivedAt=(sold if stage=='已收货' else posted)+' 09:00:00' if stage.startswith('已') else None)
+        returns.append([day,ref,sn,'SKU',1,amount,principal,coupon,0,'仅退款','退款成功','样例',
+                        2 if sn=='AA-5' else 1,extent=='部分','待核' if principal is None else '一致',
+                        order[0],day,coupon,'订单明细',posted,'扣账-'+ref,None,None])
+
+    def flow(day,sn,bid,amount,kind,item,text):
+        cash.append([day,'16:00:00',sn,ledger.category(kind,item,text),amount,kind,item,text,bid,'已核',None])
+
+    if second:
+        sale(sold,'AA-1',777)
+        sale(sold,'BB-2',900)
+        sale(posted,'BB-3',1000,678)
+        refund(success,'AA-1','B-1','未发货','全额',777,777)
+        refund(posted,'BB-2','B-2','待核','待核',800,None,None)
+        flow(sold,'AA-1','券方向异常',-111,'优惠券结算','优惠券补贴','交易收入-优惠券结算')
+        flow(sold,'AA-1','独立补贴',409,'其他','其他收入','平台补贴-补贴汇入')
+        flow(sold,None,'无单补贴',222,'其他','其他收入','平台补贴-补贴汇入')
+    else:
+        sale(sold,'AA-1',1000,201)
+        sale(sold,'AA-2',202)
+        sale(sold,'AA-3',600)
+        sale(sold,'AA-4',404)
+        sale(sold,'AA-5',700)
+        sale(success,'AA-10',809,123)
+        sale(posted,'AA-20',2000,321)
+        refund(success,'AA-1','A-1','未发货','全额',1201,1000,201)
+        refund(success,'AA-2','A-2','已发货未收货','全额',202,202)
+        refund(success,'AA-3','A-3','已发货未收货','部分',303,303)
+        refund(success,'AA-4','A-4','已收货','全额',404,404)
+        refund(success,'AA-5','A-5','已收货','部分',505,505)
+        refund(success,'AA-5','A-6','已收货','部分',95,95,cumulative=600)
+        refund(posted,'AA-10','A-7','未发货','全额',809,809)
+        flow(sold,'AA-1','回款差异',950,'交易收入','交易收入','交易收入')
+        flow(sold,'AA-2','正常回款',202,'交易收入','交易收入','交易收入')
+        for case in returns:flow(posted,case[2],case[20],-case[6],'退款','退款','交易退款')
+        flow(sold,'AA-1','券入账',201,'优惠券结算','优惠券补贴','交易收入-优惠券结算')
+        flow(success,'AA-10','补贴方向异常',99,'其他','其他支出','平台补贴-补贴退回')
+        flow(posted,'AA-10','其他订单',123,'优惠券结算','优惠券补贴','交易收入-优惠券结算')
+        flow(posted,'AA-1','退券流水',-201,'优惠券结算','退款退优惠券','交易退款-优惠券结算')
+        flow(posted,'AA-1','汇入流水',600,'其他','其他收入','平台补贴-补贴汇入')
+        flow(posted,'AA-1','退回流水',-125,'其他','其他支出','平台补贴-补贴退回')
+        flow(posted,'AA-1','非补贴',-50,'其他','其他支出','技术服务费-技术服务费')
+    days=[]
+    for day in (sold,success,posted):
+        sales=[r for r in orders if r[0]==day]
+        cases=[r for r in returns if r[0]==day]
+        pending=second and day==posted
+        days.append(dict(day=day,gaps=[],audit='核心核验通过',
+            available=dict(orders=True,dealEvidence=True,refunds=True,bills=not pending,debits=not pending),
+            income=sum(r[8] for r in sales),detailOrders=len(sales),refundCases=len(cases),
+            reportedRefundOrders=len({r[2] for r in cases}),detailRefund=sum(r[5] for r in cases),
+            debited=None if pending else sum(r[6] for r in cases),
+            refundCoupon=None if pending else sum(r[7] for r in cases)))
+    cash_fields='入账日期 时间 订单号 分类 金额¥ 原始类型 业务项目 业务描述 对账编号 核验 原扣款候选编号'.split()
+    tables=dict(orders=dict(rows=orders),returns=dict(rows=returns),cash=dict(fields=cash_fields,rows=cash),
+                subsidies=cash_review.subsidies(orders,[]))
+    tables.update(marketing_subsidies.build(days,tables))
+    tables.update(refund_analysis.build(days,tables,facts))
+    tables['orderchecks']=order_checks.build(days,tables,today=str(dt.date.fromisoformat(posted)+dt.timedelta(days=1)))
+    tables['summary']=dict(days=days,sync={},signals=[],unposted={})
+    return tables
+
+
 @unittest.skipUnless(CHROME and find_spec('playwright'),'需要本机 Chromium 和 Python Playwright')
 class DeskBrowser(unittest.TestCase):
     @classmethod
@@ -175,7 +258,6 @@ class DeskBrowser(unittest.TestCase):
         self.posts=[]
         self.failures={}
         self.stale=set()
-        self.hung=set()
         self.polls={}
         self.items={}
         self.cash={}
@@ -196,7 +278,6 @@ class DeskBrowser(unittest.TestCase):
             revision=sum(1 for k,_ in self.posts if k==shop)
             if revision:
                 n=self.polls[shop]=self.polls.get(shop,0)+1
-                if shop in self.hung:return  # Wait for the browser to abort the request.
                 if n<=self.failures.get(shop,0):
                     return route.fulfill(status=503,json={})
                 if shop in self.stale:revision=0
@@ -212,11 +293,243 @@ class DeskBrowser(unittest.TestCase):
         self.page.goto('http://offline.invalid/desk?'+query)
         self.page.locator('#view .panel').first.wait_for()
 
+    def analysis(self):
+        today=dt.datetime.now(ledger.TZ).date()
+        dates=tuple(str(today-dt.timedelta(days=n)) for n in (5,4,3))
+        tables={shop:analysis_tables(*dates,shop==self.b) for shop in (self.a,self.b)}
+        script_errors=[]
+        self.page.on('pageerror',lambda error:script_errors.append(str(error)))
+        self.addCleanup(self.assertEqual,script_errors,[])
+        def serve(route):
+            _,_,shop,_,key=urlsplit(route.request.url).path.split('/')
+            if key not in tables[shop]:return route.fallback()
+            return route.fulfill(json=tables[shop][key])
+        self.page.route('**/shop/*/desk/*',serve)
+        return dates
+
+    def report_row(self,*cells):
+        row=self.page.locator('#body tr[data-row]')
+        for text in cells:row=row.filter(has=self.page.get_by_text(text,exact=True))
+        row.wait_for()
+        return row
+
+    def export_rows(self):
+        with self.page.expect_download() as download:self.page.locator('#download').click()
+        text=download.value.path().read_text(encoding='utf-8-sig')
+        return list(csv.DictReader(io.StringIO(text)))
+
     def sync(self,job):
         self.page.locator('#sync').click()
         self.page.locator(f'[data-job="/{job}"]').click()
         self.page.locator('#jobcontrols').wait_for()
         return self.page.locator('#toast').text_content()
+
+    def test_refund_success_day_categories_shops_and_order_counts(self):
+        p=self.page
+        _,success,_=self.analysis()
+        self.open(f'page=returns&tab=refundstages&from={success}&to={success}')
+        cards=p.locator('#analysisSummary')
+        total=cards.locator('[data-stage="合计"] strong')
+        self.assertEqual(total.inner_text(),'7 笔 · ¥34.87')
+        self.assertEqual(set(cards.locator('[data-stage]').evaluate_all('bs=>bs.map(b=>b.dataset.stage)')),
+            {'合计','未发货退款','已发货全额退款','已发货部分退款','已收货全额退款','已收货部分退款'})
+        cards.locator('[data-stage="未发货退款"]').click()
+        self.report_row('B-1')
+        self.assertIn('2 笔 · 关联 2 单',p.locator('#analysisCount').inner_text())
+        self.assertCountEqual([r['售后编号'] for r in self.export_rows()],['A-1','B-1'])
+
+        p.locator('.tabs [data-tab=refundstages]').click()
+        self.report_row('店铺b','合计')
+        p.locator('#shop').click()
+        p.locator(f'#shopmenu input[value="{self.b}"]').uncheck()
+        p.locator('#shopsDone').click()
+        p.locator('#body').get_by_text('店铺b',exact=True).first.wait_for(state='hidden')
+        self.assertEqual(total.inner_text(),'6 笔 · ¥27.10')
+        rows=self.export_rows()
+        self.assertEqual({(r['店铺'],r['退款成功日']) for r in rows},{('店铺a',success)})
+        self.assertEqual({r['退款分类']:(r['退款笔数'],r['退款订单数'],r['售后金额（元）']) for r in rows},
+            {'合计':('6','5','27.10'),'未发货退款':('1','1','12.01'),'已发货全额退款':('1','1','2.02'),
+             '已发货部分退款':('1','1','3.03'),'已收货全额退款':('1','1','4.04'),'已收货部分退款':('2','1','6.00')})
+        cards.locator('[data-stage="已收货部分退款"]').click()
+        self.report_row('A-6')
+        self.assertIn('2 笔 · 关联 1 单',p.locator('#analysisCount').inner_text())
+        self.assertEqual({r['售后编号']:r['累计退款本金（元）'] for r in self.export_rows()},
+                         {'A-5':'5.05','A-6':'6.00'})
+
+    def test_refund_row_and_same_order_subsidies_cross_dates(self):
+        p=self.page
+        sold,success,posted=self.analysis()
+        p.set_viewport_size(dict(width=375,height=812))
+        self.open(f'page=returns&tab=refundstages&from={success}&to={posted}')
+        self.report_row('店铺a',success,'未发货退款').click()
+        p.locator('#stageLinks').click()
+        claim=self.report_row('A-1')
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.assertEqual(claim.locator('td[data-label="已核本金"]').inner_text(),'¥10.00')
+        # B-1 has the same order number, A-7 the same stage on a different day.
+        row,=self.export_rows()
+        self.assertEqual((row['店铺'],row['退款成功日'],row['售后编号']),('店铺a',success,'A-1'))
+        self.assertEqual((row['同单券入账（元）'],row['同单退券（元）'],row['同单平台补贴净额（元）']),
+                         ('2.01','2.01','4.75'))
+        claim.click()
+        p.locator('#relatedMarketing').click()
+        reverse=self.report_row('退券流水')
+        flows=self.export_rows()
+        self.assertEqual({(r['订单号'],r['成交日'],r['同单成功售后编号']) for r in flows},{('AA-1',sold,'A-1')})
+        self.assertCountEqual([(r['入账日'],r['对账编号'],r['金额（元）']) for r in flows],
+            [(sold,'券入账','2.01'),(posted,'退券流水','-2.01'),(posted,'汇入流水','6.00'),(posted,'退回流水','-1.25')])
+        reverse.click()
+        p.locator('#relatedStages').click()
+        claim.wait_for()
+        self.assertEqual(self.export_rows(),[row])
+
+    def test_marketing_different_bases_and_drilldown_small_screen(self):
+        p=self.page
+        _,_,posted=self.analysis()
+        p.set_viewport_size(dict(width=390,height=844))
+        query=f'page=funds&tab=marketing&shop={self.a}&from={posted}&to={posted}'
+        self.open(query)
+        day=self.report_row('店铺a',posted)
+        cards=p.locator('#analysisSummary')
+        self.assertEqual([cards.locator(f'[data-funding={k}] strong').inner_text()
+                          for k in ('orders','coupon','subsidy')],['¥3.21','−¥0.78','¥4.75'])
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.assertEqual(day.locator('td[data-label="券净额"]').inner_text(),'−¥0.78')
+        row,=self.export_rows()
+        columns='订单平台优惠 优惠券入账 退款退券 券净额 平台补贴汇入 平台补贴退回 平台补贴净额'
+        self.assertEqual([row[c+'（元）'] for c in columns.split()],
+                         ['3.21','1.23','2.01','-0.78','6.00','1.25','4.75'])
+        day.click()
+        p.locator('#marketingOrders').click()
+        self.report_row('AA-20')
+        self.assertEqual([r['订单号'] for r in self.export_rows()],['AA-20'])
+        self.open(query)
+        day.click()
+        p.locator('#marketingFlows').click()
+        self.report_row('退券流水')
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.assertCountEqual([r['对账编号'] for r in self.export_rows()],['其他订单','退券流水','汇入流水','退回流水'])
+        self.open(query)
+        cards.locator('[data-funding=coupon]').click()
+        self.report_row('退款退券')
+        self.assertCountEqual([r['对账编号'] for r in self.export_rows()],['其他订单','退券流水'])
+        self.report_row('退券流水').click()
+        p.locator('#sourceFlow').click()
+        p.locator('#heads').get_by_text('入账日期').wait_for(state='attached')
+        self.report_row('退券流水','退款退优惠券')
+        raw,=self.export_rows()
+        self.assertEqual((raw['入账日期'],raw['对账编号'],raw['金额（元）']),(posted,'退券流水','-2.01'))
+
+    def test_marketing_coverage_is_independent_per_family(self):
+        sold,success,_=self.analysis()
+        cards=self.page.locator('#analysisSummary')
+        for day,values,kind,bid in (
+            (sold,['¥2.01','待核','¥6.31'],'coupon','券方向异常'),
+            (success,['¥1.23','¥0.00','待核'],'subsidy','补贴方向异常'),
+        ):
+            with self.subTest(day=day):
+                self.open(f'page=funds&tab=marketing&from={day}&to={day}')
+                self.assertEqual([cards.locator(f'[data-funding={k}] strong').inner_text()
+                                  for k in ('orders','coupon','subsidy')],values)
+                cards.locator(f'[data-funding={kind}]').click()
+                self.assertIn('待核',self.report_row(bid).inner_text())
+
+    def test_order_checks_search_status_and_cross_shop_evidence(self):
+        p=self.page
+        sold,_,posted=self.analysis()
+        self.open(f'page=funds&tab=orderchecks&from={sold}&to={posted}')
+        self.report_row('AA-10')
+        p.locator('#query').fill('AA-1')
+        self.assertCountEqual([(r['店铺'],r['订单号']) for r in self.export_rows()],
+                              [('店铺a','AA-1'),('店铺b','AA-1')])
+        self.assertEqual(p.locator('[data-check-status=""] b').inner_text(),'2 单')
+        p.locator('[data-check-status="待核"]').click()
+        pending,=self.export_rows()
+        self.assertEqual((pending['店铺'],pending['订单回款（元）'],pending['回款差额（元）']),('店铺b','',''))
+        p.locator('[data-check-status="有差异"]').click()
+        checked=self.report_row('店铺a','AA-1','有差异')
+        row,=self.export_rows()
+        self.assertEqual((row['核对日'],row['订单回款（元）'],row['回款差额（元）']),(sold,'9.50','-0.50'))
+        self.assertEqual((row['对照本金（元）'],row['退券扣账（元）'],row['平台补贴净额（元）']),
+                         ('10.00','2.01','4.75'))
+        principal=checked.locator('td[data-label="对照本金"]')
+        self.assertFalse(principal.is_visible())
+        p.locator('#showCheckDetails').check()
+        self.assertTrue(principal.is_visible())
+        checked.click()
+        p.locator('#relatedStages').click()
+        claim=self.report_row('A-1')
+        self.assertEqual([r['售后编号'] for r in self.export_rows()],['A-1'])
+        claim.click()
+        p.locator('#relatedOrderCheck').click()
+        checked.wait_for()
+        self.assertEqual(self.export_rows(),[row])
+        checked.click()
+        p.locator('#relatedCash').click()
+        self.report_row('回款差异')
+        flows=self.export_rows()
+        self.assertEqual({(r['店铺'],r['订单号']) for r in flows},{('店铺a','AA-1')})
+        self.assertEqual({r['入账日期'] for r in flows},{sold,posted})
+
+    def test_daily_check_action_uses_shop_and_deal_day(self):
+        p=self.page
+        sold,_,posted=self.analysis()
+        p.set_viewport_size(dict(width=375,height=812))
+        self.open(f'page=funds&tab=marketing&from={sold}&to={posted}')
+        self.report_row('店铺a',sold).click()
+        p.locator('#dayOrderChecks').click()
+        self.report_row('AA-2')
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        rows=self.export_rows()
+        self.assertEqual({(r['店铺'],r['核对日']) for r in rows},{('店铺a',sold)})
+        self.assertCountEqual([r['订单号'] for r in rows],['AA-1','AA-2','AA-3','AA-4','AA-5'])
+        p.locator('[data-check-status="已核对"]').click()
+        self.assertEqual([r['订单号'] for r in self.export_rows()],['AA-2'])
+        p.locator('[data-check-status="待回款"]').click()
+        self.assertCountEqual([r['订单号'] for r in self.export_rows()],['AA-3','AA-4','AA-5'])
+
+    def test_subsidy_without_order_only_links_to_original_cash(self):
+        p=self.page
+        sold,_,posted=self.analysis()
+        self.open(f'page=funds&tab=marketing&from={sold}&to={posted}')
+        p.locator('#missingOrders').click()
+        missing=self.report_row('无单补贴')
+        self.assertIn('未关联 1 笔',p.locator('#analysisCount').inner_text())
+        row,=self.export_rows()
+        self.assertEqual((row['店铺'],row['订单号'],row['金额（元）']),('店铺b','','2.22'))
+        p.locator('#missingOrders').click()
+        self.report_row('退券流水')
+        p.locator('#missingOrders').click()
+        p.locator('#missingOrders[aria-pressed=true]').wait_for()
+        self.assertEqual(self.export_rows(),[row])
+        missing.click()
+        self.assertEqual(p.locator('#relatedOrderCheck').count(),0)
+        p.locator('#sourceFlow').click()
+        p.locator('#heads').get_by_text('入账日期').wait_for(state='attached')
+        raw,=self.export_rows()
+        self.assertEqual((raw['店铺'],raw['入账日期'],raw['对账编号']),('店铺b',sold,'无单补贴'))
+
+    def test_unverified_funds_and_refunds_do_not_become_zero(self):
+        p=self.page
+        _,success,posted=self.analysis()
+        self.open(f'page=funds&tab=marketing&from={success}&to={posted}')
+        cards=p.locator('#analysisSummary')
+        self.assertEqual(cards.locator('[data-funding=orders] strong').inner_text(),'¥11.22')
+        for key in ('coupon','subsidy'):
+            self.assertEqual(cards.locator(f'[data-funding={key}] strong').inner_text(),'待核')
+        rows={r['日期']:r for r in self.export_rows() if r['店铺']=='店铺b'}
+        for column in ('券净额（元）','平台补贴净额（元）'):
+            self.assertEqual(rows[success][column],'0.00')
+            self.assertEqual(rows[posted][column],'')
+        self.open(f'page=returns&tab=refundstages&from={posted}&to={posted}')
+        self.report_row('店铺b','待核')
+        self.assertIn('已核本金 待核',cards.locator('[data-stage="合计"]').inner_text())
+        pending,=[r for r in self.export_rows() if r['退款分类']=='待核']
+        self.assertEqual((pending['售后金额（元）'],pending['已核本金（元）'],pending['退券扣账（元）']),
+                         ('8.00','',''))
+        p.locator('#stageZero').check()
+        self.report_row('店铺b','已收货部分退款')
+        self.assertEqual(len(self.export_rows()),14)
 
     def test_bad_link_must_be_reselected_before_sync(self):
         p=self.page
@@ -280,13 +593,22 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(len(self.posts),2)
 
     def test_hung_status_times_out_without_duplicate_post(self):
-        self.hung.add(self.a)
         self.open('shop='+self.a)
+        # Complete the fake request only on abort. Leaving a route callback
+        # unresolved would leak one Playwright task per retry.
         self.page.evaluate("""() => {
           const prior=window.setTimeout,request=window.fetch;
           let sent=false;
+          window.hungPolls=0;
           window.fetch=(url,options)=>{
             if(options?.method==='POST')sent=true;
+            if(sent&&String(url).endsWith('/status')){
+              window.hungPolls++;
+              return new Promise((_,reject)=>{
+                const signal=options.signal;
+                signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+              });
+            }
             return request(url,options);
           };
           window.setTimeout=(fn,ms,...args)=>prior(fn,sent&&ms===15000?300:ms,...args);
@@ -294,7 +616,7 @@ class DeskBrowser(unittest.TestCase):
         self.assertIn('尚未确认',self.sync('sync'))
         self.assertIn('状态读取超时',self.page.locator('#jobs').inner_text())
         self.assertEqual(self.posts,[(self.a,'sync')])
-        self.assertEqual(self.polls[self.a],3)
+        self.assertEqual(self.page.evaluate('window.hungPolls'),3)
 
     def test_today_estimate_and_unconfirmed_history(self):
         p=self.page

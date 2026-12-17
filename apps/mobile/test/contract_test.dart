@@ -181,6 +181,8 @@ void main() {
     final conn = DeskConnection.loopback(server.port);
     addTearDown(conn.close);
     bool exited = false;
+    final detail = '/shop/${demoShops.first.id}/desk';
+    final probes = <String>[];
     server.listen((req) async {
       final res = req.response;
       if (req.uri.path == '/login') {
@@ -210,6 +212,10 @@ void main() {
             ]));
           case '/desk/v1/decisions':
             res.write(jsonEncode(demoReport(scope)));
+          case final path
+              when path == '$detail/refundstages' || path == '$detail/summary':
+            probes.add(path);
+            res.statusCode = 404;
           case '/desk/v1/assistant':
             if (req.method == 'GET') {
               res.write(
@@ -238,6 +244,21 @@ void main() {
     expect((await api.load(scope)).all.length, 33);
     expect(await api.capabilities(), (standard: true, deep: false));
     expect((await api.ask(scope, '利润', 'deep')).provider, 'local');
+    for (final request in [
+      DeskRequest(Uri(path: '$detail/marketing'), const {}),
+      DeskRequest(Uri.parse('$detail/refundstages?all=1')),
+      DeskRequest(Uri.parse('$detail/orderchecks?sn=synthetic')),
+      DeskRequest(Uri(path: '/shop/${demoShops.last.id}/desk/marketing')),
+      DeskRequest(Uri(path: '/shop/${demoShops.last.id}/desk/orderchecks')),
+    ]) {
+      await expectLater(conn.send(request), throwsA(isA<DeskError>()));
+    }
+    expect(probes, isEmpty);
+    await expectLater(
+      conn.send(DeskRequest(Uri(path: '$detail/refundstages'))),
+      throwsA(isA<DeskError>().having((e) => e.signedOut, '店铺权限失效', isTrue)),
+    );
+    expect(probes, ['$detail/refundstages', '$detail/summary']);
     await conn.logout();
     expect(exited, isTrue);
     await expectLater(api.load(scope), throwsA(isA<DeskError>()));

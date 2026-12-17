@@ -1,0 +1,140 @@
+"""Successful refunds grouped by completion day, with independent order and posting evidence."""
+from collections import defaultdict
+
+from marketing_subsidies import COUPON, PLATFORM
+
+STAGE_FIELDS = '退款成功日 退款分类 退款笔数 退款订单数 售后金额¥ 已核本金¥ 退券扣账¥ 核验'.split()
+LINK_FIELDS = (
+    '退款成功日 退款分类 订单号 售后编号 售后金额¥ 已核本金¥ 退券扣账¥ 买家实付¥ 累计退款本金¥ '
+    '履约阶段 退款范围 退款成功时间 发货时间 确认收货时间 原单平台优惠¥ 同单券入账¥ 同单退券¥ '
+    '同单平台补贴净额¥ 分类依据 资金核验 同单补贴流水号'
+).split()
+CATEGORIES = ('未发货退款', '已发货全额退款', '已发货部分退款', '已收货全额退款', '已收货部分退款', '待核')
+
+
+def category(stage, extent):
+    if stage == '未发货':
+        return '未发货退款'
+    prefix = {'已发货未收货': '已发货', '已收货': '已收货'}.get(stage)
+    return prefix + extent + '退款' if prefix and extent in ('全额', '部分') else '待核'
+
+
+def _linked_funds(tables):
+    """Match existing scoped bill records only. Never infer an order from amount or date."""
+    groups = defaultdict(list)
+    for row in tables['marketingflows']['rows']:
+        if row[2]:
+            groups[row[2]].append(row)
+    result = {}
+    coverage = tables['marketing']['coverage']
+    for sn, rows in groups.items():
+        ids = [r[8] for r in rows if r[8]]
+        amounts = defaultdict(int)
+        pending = set()
+        for row in rows:
+            label = row[3]
+            family = 'coupon' if label in COUPON or label == '优惠券待核' else 'platform'
+            verified = coverage.get(row[0], {})
+            if (label not in COUPON + PLATFORM or not verified.get(family, verified.get('bills'))
+                    or type(row[4]) is not int or not row[8]):
+                pending.add(family)
+            else:
+                amounts[label] += row[4]
+        # A repeated bill number can affect both sides of the comparison.
+        if len(set(ids)) != len(ids):
+            pending.update(('coupon', 'platform'))
+        net = credit = returned = None
+        if 'platform' not in pending and any(k in amounts for k in PLATFORM):
+            net = sum(amounts[k] for k in PLATFORM)
+        if 'coupon' not in pending:
+            credit = amounts.get(COUPON[0])
+            returned = -amounts[COUPON[1]] if COUPON[1] in amounts else None
+        note = '近90日同单已见流水，仅供对照'
+        if pending:
+            note += '，同单补贴流水待核'
+        result[sn] = (credit, returned, net, note, ' / '.join(ids) or None)
+    return result
+
+
+def _detail(claim, fact, funds):
+    # 'returns' distinguishes claim amount, verified principal and actual voucher debit.
+    sn, ref, day = claim[2], claim[1], claim[16]
+    stage = fact.get('stage', '待核')
+    extent = fact.get('extent', '待核')
+    reason = '；'.join(dict.fromkeys(filter(None, [fact.get('stageReason'), fact.get('extentReason')])))
+    credit, returned, subsidies, status, ids = funds.get(sn, (None, None, None, '近90日未见同单补贴流水', None))
+    return [
+        day, category(stage, extent), sn, ref, *claim[5:8], fact.get('buyerPaid'), fact.get('cumulative'),
+        stage, extent, fact.get('completedAt'), fact.get('shippedAt'), fact.get('receivedAt'),
+        fact.get('platformDiscount'), credit, returned, subsidies, reason or '分类凭据待核',
+        '；'.join(filter(None, [claim[14], status])), ids,
+    ]
+
+
+def _total(rows, column):
+    values = [row[column] for row in rows]
+    if all(type(value) is int and value >= 0 for value in values):
+        return sum(values)
+
+
+def _summary(day, label, rows, complete, today, verified):
+    if not complete and not rows:
+        return [day, label, None, None, None, None, None, '今日未结' if today else '售后待核']
+    notes = []
+    if not complete:
+        notes.append('今日未结，仅列已见' if today else '售后待核，仅列已见')
+    if any(r[1] == '待核' for r in rows):
+        notes.append('含分类待核')
+    orders = len({r[2] for r in rows}) if all(r[2] for r in rows) else None
+    # A single unknown debit must not become a partial, seemingly final sum.
+    amounts = [_total(rows, i) for i in (4, 5, 6)]
+    for index, known in enumerate(verified, 1):
+        if not known:
+            amounts[index] = None
+    if None in amounts:
+        notes.append('金额待核')
+    return [day, label, len(rows), orders, *amounts, '；'.join(notes) or '已核']
+
+
+def build(days, tables, facts, *, conflicts=()):
+    """One row per successful case. An order can contribute to more than one bucket."""
+    groups = defaultdict(list)
+    funds = _linked_funds(tables)
+    window = {d['day'] for d in days}
+    for claim in tables['returns']['rows']:
+        if claim[10] != '退款成功' or claim[16] not in window:
+            continue
+        facts_for_claim = facts.get(claim[1], {})
+        if claim[2] in conflicts:
+            facts_for_claim = {'stageReason': '订单或退款凭据冲突，待核'}
+            claim = list(claim)
+            claim[6:8] = [None, None]
+            claim[14] = '订单或退款凭据冲突，扣账待核'
+        groups[claim[16]].append(_detail(claim, facts_for_claim, funds))
+
+    totals, links, coverage = [], [], {}
+    for d in days:
+        day = d['day']
+        items = groups[day]
+        items.sort(key=lambda r: (r[11] or '', str(r[2]), str(r[3])))
+        links.extend(items)
+        today = d.get('billBasis') == '当日未结'
+        complete = bool(
+            not today and d.get('available', {}).get('refunds') and d.get('refundCases') == len(items)
+            and d.get('reportedRefundOrders') == len({r[2] for r in items})
+            and all(r[2] for r in items) and d.get('detailRefund') is not None
+            and _total(items, 4) == d['detailRefund']
+        )
+        coverage[day] = {'refunds': complete}
+        verified = tuple(type(d.get(key)) is int and _total(items, index) == d[key]
+                         for key, index in (('debited', 5), ('refundCoupon', 6)))
+        totals.append(_summary(day, '合计', items, complete, today, verified))
+        buckets = defaultdict(list)
+        for row in items:
+            buckets[row[1]].append(row)
+        for label in CATEGORIES:
+            totals.append(_summary(day, label, buckets[label], complete, today, verified))
+    return {
+        'refundstages': dict(title='退款分类', fields=STAGE_FIELDS, rows=totals, coverage=coverage),
+        'refundlinks': dict(title='退款订单关联', fields=LINK_FIELDS, rows=links),
+    }

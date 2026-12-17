@@ -100,6 +100,20 @@ Future<void> main(List<String> args) async {
         ).load(Scope.recent(ids, DateTime.now()));
         require(b.total('profit') == 490700, '第二商家独立金额');
         require(b.shops.single.cards.every((c) => c.id < 18), '兼容基础结构');
+        final card = b.all.singleWhere((c) => c.id == 11);
+        final api = DecisionApi(site.send, ids);
+        for (final load in [
+          () => api.afterSaleStats(card, AfterSaleTable.marketing),
+          () => api.orderChecks(card),
+        ]) {
+          try {
+            await load();
+            throw StateError('旧服务未提供新统计表');
+          } on DeskError catch (e) {
+            require(!e.signedOut, '可选表缺失不应退出');
+          }
+        }
+        require((await api.refundDetails(card)).isNotEmpty, '旧版仍可查售后');
       }
     } finally {
       await site.logout();
@@ -117,6 +131,55 @@ Future<void> checkAnswers(DeskConnection site) async {
   final scope = Scope.recent(ids, DateTime.now());
   final report = await api.load(scope);
   await compareWeb(site, report);
+  final card = report.shops.first.cards.singleWhere((c) => c.id == 11);
+  final stages = (await api.afterSaleStats(
+    card,
+    AfterSaleTable.stages,
+  ))[scope.last]!;
+  final total = stages.first;
+  require(
+    total['退款分类'] == '合计' &&
+        total['退款笔数'] == 2 &&
+        total['退款订单数'] == 1 &&
+        total['已核本金¥'] == 118000 &&
+        total['退券扣账¥'] == 0 &&
+        stages.singleWhere((r) => r['退款分类'] == '未发货退款')['售后金额¥'] == 100 &&
+        stages.singleWhere((r) => r['退款分类'] == '已收货部分退款')['售后金额¥'] == 117900,
+    '同单两笔退款分组与订单去重',
+  );
+  final pendingShop = report.shops.singleWhere((s) => s.id == ids[1]);
+  final verifiedOrder = (await api.orderChecks(card)).single;
+  final discrepancy = (await api.orderChecks(
+    pendingShop.cards.singleWhere((c) => c.id == 14),
+  )).single;
+  require(
+    verifiedOrder['核验状态'] == '已核对' &&
+        verifiedOrder['成功退款笔数'] == 2 &&
+        verifiedOrder['对照本金¥'] == 118000 &&
+        verifiedOrder['平台补贴净额¥'] == -3 &&
+        discrepancy['核验状态'] == '有差异' &&
+        discrepancy['回款差额¥'] == -1,
+    '同号订单按店核验，补贴不冲抵回款差额',
+  );
+  final pending = await api.afterSaleStats(
+    pendingShop.cards.singleWhere((c) => c.id == 11),
+    AfterSaleTable.stages,
+  );
+  require(
+    pending[scope.last]!.every((r) => r['已核本金¥'] == null && r['退券扣账¥'] == null),
+    '未核实的本金和退券在合计与分组中均应留空',
+  );
+  final marketing = (await api.afterSaleStats(
+    card,
+    AfterSaleTable.marketing,
+  ))[scope.last]!.single;
+  require(
+    marketing['订单平台优惠¥'] == 100 &&
+        marketing['券净额¥'] == 100 &&
+        marketing['平台补贴退回¥'] == 3 &&
+        marketing['平台补贴净额¥'] == -3,
+    '按成交日与入账日分别取补贴统计',
+  );
   bool hasInsights(ShopReport shop) {
     final scenes = shop.cards.map((card) => card.id).toSet();
     return scenes.containsAll([for (var id = 18; id <= 28; id++) id]);

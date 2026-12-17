@@ -103,7 +103,7 @@ def split_refund(case,ledger,unique,verified):
     return p,v,('退款已含退券' if v and p+v==case['amount'] else '同日扣账匹配')
 
 
-def report(folder,mid,label):
+def report(folder,mid,label,*,refund_facts=False):
     with closing(connect(folder,True)) as db:
         db.execute('attach database ? as mainshop',((folder/'pdd.db').resolve().as_uri()+'?mode=ro',))
         db.execute('begin')
@@ -112,10 +112,10 @@ def report(folder,mid,label):
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as source:
             import service_expenses
             return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
-                         read_checked(folder,mid,db))
+                         read_checked(folder,mid,db),refund_facts=refund_facts)
 
 
-def build(db,mid,label,official,choices=None,payments=None):
+def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
     from receivable_check import refund_totals,review_due,receipt_evidence,missing_success,UNVERIFIED
@@ -313,6 +313,14 @@ def build(db,mid,label,official,choices=None,payments=None):
     unverified_openings.update(rejected['refunds'])
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)},
                                      conflicts=conflicts)
+    if refund_facts:
+        import refund_stages
+        # Keep all earlier successful refunds for each displayed order, even before the window.
+        targets={r['sn'] for r in cases if r['status']=='退款成功' and lo<=(r['day'] or '')<=hi}
+        disputed={sn for dates_by_source in rejected.values() for group in dates_by_source.values() for sn in group}
+        result['disputedOrders']=disputed
+        result['refundFacts']=refund_stages.classify(
+            db,mid,[r for r in cases if r['sn'] in targets],parts,links,conflicts=disputed)
     for d in conflicts:
         result['saleTotals'].pop(d,None)
     history_start=start

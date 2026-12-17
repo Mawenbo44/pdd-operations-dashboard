@@ -87,7 +87,7 @@ class DeskConnection {
     _login = cookie;
   }
 
-  Future<dynamic> _json(DeskRequest request) async {
+  Future<dynamic> _json(DeskRequest request, {String? optionalShop}) async {
     if (_login == null) throw const DeskError('请先登录', signedOut: true);
     final res = await _request(
       request.method,
@@ -98,6 +98,12 @@ class DeskConnection {
     if (res.statusCode != 200 ||
         res.headers.contentType?.mimeType != 'application/json') {
       await res.drain<void>();
+      if (res.statusCode == 404 && optionalShop != null) {
+        // Older gateways can lack the optional report. A missing shop or
+        // expired session on the established summary route still signs out.
+        await _json(DeskRequest(Uri(path: '/shop/$optionalShop/desk/summary')));
+        throw const DeskError('当前服务尚未提供这张表，仍可查看原有报表。');
+      }
       switch (res.statusCode) {
         case 401:
         case 403:
@@ -170,14 +176,22 @@ class DeskConnection {
   }
 
   Future<Json> send(DeskRequest request) async {
-    final detail = RegExp(r'^/shop/([a-f0-9]{32})/desk/(summary|exceptions)$')
-        .firstMatch(request.uri.path);
+    final detail = RegExp(
+      r'^/shop/([a-f0-9]{32})/desk/(summary|exceptions|refundstages|marketing|orderchecks)$',
+    ).firstMatch(request.uri.path);
     if (detail != null) {
-      if (request.method != 'GET' || request.uri.hasQuery ||
+      if (request.method != 'GET' ||
+          request.uri.hasQuery ||
           !_ready.contains(detail.group(1))) {
-        throw const DeskError('当前账号无权查看此店铺的售后详情');
+        throw const DeskError('当前账号无权查看此店铺的对账详情');
       }
-      return await _json(request) as Json;
+      final optional =
+          detail.group(2) == 'orderchecks' ||
+          AfterSaleTable.values.any((t) => t.path == detail.group(2));
+      return await _json(
+        request,
+        optionalShop: optional ? detail.group(1) : null,
+      ) as Json;
     }
     if (![
       '/desk/v1/decisions',

@@ -5,7 +5,7 @@ import re
 import zipfile
 
 
-SHEETS=(
+BASE_SHEETS=(
     ('items','成交订单'),('products','商品日报'),('goods','SKU日报'),('trade','交易与流量'),
     ('traffic','商品流量'),('returns','售后明细'),('care','售后核算'),('exceptions','退款复核'),
     ('ads','推广消耗'),('adproducts','商品推广'),('adjustments','推广返款'),
@@ -13,6 +13,10 @@ SHEETS=(
     ('expenses','费用日报'),('balance','余额快照'),('limits','资金限制'),('fundchanges','限制变化'),
     ('moves','提现与划转'),('deposits','保证金'),('daily','逐日核验'),('sources','数据来源'),
     ('ordercoupons','整单退券'),('payments','支付与成交核对'))
+ANALYSIS_SHEETS=(
+    ('refundstages','退款分类'),('refundlinks','退款订单关联'),
+    ('marketing','营销补贴'),('marketingflows','补贴流水'),('orderchecks','逐单对账'))
+SHEETS=BASE_SHEETS+ANALYSIS_SHEETS
 DAILY='日期 支付金额¥ 订单实收¥ 支付单数 成功退款¥ 核算退款¥ 推广消耗¥ 推广净交易额¥ 平台费用¥ 其他经营净扣¥ 商品成本¥ 经营利润¥ 货款到账¥ 成交单数 核算状态'.split()
 KEYS='day gmv income reportedOrders success refund spend adNet fee other cost profit cash detailOrders'.split()
 # Retain the first 15 columns, including the original position of 核算状态.
@@ -58,8 +62,25 @@ def package(summary,tables):
               '已核扣账为退款本金，关联退券单列，均按售后完成日归集。核算退款用于店铺利润，退券和售后补偿按资金日计入其他净扣，申诉补回按入账日抵扣。\n'
               '整单退券已包含在资金日退券中，未分配到具体售后时，单笔退券留空，订单毛利仅扣一次。消费者体验提升计划作为支出，平台补贴汇入按到账日冲抵其他净扣，不重复计入订单实收。\n'
               '商品毛利按成交日归集，等于订单实收减商品成本、关联扣账、退券和售后净成本。售后净成本含同单补偿与额外成本，减去回收价值。商品毛利未分摊申诉补回、店铺公共费用或推广费。\n'
-              '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n'
-              '此文件含经营数据与业务编号，请妥善保存。长编号前的单引号仅用于防止表格软件改变数值。\n')
+              '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n')
+        if 'refundstages' in tables or 'refundlinks' in tables:
+            note+=('退款分类与订单关联按退款成功日归集，履约阶段以退款成功时的发货和确认收货记录为准。'
+                   '同一订单截至该笔退款成功时，累计已核退款本金等于买家实付算全额，低于实付算部分。'
+                   '本金超出实付、实付非正数、凭据不足或同日多笔退款顺序不明时，标为待核。\n'
+                   '退款订单号按当日店内去重。同一订单可涉及多个分类，合计与各分类不可相加。'
+                   '同单优惠及补贴仅供了解订单背景，不可逐笔相加。\n')
+        if 'marketing' in tables or 'marketingflows' in tables:
+            note+=('订单优惠按成交日统计，优惠券结算与平台补贴汇入分别按入账日统计。订单优惠与到账金额不可相加。'
+                   '营销补贴日报中的退回金额列为正数，补贴流水保留收支正负号。以上数据不另计利润。\n')
+        if 'orderchecks' in tables:
+            note+=('逐单对账的核对日取报表期内的成交日。原单不在本期时，取本期首次相关业务日。'
+                   '核验状态分为已核对、有差异、待核和待回款。已核对仅表示截至昨日的订单和资金核验通过。'
+                   '请结合差异原因、售后编号和对账编号复核。\n'
+                   '各差额均为已见流水的绝对值减去对照项。订单回款对照买家实付，券入账对照平台优惠，'
+                   '退款扣账与对照本金比较，退券扣账对照应退券。对照本金优先取已核本金，'
+                   '未匹配到扣账且售后金额明确不含退券时，取售后金额作为对照。\n'
+                   '无订单号的补贴仅列在补贴流水中。即使订单已核对，现有凭据仍无法确认补贴所属的具体活动。\n')
+        note+='此文件含经营数据与业务编号，请妥善保存。长编号前的单引号仅用于防止表格软件改变数值。\n'
         archive.writestr('00 说明.txt',note.encode('utf-8-sig'))
         daily=[]
         for day in summary['days']:
@@ -69,7 +90,7 @@ def package(summary,tables):
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
                          +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS])
         write_csv(archive,'01 经营日报',DAILY,daily)
-        for i,(key,label) in enumerate(SHEETS,2):
+        for i,(key,label) in enumerate(BASE_SHEETS,2):
             if key in ('ordercoupons','payments') and key not in tables:continue
             report=tables[key]
             fields=report['fields']
@@ -86,4 +107,10 @@ def package(summary,tables):
         if summary.get('reconciliation'):
             review=summary['reconciliation']
             write_csv(archive,'差异明细',review['fields'],[r for r in review['rows'] if start<=r[0]<=end])
+        # Fixed numbers survive older snapshots missing individual analyses.
+        for i,(key,label) in enumerate(ANALYSIS_SHEETS,len(BASE_SHEETS)+2):
+            if key not in tables:continue
+            report=tables[key]
+            rows=(r for r in report['rows'] if r[0] and start<=r[0]<=end)
+            write_csv(archive,f'{i:02} '+label,report['fields'],rows)
     return output.getvalue()
