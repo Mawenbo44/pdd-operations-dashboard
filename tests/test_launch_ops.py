@@ -122,6 +122,77 @@ class TestLaunch(unittest.TestCase):
             with self.subTest(label=label),self.assertRaises(ops.Invalid):
                 self.call('plan',input=dict(base,name='白砂糖'+label),demo=True)
 
+    def test_single_pack_weight_needs_an_explicit_multiplier_or_total(self):
+        base=dict(unit='斤',cost=200,goal=300,shipping=400,pack=40,risk=0,promo=0,feeBps=0)
+        for label in ('单份5斤，共10份装','单袋5斤共10袋','单小袋5斤共10小袋','5斤装/份共10份'):
+            with self.subTest(label=label):
+                plan=self.call('plan',input=dict(base,name='白砂糖'+label))
+                sku=plan['plans'][1]['skus'][0]
+                self.assertEqual((sku['units'],sku['purchase'],sku['price']),(50,10000,10740))
+        plan=self.call('plan',input=dict(base,name='白砂糖总重5斤共10袋'))
+        self.assertEqual(plan['plans'][1]['skus'][0]['units'],5)
+        for label in ('5斤装共10袋','单袋5斤共10份','单袋总重5斤共10袋'):
+            with self.subTest(label=label),self.assertRaises(ops.Invalid):
+                self.call('plan',input=dict(base,name='白砂糖'+label))
+
+    def test_whole_portion_and_legacy_draft_recheck(self):
+        base=dict(cost=200,goal=300,shipping=400,pack=40,risk=0,promo=0,feeBps=0)
+        for label in ('5斤/份，10份装','每份5斤，10份装'):
+            plan=self.call('plan',input=dict(base,name='白砂糖'+label))
+            s=plan['plans'][1]['skus'][0]
+            self.assertEqual((s['units'],s['purchase'],s['price'],s['net']),(50,10000,10740,300))
+            with self.assertRaises(ops.Invalid):
+                self.call('selectPlan',id=plan['id'],plan='balanced',units=[5])
+        for name,unit in [('白砂糖1斤半','斤'),('样品10件×2','件'),('白砂糖每篓5斤，10篓','斤'),
+                          ('白砂糖十份装','斤'),('白砂糖500克×1袋+1袋','斤')]:
+            with self.assertRaises(ops.Invalid):
+                self.call('plan',input=dict(base,name=name,unit=unit))
+        run=self.call('plan',input=dict(base,name='白砂糖5斤'))
+        run=self.call('selectPlan',id=run['id'],plan='balanced',units=[5])
+        draft=self.call('launchDraft',id=run['id'],verified=True,variants=[dict(units=5,stock=1)])
+        with closing(sqlite3.connect(self.root/self.k/ops.FILE)) as db,db:
+            old=launch.load(db,1,run['id'])[0]
+            old['input']['name']='白砂糖5斤/份，10份装'
+            old.pop('sizeVersion')
+            launch._save(db,1,old)
+            draft.update(state='pending',launchBlocks=[])
+            ops._put(db,1,'draft',draft)
+        with patch('ops_publish.submit',side_effect=AssertionError('unexpected submit')):
+            with self.assertRaisesRegex(ops.Invalid,'规格不一致'):
+                self.call('confirm',id=draft['id'])
+
+    def test_trial_checks_receipt_at_request_and_approval(self):
+        run=self.choose(self.plan(False))
+        draft=self.call('launchDraft',id=run['id'],verified=True,
+                        variants=[dict(units=s['units'],stock=2) for s in run['variants']])
+        self.call('budget',limit=1000,auto=False)
+        def request(gid):
+            return self.call('launchTrial',role='operator',id=run['id'],goodsId=gid,
+                             start=ops.stamp()[:10],amount=800,targetBps=500)
+        def official(commit):
+            receipt=dict(goodsId='101',commitId='1234',mallId='1')
+            draft.update(mode='live',state='approved',submission=receipt,
+                         report=dict(receipt,state='approved',commitId=commit),launchBlocks=[])
+            with closing(sqlite3.connect(self.root/self.k/ops.FILE)) as db,db:
+                ops._put(db,1,'draft',draft)
+        catalog=dict(opportunities=[dict(goodsId=g) for g in ('101','202')])
+        with patch.object(ops,'_analysis',return_value=catalog):
+            stale=request('202')
+            official('1234')
+            with self.assertRaisesRegex(ops.Invalid,'审核回执'):
+                self.call('approve',id=stale['id'])
+            self.call('reject',id=stale['id'],reason='旧页面申请')
+            with self.assertRaisesRegex(ops.Invalid,'审核回执'):
+                request('202')
+            accepted=request('101')
+            official('5678')
+            with self.assertRaisesRegex(ops.Invalid,'审核回执'):
+                self.call('approve',id=accepted['id'])
+            self.assertEqual(ops.dashboard(self.root,'team1',self.k,view='tasks')['budget']['reserved'],0)
+            official('1234')
+            self.assertEqual(self.call('approve',id=accepted['id'])['state'],'approved')
+            self.assertEqual(ops.dashboard(self.root,'team1',self.k,view='tasks')['budget']['reserved'],800)
+
     def test_generated_fractional_title_roundtrips_through_preview(self):
         today=launch.stamp()[:10]
         stock=[[today,'1',key,'白砂糖',spec,'在售',5,1600,1400,0]

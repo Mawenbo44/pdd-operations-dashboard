@@ -73,21 +73,35 @@ def create_app():
                     (actor.workspace,))
         return [Shop(**dict(row)) for row in rows]
 
-    @app.get("/api/v1/shops/{shop_id}/coverage")
-    def coverage(shop_id: str, day: date,
-                 actor: Actor = Depends(auth.require("coverage:read"))) -> Report:
+    def registered_mall(shop_id: str, actor: Actor) -> str:
         rows = read(registry, "SELECT mall,status FROM accounts WHERE workspace=? AND id=?",
                     (actor.workspace, shop_id))
-        if not ID.fullmatch(shop_id) or not rows:
+        if not ID.fullmatch(shop_id) or len(rows) != 1:
             raise HTTPException(404, "shop_not_found")
         mall, status = rows[0]
-        if status != "ready" or not re.fullmatch("[1-9][0-9]*", mall or ""):
+        if status != "ready" or not isinstance(mall, str) or not re.fullmatch("[1-9][0-9]*", mall):
             raise HTTPException(409, "shop_not_ready")
+        return mall
+
+    @app.get("/api/v1/shops/{shop_id}/coverage")
+    def coverage(shop_id: str, day: list[str] = Query(..., min_length=1, max_length=1),
+                 actor: Actor = Depends(auth.require("coverage:read"))) -> Report:
+        # A business day is an exact calendar label. Do not coerce timestamps
+        # or silently pick the last of several query values.
+        try:
+            business_day = date.fromisoformat(day[0])
+        except ValueError:
+            raise HTTPException(422, "invalid_request") from None
+        if business_day.isoformat() != day[0]:
+            raise HTTPException(422, "invalid_request")
+        mall = registered_mall(shop_id, actor)
         path = root / shop_id / "pdd.db"
         if path.resolve() != path:
             raise HTTPException(503, "data_unavailable")
         sources = read(path, """SELECT kind,status,row_count,updated_at FROM detail_coverage
-                               WHERE mall_id=? AND day=? ORDER BY kind""", (mall, day.isoformat()))
-        return Report(shop_id=shop_id, day=day, sources=[Coverage(**dict(row)) for row in sources])
+                               WHERE mall_id=? AND day=? ORDER BY kind""", (mall, day[0]))
+        if registered_mall(shop_id, actor) != mall:
+            raise HTTPException(409, "shop_not_ready")
+        return Report(shop_id=shop_id, day=business_day, sources=[Coverage(**dict(row)) for row in sources])
 
     return app

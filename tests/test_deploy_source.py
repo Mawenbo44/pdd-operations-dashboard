@@ -257,6 +257,38 @@ class SourceFiles(unittest.TestCase):
             self.assertEqual(self.depths, ['--depth=4'] * count)
             previous = tip
 
+    def test_deferral_rollback_and_next_candidate_keep_registered_cache(self):
+        pack = self.seed()
+        self.add('work/desk.js', b'candidate')
+        candidate = self.revision(self.base)
+        for index in range(3):
+            source.fetch(candidate, self.root / f'deferred{index}', self.base)
+        self.add('work/desk.js', b'next')
+        following = self.revision(candidate)
+        source.fetch(following, self.dest, self.base)
+        self.assertEqual(self.depths, ['--depth=4'] * 4)
+        self.assertEqual((self.dest/'work/desk.js').read_bytes(), b'next')
+        self.assertEqual({p.name for p in pack.parent.iterdir()},
+                         {source.CACHE_FILE, source.REGISTERED_FILE})
+        # A protected file change must still be rejected after falling back to slot two.
+        self.add('deploy/systemd/changed.service')
+        with self.assertRaises(source.ReleaseError):
+            source.fetch(self.revision(following), self.root/'blocked', self.base)
+        self.assertEqual(self.depths[-1], '--depth=4')
+
+    def test_cold_cache_tracks_first_unpublished_candidate_and_previous_revision(self):
+        cache = self.root/'cache'
+        cache.mkdir(mode=0o700)
+        with patch.dict(os.environ, PDD_RELEASE_CACHE=str(cache)):
+            candidate = self.revision(self.base)
+            source.fetch(candidate, self.dest, self.base)
+            source.fetch(candidate, self.root/'repeat', self.base)
+            self.assertEqual(self.depths, ['--depth=256', '--depth=4'])
+            for name in (source.CACHE_FILE, source.REGISTERED_FILE):
+                (cache/name).write_bytes(b'broken')
+            source.fetch(candidate, self.root/'retry', self.base)
+            self.assertEqual(self.depths[-1], '--depth=256')
+
     def test_distant_and_unrelated_revisions_use_normal_ancestry_limit(self):
         self.seed()
         tip = self.base
@@ -286,10 +318,12 @@ class SourceFiles(unittest.TestCase):
         self.add('work/desk.js', b'new')
         next_commit = self.revision(self.base)
         for i, damaged in enumerate([b'', b'junk', data[:-1], data[:-8] + b'01234567']):
+            (pack.parent/source.REGISTERED_FILE).unlink(missing_ok=True)
             pack.write_bytes(damaged)
             dest = self.root / f'candidate{i}'
             source.fetch(next_commit, dest, self.base)
             self.assertEqual((dest / 'work/desk.js').read_bytes(), b'new')
+        (pack.parent/source.REGISTERED_FILE).unlink()
         # A complete, well-formed pack for a different revision is also a miss.
         source.fetch(next_commit, self.dest, self.base)
         self.assertEqual(self.depths, ['--depth=256'] * 5)

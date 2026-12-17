@@ -163,9 +163,11 @@ def _mms_call(cdp, path, body):
     return resp
 
 
-def collect_goods(cdp, shop=None):
+def collect_goods(cdp, shop=None, *, expected=None):
     """分页拉全量在售商品，逐页过熔断器（店维度独立）+ 页间礼貌间隔。"""
+    from store import explicit_mall_ids
     all_goods, page, total = [], 1, None
+    observed = set()
     seen = set()
     incomplete = {"reason":"incomplete_catalog","action":{"type":"notify_user",
                   "message":"商品页数、总数或商品编号不一致，保留上次完整快照"}}
@@ -180,6 +182,15 @@ def collect_goods(cdp, shop=None):
         lst = r.get("goods_list")
         if not isinstance(lst,list) or len(lst)>50:
             return None, incomplete
+        try:
+            observed.update(explicit_mall_ids([resp,r,*lst]))
+            if observed:
+                if len(observed)!=1 or (expected is not None and str(expected) not in observed):
+                    raise ValueError("mall_id_mismatch")
+                resolve_mall_id(cdp,lst,next(iter(observed)))
+        except ValueError:
+            return None, {"reason":"mall_id_mismatch","action":{"type":"notify_user",
+                          "message":"商品响应店铺不符，已停止入库"}}
         count = r.get("total")
         if isinstance(count,str) and count.isdecimal() and len(count)<=10:
             count=int(count)
@@ -199,6 +210,16 @@ def collect_goods(cdp, shop=None):
         page += 1
         time.sleep(INTER_CALL_SLEEP)
     return None, incomplete
+
+
+def checked_items(cdp, mall_id, goods, response, key):
+    from store import explicit_mall_ids
+    data = response.get("result") if isinstance(response.get("result"), dict) else response
+    rows = data.get(key) if isinstance(data.get(key), list) else []
+    if explicit_mall_ids([response,data,*rows]) - {str(mall_id)}:
+        raise ValueError("mall_id_mismatch")
+    resolve_mall_id(cdp,goods,mall_id)
+    return rows
 
 
 def pass_id_hours_left(cdp):
@@ -257,7 +278,7 @@ def main():
         cdp.eval("1")  # Runtime 预热
         pid_hours = pass_id_hours_left(cdp)  # 登录保鲜：短票剩多久
         # 1) 商品（主数据，必需）
-        goods, err = collect_goods(cdp, shop=shop_name)
+        goods, err = collect_goods(cdp, shop=shop_name, expected=(shop or {}).get('mall_id'))
         if err:
             print(json.dumps({"ok": False, "stage": "goods", **err}, ensure_ascii=False))
             sys.exit(3)
@@ -280,8 +301,7 @@ def main():
                                                  {"queryType": 2, "queryDate": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date().isoformat()}),
                                validate=R.v_has_keys("dayList"), shop=shop_name)
         if ok:
-            _r = resp.get("result") if isinstance(resp.get("result"), dict) else resp
-            day_list = _r["dayList"] if isinstance(_r.get("dayList"),list) else []
+            day_list = checked_items(cdp,mall_id,goods,resp,"dayList")
 
         # 3) 商品改动事件（增强，1 次调用，失败不阻塞）
         commit_list = []
@@ -291,8 +311,13 @@ def main():
                                                  {"check_status": 2, "start": 0, "length": 50}),
                                validate=R.v_has_keys("list"), shop=shop_name)
         if ok:
-            _r = resp.get("result") if isinstance(resp.get("result"), dict) else resp
-            commit_list = _r.get("list") or []
+            commit_list = checked_items(cdp,mall_id,goods,resp,"list")
+    except ValueError as exc:
+        if str(exc) not in ("mall_id_mismatch","missing_or_conflicting_mall_id"):
+            raise
+        print(json.dumps({"ok":False,"shop":shop_name,"stage":"identity","reason":str(exc),
+                          "action":{"type":"notify_user","message":"采集响应店铺不符，已停止入库"}}, ensure_ascii=False))
+        sys.exit(3)
     finally:
         cdp.close()
         if launched and shutdown_after:

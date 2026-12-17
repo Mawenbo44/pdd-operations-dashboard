@@ -29,13 +29,22 @@ HOST=f'127.0.0.1:{PORT}'
 LOCK = threading.Lock()
 STATUS = REPORT.with_name('sync-status.json')
 state = {'busy': False, 'message': '', 'revision': 0, 'ok':None}
-if STATUS.is_file():
-    try:
-        state.update(json.loads(STATUS.read_text(encoding='utf8')))
-    except (OSError,ValueError):
-        pass
-    if state['busy']:
-        state.update(busy=False,ok=False,message='上次更新中断，请重新同步')
+
+
+def resume():
+    # Called only after the listening port is owned by this process.
+    if PRIMARY:
+        account_manager.init()
+        return
+    if STATUS.is_file():
+        try:
+            account_manager.recover_interrupted(STATUS.parent)
+            previous=json.loads(STATUS.read_text(encoding='utf8'))
+            if isinstance(previous,dict):
+                state.update(previous)
+        except (OSError,sqlite3.Error,ValueError):
+            print('上次同步状态暂不可用，请核对店铺任务',file=sys.stderr)
+
 
 def persist():
     if not PRIMARY:
@@ -72,9 +81,10 @@ def run_stage(args):
             raise
         if code:raise subprocess.CalledProcessError(code,command)
 
-def sync(full,only_today=False):
+def sync(full,only_today=False,*,locked=False):
+    from contextlib import nullcontext
     try:
-        with account_manager.account_operation(os.getenv('PDD_ACCOUNT_DIR')):
+        with nullcontext() if locked else account_manager.account_operation(os.getenv('PDD_ACCOUNT_DIR')):
             if not PRIMARY and account_manager.get(os.environ['PDD_ACCOUNT_ID'])['status']!='ready':
                 raise ValueError('店铺无法同步，请返回店铺列表')
             sync_stages(full,only_today)
@@ -258,8 +268,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def registered(self):
         if PRIMARY:return True
-        try:account_manager.get(os.environ['PDD_ACCOUNT_ID'])
-        except ValueError:return False
+        try:account_manager.process_mall()
+        except (ValueError,OSError,sqlite3.Error):return False
+        if not os.environ.get('PDD_ACCOUNT_ID'):return False
         return True
 
     def do_GET(self):
@@ -270,7 +281,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/accounts/data' and PRIMARY:return self.reply(200,json.dumps(account_manager.listing()).encode(),'application/json')
         if self.path=='/' and PRIMARY and not COPY.exists():
             self.send_response(303);self.send_header('Location','/accounts');self.end_headers();return
-        if self.path=='/': return self.reply(200,COPY.read_bytes(),'text/html; charset=utf-8')
+        if self.path=='/':
+            if PRIMARY:
+                return self.reply(200,COPY.read_bytes(),'text/html; charset=utf-8')
+            try:
+                import dashboard_details
+                mid=account_manager.process_mall()
+                data=dashboard_details.read_single(COPY,mid)
+                if account_manager.process_mall()!=mid:
+                    raise ValueError('店铺身份变化')
+                return self.reply(200,data.encode(),'text/html; charset=utf-8')
+            except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
+                return self.reply(409,'店铺与报表待核，请重新同步'.encode(),'text/plain; charset=utf-8')
         if self.path=='/today': return self.reply(200,account_page('today'),'text/html; charset=utf-8')
         if self.path in ('/today/data','/profit/data'):
             try:
@@ -279,10 +301,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif PRIMARY:
                     data=profit_store.data()
                 else:
-                    account=account_manager.get(os.environ['PDD_ACCOUNT_ID'])
-                    if account['status']!='ready' or not account['mall']:
-                        raise ValueError('店铺未就绪')
-                    data=profit_store.data(expected_mid=account['mall'])
+                    data=profit_store.data(expected_mid=account_manager.process_mall())
                 return self.reply(200,json.dumps(data,ensure_ascii=False,allow_nan=False).encode(),'application/json; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):
                 return self.reply(409,json.dumps({'error':'数据或店铺身份待核，请重新同步'}).encode(),'application/json')
@@ -295,6 +314,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,body,'application/json')
         self.send_error(404)
     def do_POST(self):
+        try:
+            with account_manager.writing():
+                return self.submit()
+        except account_manager.MaintenanceBusy as exc:
+            return self.reply(503,json.dumps({'error':str(exc)}).encode(),'application/json')
+
+    def submit(self):
         if not self.registered():return self.send_error(410)
         if self.path not in ('/sync','/sync/full','/sync/repair','/sync/review','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
             return self.send_error(403)
@@ -335,12 +361,26 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if state['busy']:
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
+            mode={'/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
+            only_today=self.path=='/sync/today'
+            def accepted():
+                # Wait for the request thread to publish the accepted state.
+                with LOCK:
+                    pass
+                sync(mode,only_today,locked=True)
+            try:
+                account_manager.start_task(accepted,store=os.getenv('PDD_ACCOUNT_DIR'))
+            except account_manager.MaintenanceBusy:
+                raise
+            except ValueError as exc:
+                return self.reply(409,json.dumps({'error':str(exc)}).encode(),'application/json')
+            except (OSError,RuntimeError):
+                return self.reply(503,json.dumps({'error':'无法启动同步'}).encode(),'application/json')
             state.update(busy=True,message='正在连接店铺',ok=None,failed=[],waiting=False)
             persist()
-            mode={'/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
-            threading.Thread(target=sync,args=(mode,self.path=='/sync/today'),daemon=True).start()
         self.reply(202,b'{}','application/json')
 
 if __name__=='__main__':
-    if PRIMARY:account_manager.init()
-    ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()
+    with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as server:
+        resume()
+        server.serve_forever()

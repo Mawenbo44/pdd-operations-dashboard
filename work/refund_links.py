@@ -142,6 +142,7 @@ def reconcile(cases,bills,verified):
     is possible even when the case itself reports zero returned coupons.
     """
     from business_ledger import is_shipping_compensation
+    from marketing_subsidies import coupon_kind
     orders=defaultdict(list)
     debits=defaultdict(list)
     coupons=defaultdict(list)
@@ -176,7 +177,9 @@ def reconcile(cases,bills,verified):
             continue
         if (any(type(b['amount']) is not int or b['amount']>=0 for b in rows+vouchers)
                 or any(b['detail']!='退款' for b in rows)
-                or any(b['kind']!='优惠券结算' for b in vouchers)):
+                or any(not coupon_kind(b['amount'],b['kind'],b['detail'],
+                                       b['description'] if 'description' in b.keys() else None)
+                       for b in vouchers)):
             reject('退款或退券存在冲回或类型异常，待核')
             continue
         if any(type(r['amount']) is not int or r['amount']<=0 or

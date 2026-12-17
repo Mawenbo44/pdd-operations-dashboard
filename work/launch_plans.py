@@ -17,6 +17,7 @@ from decisions import cash
 
 BPS = product.BPS
 UNITS = {'斤':500, '公斤':1000, '件':1}
+SIZE_VERSION = 2
 LABELS = dict(shipping='运费', pack='包装费', risk='售后及其他预留', feeBps='平台费率', promo='商家优惠')
 # Different test sizes and fractions of available headroom are planning constraints, never forecasts.
 MODES = (
@@ -77,14 +78,20 @@ def _qty(sig,unit):
 def _fixed_quantity(p):
     """An explicit weight is a constraint, even when no local SKU matches."""
     name=evidence._text(p['name'])
-    if re.search(r'[零〇一二两三四五六七八九十百半](?:公斤|千克|斤|克)',name):
-        raise ValueError('请用阿拉伯数字和计量单位标注品名中的净重')
+    if re.search(r'[零〇一二两三四五六七八九十百半](?:公斤|千克|斤|克|'+evidence.PACK+')',name):
+        raise ValueError('请用阿拉伯数字和计量单位标注品名中的净重或件数')
     grams,count,unit,ambiguous=evidence._size(name)
     if not (evidence.WEIGHT.search(name) or evidence.COUNT.search(name) or
             re.search(r'\d(?:公斤|千克|kg|斤|克|g)',name)):
         return None
-    if ambiguous or ('+' in name and len(evidence.WEIGHT.findall(name))>1):
+    if ambiguous:
         raise ValueError('商品名称中的规格不明确，请只保留一个净重或使用明确的组合装乘数')
+    # Do not silently drop a second quantity in an unsupported packing unit.
+    remainder=evidence.WEIGHT.sub('净重',name)
+    remainder=evidence.COUNT.sub('包装',evidence.SPLIT.sub('包装',remainder))
+    remainder=re.sub(r'(?:[x×*]\d+|\d+[x×*])','',remainder)
+    if re.search(r'\d',remainder):
+        raise ValueError('品名中还有无法核实的数量，请单独标明整份净重或件数')
     fixed=_qty(dict(grams=grams,count=count,unit=unit,ambiguous=False),p['unit'])
     if not fixed:
         raise ValueError('品名规格无法按当前采购单位精确换算，请核对整克净重或件数与采购单位')
@@ -135,6 +142,8 @@ def _observations(folder,mid,today,p,memory):
         return family in evidence._text(title)
     explicit=_fixed_quantity(p)
     own=[v for v in facts.catalog(stock) if related(v['title'])]
+    if any(v['specConflict'] for v in own):
+        gaps.append('部分历史成交规格缺失或与当前目录不同，未计入当前规格销量和付费推荐。')
     known={r['goodsId'] for r in own}
     verdicts=_latest_feedback(memory,known,today)
     offers=defaultdict(lambda:dict(own=[],buyer=[],sold=0,seen=False,stopped=0,adEvidence=False,
@@ -487,4 +496,5 @@ def build(folder,mid,raw,memory=None):
         decision='暂缓投放。先验证同规格零售价与目标售价的差距，复核成本后再测试。'
     else:
         decision=f"优先小测 {first['sku']}，按单笔结余 {cash(first['net'])} 试算，观察实际退款与推广支出后再放量。"
-    return dict(input=p,market=market,decision=decision,plans=plans,gaps=gaps,asOf=str(today))
+    return dict(input=p,market=market,decision=decision,plans=plans,gaps=gaps,asOf=str(today),
+                sizeVersion=SIZE_VERSION)

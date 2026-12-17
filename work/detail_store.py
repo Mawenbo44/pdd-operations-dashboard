@@ -8,6 +8,11 @@ import os
 from pathlib import Path
 import sqlite3
 
+if __package__:
+    from .source_identity import matches_mall, verify_mall
+else:
+    from source_identity import matches_mall, verify_mall
+
 ROOT = Path(__file__).resolve().parent.parent
 DB = Path(os.environ.get('PDD_DB_PATH', ROOT / 'work/live-data/pdd.db'))
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -101,11 +106,12 @@ def normalize(kind, row):
     return result
 
 
-def _unique(kind, rows):
+def _unique(kind, rows, mid):
     if kind not in KINDS:
         raise ValueError('Unknown detail kind')
     unique = {}
     for item in rows:
+        verify_mall(item,mid)
         row = normalize(kind, item)
         key = tuple(row[k] for k in KEYS[kind])
         if key in unique and row != unique[key]:
@@ -121,7 +127,13 @@ def _write(c, kind, mid, rows, source, stamp, preserve_missing=False):
         for f in fields if f != 'mall_id' and f not in KEYS[kind])
     sql = (f'INSERT INTO detail_{kind} ({",".join(fields)}) VALUES ({",".join("?" for _ in fields)}) '
            f'ON CONFLICT(mall_id,{",".join(KEYS[kind])}) DO UPDATE SET {changes}')
-    c.executemany(sql, ((mid, *(r[f] for f in FIELDS[kind]), source, stamp) for r in rows))
+    if preserve_missing and kind in ('goods','skus'):
+        # Inventory rows share one observation time. Carrying a known stock or
+        # price forward would incorrectly renew its freshness.
+        sql += ' WHERE ' + ' AND '.join(
+            f'(excluded.{f} IS NOT NULL OR detail_{kind}.{f} IS NULL)'
+            for f in FIELDS[kind] if f in NUMBERS)
+    return c.executemany(sql, ((mid, *(r[f] for f in FIELDS[kind]), source, stamp) for r in rows)).rowcount
 
 
 def _coverage(c, mid, kind, day, status, count, message, stamp):
@@ -161,23 +173,25 @@ def save_rows(c, kind, mid, rows, source, scope, replace=False, status='complete
     if snapshot_day is not None:
         if kind != 'promotion' or status != 'complete':
             raise ValueError('Invalid promotion snapshot day')
-        rows = _unique(kind, rows)
+        rows = _unique(kind, rows, mid)
         if not save_promotion_day(c,mid,dt.date.fromisoformat(snapshot_day),rows,source):
             raise ValueError('推广消耗不完整')
         return len(rows)
-    rows = _unique(kind, rows)
+    rows = _unique(kind, rows, mid)
     stamp = now()
     with c:
         if replace:
             if kind not in ('goods', 'skus') or not rows or status != 'complete':
                 raise ValueError('不能用未核实的列表替换店铺数据')
             c.execute(f'DELETE FROM detail_{kind} WHERE mall_id=?', (mid,))
-        _write(c, kind, mid, rows, source, stamp, preserve_missing=not replace)
+        saved = _write(c, kind, mid, rows, source, stamp, preserve_missing=not replace)
+        if saved != len(rows):
+            status, message = 'partial', '缺少库存或价格等字段，保留原记录及采集时间'
         if kind == 'promotion':
             for day in {r['date'] for r in rows}:
                 _coverage(c,mid,kind,day,'imported',None,'仅导入部分推广数据，待重新对账',stamp)
-        _run(c,mid,kind,status,len(rows),scope,message)
-    return len(rows)
+        _run(c,mid,kind,status,saved,scope,message)
+    return saved
 
 
 def record_failure(c, mid, kind, message, scope='', status='failed',row_count=None):
@@ -187,24 +201,36 @@ def record_failure(c, mid, kind, message, scope='', status='failed',row_count=No
 def save_catalog(c, mid, goods, skus, complete, source, scope):
     """Commit both halves of an inventory snapshot, or roll them both back."""
     mid = mall_id(mid)
-    goods, skus = _unique('goods',goods), _unique('skus',skus)
+    goods, skus = _unique('goods',goods,mid), _unique('skus',skus,mid)
     ids = {r['goods_id'] for r in goods}
     parents = {r['goods_id'] for r in skus}
     if parents - ids:
         raise ValueError('SKU 关联的商品不在本次清单中')
-    complete = complete and ids == parents
+    complete = (complete and ids == parents and all(r['is_onsale'] is not None for r in goods)
+                and all(r['quantity'] is not None for r in skus))
     stamp = now()
+    catalog = (('goods', goods), ('skus', skus))
     with c:
         if not goods and c.execute('''SELECT 1 FROM detail_goods WHERE mall_id=?
                                       UNION ALL SELECT 1 FROM detail_skus WHERE mall_id=? LIMIT 1''',
                                     (mid,mid)).fetchone():
             complete = False
-        for kind, rows in (('goods', goods), ('skus', skus)):
+        saved = {}
+        for kind, rows in catalog:
+            saved[kind] = _write(c,kind,mid,rows,source,stamp,preserve_missing=True)
+            if saved[kind] != len(rows):
+                complete = False
+        for kind, rows in catalog:
             if complete:
-                c.execute(f'DELETE FROM detail_{kind} WHERE mall_id=?',(mid,))
-            _write(c,kind,mid,rows,source,stamp,preserve_missing=not complete)
-            _run(c,mid,kind,'complete' if complete else 'partial',len(rows),scope,
-                 '' if complete else '商品或规格列表不完整，保留未返回的历史记录')
+                # Only a fully validated pair of lists can retire absent keys.
+                keys = KEYS[kind]
+                seen = {tuple(r[k] for k in keys) for r in rows}
+                stale = [tuple(r) for r in c.execute(
+                    f'SELECT {",".join(keys)} FROM detail_{kind} WHERE mall_id=?',(mid,)) if tuple(r) not in seen]
+                where = ' AND '.join(f'{k}=?' for k in keys)
+                c.executemany(f'DELETE FROM detail_{kind} WHERE mall_id=? AND {where}',((mid,*r) for r in stale))
+            _run(c,mid,kind,'complete' if complete else 'partial',saved[kind],scope,
+                 '' if complete else '商品或规格字段不完整，保留历史记录及原采集时间')
     return complete
 
 
@@ -212,7 +238,7 @@ def save_promotion_day(c, mid, day, rows, source):
     """Replace one paginated day, including an explicitly verified zero-ad day."""
     mid = mall_id(mid)
     date = day.isoformat()
-    rows = _unique('promotion', rows)
+    rows = _unique('promotion', rows, mid)
     if any(row['date'] != date for row in rows):
         raise ValueError('推广日期不一致')
     if any(not _number(row['spend_yuan'], 100) for row in rows):
@@ -296,7 +322,7 @@ def migrate_coverage(c):
         except (TypeError, ValueError):
             continue
         if (isinstance(row,dict) and row.get('stateDate')==day and
-                all(row.get(k) is None or str(row[k])==str(mid) for k in ('mallId','mall_id')) and
+                matches_mall(row,mid) and
                 all(_number(row.get(k),scale) for k,scale in DAILY_REQUIRED.items())):
             c.execute(insert,(mid,'daily',day,1,stamp))
 
@@ -330,8 +356,7 @@ def save_daily(c, mid, rows):
             day = dt.date.fromisoformat(row['stateDate']).isoformat()
             if day in states:
                 raise ValueError('日报同一日期重复，保留上次数据')
-            if any(row.get(k) is not None and str(row[k]) != str(mid) for k in ('mallId','mall_id')):
-                raise ValueError('日报店铺不一致')
+            verify_mall(row,mid)
             unknown = [key for key,scale in DAILY_REQUIRED.items() if not _number(row.get(key),scale)]
             states[day] = 'partial' if unknown else 'complete'
             previous = {}
@@ -343,7 +368,7 @@ def save_daily(c, mid, rows):
                         previous = json.loads(existing[0])
                     except (TypeError,ValueError):
                         previous = {}
-                    if not isinstance(previous,dict):
+                    if not matches_mall(previous,mid) or previous.get("stateDate",day)!=day:
                         previous = {}
             # A blank intraday row must not hide the next day's known payments
             # while refunds are still pending. Enrich partial rows, but never
@@ -387,7 +412,7 @@ def pending_days(c, mid, kind, start, end, backfill_days, *, gaps_only=False):
         except (ValueError,TypeError):
             continue
         if (isinstance(row,dict) and row.get('stateDate')==day
-                and all(row.get(k) is None or str(row[k])==str(mid) for k in ('mallId','mall_id'))
+                and matches_mall(row,mid)
                 and all(_number(row.get(k),scale) for k,scale in DAILY_REQUIRED.items())):
             days.discard(parsed)
     return days

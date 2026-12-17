@@ -328,7 +328,9 @@ function shopRow(row){
  box.querySelector('.status').textContent=row.status==='ready'?'已绑定':row.status==='binding'?'绑定中':row.status==='retry'?'待重试':'待核';
  return box;
 }
-window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
+function retireAccount(){document.body.replaceChildren();location.replace('/desk')}
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')retireAccount()});
+try{new BroadcastChannel('desk-account-changed').onmessage=retireAccount}catch{}
 window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 const $=id=>document.getElementById(id);
 let adding=false,busy=false,watched='',enlarged=true,previous='',binding=false;

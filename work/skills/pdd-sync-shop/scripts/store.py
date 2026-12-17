@@ -167,7 +167,26 @@ def ensure_schema():
     # ClickHouse 模式：表由 schema.sql 建（企业部署步骤），此处不自动建
 
 
+def explicit_mall_ids(rows):
+    """The standalone collector also runs outside the dashboard package."""
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("missing_or_conflicting_mall_id")
+        ids.update(str(row[k]).strip() for k in ("mall_id","mallId","店铺ID","店铺id") if k in row)
+        for sku in row.get("sku_list") or ():
+            if not isinstance(sku, dict):
+                raise ValueError("missing_or_conflicting_mall_id")
+            ids.update(str(sku[k]).strip() for k in ("mall_id","mallId","店铺ID","店铺id") if k in sku)
+    return ids
+
+
 def insert_snapshot(doc: dict) -> dict:
+    mid = str(doc.get("mall_id"))
+    if not mid.isdecimal() or int(mid)<=0 or explicit_mall_ids(
+            [doc, *(doc.get("goods") or ()), *(doc.get("day_list") or ()),
+             *(doc.get("commit_list") or ())]) != {mid}:
+        raise ValueError("mall_id_mismatch")
     collected_at, goods_rows, sku_rows = rows_from_doc(doc)
     if backend() == "sqlite":
         with closing(_sq()) as c, c:
@@ -374,6 +393,8 @@ def known_malls() -> list:
 def insert_commit_events(mall_id: int, commit_list: list) -> int:
     """commit_list = glide query/commit/list 的 result.list；按 commit id 去重。
     注意：commit 是“编辑”事件，不含价格数值、也不区分改价/改标题，仅作“动过”标记用。"""
+    if explicit_mall_ids(commit_list or ()) - {str(mall_id)}:
+        raise ValueError("mall_id_mismatch")
     rows = [{"id": c.get("id"), "mall_id": mall_id, "goods_id": c.get("goods_id"),
              "submit_time": c.get("submit_time") or c.get("updated_at") or 0,
              "owner": c.get("owner_name") or ""}

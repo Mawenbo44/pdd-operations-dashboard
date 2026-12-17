@@ -9,6 +9,7 @@ from profit_calc import count,yuan
 from detail_store import verified_promotion_days
 from refund_links import reconcile as refund_links,order_vouchers
 from payment_reconciliation import matches as payment_matches,read_checked
+from source_identity import matches_mall
 
 
 AD_REVIEW_PENDING='推广账户已采，待 11:35 复核'
@@ -111,11 +112,14 @@ def report(folder,mid,label,*,refund_facts=False):
             raise ValueError('店铺身份不符')
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as source:
             import service_expenses
+            from incremental_profit import read_cache
+            cache=read_cache(folder,mid)
             return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
-                         read_checked(folder,mid,db),refund_facts=refund_facts)
+                         read_checked(folder,mid,db,cache),refund_facts=refund_facts,
+                         cached_bills=(cache or {}).get('bills',{}))
 
 
-def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False):
+def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
     from receivable_check import refund_totals,review_due,receipt_evidence,missing_success,UNVERIFIED
@@ -179,7 +183,13 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
     from trade_proof import derive
     proof=derive(db,db,mid)
     checked={r['sn']:r for r in rows('order_recheck')} if 'order_recheck' in tables else {}
+    from business_ledger import bill_conflicts
+    all_bills=list(rows('bills'))
     scopes=coverage(db,mid)
+    conflicts_in_bills=bill_conflicts(all_bills,cached_bills or {},
+        {d for d,t in scopes['bills'].items() if d<hi and t[:10]>d})
+    for d in conflicts_in_bills:
+        scopes['bills'].pop(d,None)
     def complete(k,d):
         return d in scopes[k] and scopes[k][d][:10]>d
     sources={r['source']:r for r in rows('source_state')}
@@ -210,7 +220,6 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
     refunds=defaultdict(list)
     by_sn=defaultdict(list)
     bill_count=Counter()
-    all_bills=list(rows('bills'))
     # Reuse the shop's ledger already needed for cross-day refund matching.
     # Only retain older receipts for orders relevant to the visible window.
     visible={b['sn'] for b in all_bills if lo<=b['day']<=hi and b['sn']
@@ -220,7 +229,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
         if d>hi:continue
         if d<lo and sn not in visible and not (parts.get(sn) and (parts[sn][0]['day'] or '')>=lo):continue
         cat=category(r['kind'],r['detail'],r['description'] or '')
-        if sn and cat in ('订单回款','优惠券补贴'):by_sn[sn].append((d,cat,r['amount'],r['bid']))
+        if sn and cat in ('订单回款','优惠券补贴'):
+            by_sn[sn].append((d,cat,r['amount'],r['bid'],r['description']))
         if d<lo:continue
         bill_count[d]+=1
         if cat=='未分类' and r['kind']=='服务消费':
@@ -339,7 +349,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
         delta=total-received if verified and received is not None else None
         note=issue or ('一致' if delta==0 else '入账差异')
         if any(x[0]<lo for x in entries):note+='，含窗口前回款'
-        for d,cat,amount,bid in entries:
+        for d,cat,amount,bid,_ in entries:
             if d>=lo:
                 receipts.append([d,sn,sale,cat,amount,bid,total if verified else None,received,delta,note])
     for sn,lines in parts.items():
@@ -461,7 +471,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
     raw_ref={}
     for d,v in query('select state_date,payload from detail_daily where mall_id=?'):
         raw=json.loads(v)
-        if isinstance(raw,dict) and raw.get('stateDate',d)==d:
+        if matches_mall(raw,mid) and raw.get('stateDate',d)==d:
             raw_ref[d]=raw
     for day,item in proof.items():
         rawday=raw_ref[day]
@@ -538,6 +548,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False)
         else:note='金额相符'
         if diff!=0:missing[d].append(note)
         if d==hi:missing[d].append('当日未结')
+        if d in conflicts_in_bills:missing[d].append('增量与资金流水不一致')
         ads.append([d,debit,a['cash'] if final else None,a['credit'] if final else None,promo,diff,note,listing,debit-listing if debit is not None and listing is not None else None])
         day={} if d in premature and d<hi else raw.get(d,{})
         paid=count(day.get('payOrdrCnt'))

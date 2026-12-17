@@ -52,7 +52,7 @@ def _conflicting_skus(path, mid, info, tables):
     """A shop income tie-out alone does not verify which SKU and quantity were sold."""
     dates = {d['day'] for d in info.get('days', []) if d.get('available', {}).get('dealEvidence')}
     if not dates:
-        return set()
+        return set(), {}
     expected, conflicts = {}, set()
     for r in tables['items']['rows']:
         if r[0] not in dates:
@@ -60,18 +60,22 @@ def _conflicting_skus(path, mid, info, tables):
         if r[1] in expected:
             conflicts.update((r[0], expected[r[1]][0]))
         expected[r[1]] = (r[0], str(r[2]), str(r[3]), r[6], r[10])
+    sale_specs = {}
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-        for sn, day, gid, sku, qty, income in db.execute("""
-                select sn,day,goods_id,sku,qty,income from p_sale
+        for sn, day, gid, sku, qty, income, title, spec in db.execute("""
+                select sn,day,goods_id,sku,qty,income,goods,spec from p_sale
                 where mid=? and day between ? and ?""", (mid, min(dates), max(dates))):
             if day in dates:
+                # Display names can be replaced by the latest catalog title.
+                # Preserve each sale's original facts for eligibility checks.
+                sale_specs[sn] = (title, spec)
                 original = expected.pop(sn, None)
                 if not original or original != (day, str(gid), str(sku), qty, income):
                     conflicts.add(day)
                     if original:
                         conflicts.add(original[0])
     conflicts.update(item[0] for item in expected.values())
-    return conflicts
+    return conflicts, sale_specs
 
 
 def _read(folder, mid):
@@ -97,7 +101,8 @@ def _read(folder, mid):
         try:
             info = merchant_console.fetch(folder, mid, '', 'summary')
             tables = merchant_console.fetch(folder, mid, '', 'items')
-            conflicts = _conflicting_skus(path, mid, info, tables)
+            conflicts, sale_specs = _conflicting_skus(path, mid, info, tables)
+            tables = dict(tables, saleSpecs=sale_specs)
             conflicts.update(d['day'] for d in info['days'] if d.get('available',{}).get('dealConflict'))
             if conflicts:
                 # Never mutate the console cache when narrowing eligibility for a product analysis.
@@ -121,6 +126,7 @@ class _Facts:
         days = {d['day']: d for d in info.get('days', []) if d['day'] < str(today)}
         self.sales, self.spend, self.flow = {}, {}, {}
         self.skus, self.titles = Counter(), {}
+        self.sale_specs = defaultdict(set)
         lines, campaigns = defaultdict(list), defaultdict(list)
         for r in tables.get('items', {}).get('rows', []):
             if r[0] in days:
@@ -140,6 +146,7 @@ class _Facts:
                 for r in rows:
                     gid, sku = str(r[2]), str(r[3])
                     self.skus[day, gid, sku] += r[6]
+                    self.sale_specs[day, gid, sku].add(tables.get('saleSpecs', {}).get(r[1], (r[4], r[5])))
                     self.titles[gid, sku] = (r[4], r[5])
                     grouped[gid].append(r)
                 datesafe = all(av.get(k) for k in ('refunds', 'bills', 'debits'))
@@ -214,9 +221,14 @@ class _Facts:
                             price=None, priceBasis='售价待核', checked=None, state='待核', stock=None,
                             sold30=None, fresh=False))
         for key, row in rows.items():
+            # A reused SKU number does not transfer yesterday's orders to a
+            # different pack. Keep raw history for listing and cohort totals.
+            observed = {pair for d in self.recent for pair in self.sale_specs.get((d, *key), ())}
+            consistent = all(_same_spec(row['title'], row['spec'], title, spec)
+                             for title, spec in observed)
             row.update(sold30Basis=SOLD_BASIS, skuDays=len(self.recent), skuFrom=min(self.recent, default=None),
                        skuTo=max(self.recent, default=None), skuUnits=sum(self.skus[d, key[0], key[1]] for d in self.recent)
-                       if self.recent else None)
+                       if self.recent and consistent else None, specConflict=not consistent)
         return sorted(rows.values(), key=lambda r: (r['state'] != '在售', not r['fresh'],
                       -(r['skuUnits'] or 0), -(r['sold30'] or 0), r['goodsId'], r['sku']))
 
@@ -251,6 +263,8 @@ def _opportunities(facts, catalog):
             metrics[gid] = facts.measure(gid, facts.today-7*DAY, 7)
         m = metrics[gid]
         gaps = list(m['gaps'])
+        if sku['specConflict']:
+            gaps.append('成交时的商品规格与当前目录不符或缺失，暂不按当前规格统计销量。')
         if not sku['fresh']:
             gaps.append('商品与库存快照缺失或超过 7 天')
         if not sku['fresh'] or sku['stock'] is None or sku['state'] == '待核':
@@ -412,7 +426,7 @@ def _text(value):
 
 
 WEIGHT = re.compile(r'(?<![\d.])(\d{1,5}(?:\.\d{1,3})?)(公斤|千克|kg|斤|克|g)(?![a-wyz])')
-PACK = r'(?:袋|包|瓶|盒|箱|罐|提|筒|组|卷|套|件|支|枝|朵|束|个|只|枚)'
+PACK = r'(?:袋|包|瓶|盒|箱|罐|提|筒|组|卷|套|件|支|枝|朵|束|个|只|枚|份|块|片|入)'
 COUNT = re.compile(r'(?<![\d.])(\d{1,4})(?:小|大|独立)?('+PACK+')')
 SPLIT = re.compile(r'(?:分为|分成|分装|分|共计?|合计)(\d{1,4})[^\d]{0,4}?('+PACK+')')
 MASS = {'公斤':1000, '千克':1000, 'kg':1000, '斤':500, '克':1, 'g':1}
@@ -425,9 +439,12 @@ def _size(measure):
     if re.search(r'买\d+送|赠|随机|混装|任选|含包装|毛重|\d[-~至/]\d+(?:公斤|千克|kg|斤|克|g)', measure):
         return None, None, '', True
     weights = list(WEIGHT.finditer(measure))
+    if (any(measure[w.end():].startswith('半') for w in weights)
+            or '+' in measure and (len(weights)>1 or len(COUNT.findall(measure))>1)):
+        return None, None, '', True
     # Do not quote a partial weight. Reject unsupported pack counts and
     # nested multiplications instead of silently using the first factor.
-    if weights and re.search(r'(?:[零〇一二两三四五六七八九十百千万半]|\d{5,}|\d+\.\d+)(?:小|大|独立)?'+PACK, measure):
+    if re.search(r'(?:[零〇一二两三四五六七八九十百千万半]|\d{5,}|\d+\.\d+)(?:小|大|独立)?'+PACK, measure):
         return None, None, '', True
     operators = re.findall(r'[×*]|(?:x|乘以?)(?=\d|[零〇一二两三四五六七八九十百千万半])', measure)
     if len(operators) > 1:
@@ -438,11 +455,15 @@ def _size(measure):
         return None, None, '', True
     count, unit = next(iter(pieces), (None, ''))
     if not weights:
-        return None, count, unit, count == 0
+        return None, count, unit, count == 0 or bool(operators)
     remainder = SPLIT.sub('', WEIGHT.sub('净重', measure))
+    if re.search(r'\d+(?:连|联|组合|整)?装|\d+(?:连|联)'+PACK, remainder):
+        return None, count, unit, True
     if re.search(r'(?:分为|分成|分装|共计?|合计)[零〇一二两三四五六七八九十百千万半\d]', remainder):
         return None, count, unit, True
-    per = re.search(r'(?:每|(?:公斤|千克|kg|斤|克|g)/)('+PACK+')',measure)
+    per = re.search(r'(?:[每单]|(?:公斤|千克|kg|斤|克|g)装?/)(?:小|大|独立)?('+PACK+')',measure)
+    if not per and count and count>1 and ('每' in measure or re.search(r'(公斤|千克|kg|斤|克|g)装?/',measure)):
+        return None, count, unit, True
     if per and unit and (per[1]!=unit or len(weights)!=1):
         return None, count, unit, True
     totals, multipliers = set(), set()
@@ -463,11 +484,26 @@ def _size(measure):
             return None, count, unit, True
         count = n
     elif count and count > 1:
-        if per:
+        # “共10份” specifies only the number of portions. It does not
+        # establish whether a preceding weight is per portion or a total.
+        total = (any(s[0].startswith('分') for s in split)
+                 or re.search(r'总净?重|(?:共计?|合计)(?=\d+(?:\.\d+)?(?:公斤|千克|kg|斤|克|g))',measure))
+        if per and not total:
             grams *= count
-        elif not split and not re.search(r'共计?|总重|合计',measure):
+        elif per or not total:
             return None, count, unit, True
     return grams, 1 if count is None else count, unit, grams <= 0 or count == 0
+
+
+def _same_spec(title, spec, sold_title, sold_spec):
+    """Accept equivalent weight units but preserve pack, grade and variant wording."""
+    if not all(_text(v) for v in (title, spec, sold_title, sold_spec)):
+        return False
+    def canonical(value):
+        return WEIGHT.sub(lambda m: format((Decimal(m[1])*MASS[m[2]]).normalize(), 'f')+'g',
+                          _text(value))
+    return (canonical(title) == canonical(sold_title) and canonical(spec) == canonical(sold_spec)
+            and not _size(_text(spec))[3])
 
 
 def _signature(title, spec):

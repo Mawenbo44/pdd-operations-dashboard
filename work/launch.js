@@ -216,7 +216,7 @@ window.OpsLaunch=(()=>{
   const receipt=goodsId?`<div class="ln-decision">平台审核通过 · 商品 ${esc(goodsId)}
     ${link('https://mobile.yangkeduo.com/goods.html?goods_id='+goodsId,'核对实际在售状态')}</div>`:'';
   const linked=new Set(list(x.tasks).filter(t=>t.launchId===d?.id&&d?.id).map(t=>t.id));
-  const related=trials.filter(t=>linked.has(t.id)||goodsId&&t.goodsId===goodsId);
+  const related=trials.filter(t=>goodsId?t.goodsId===goodsId:linked.has(t.id));
   const others=trials.filter(t=>!related.includes(t));
   const test=trial(x,d,goodsId);
   const previous=d?.replay?card('相似商品 · 30 天回放',stagePanel(d.replay,true)):'';

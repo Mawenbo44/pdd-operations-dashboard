@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 import zipfile
 
-from business_ledger import dates, TZ, stamp, record
+from business_ledger import dates, TZ, stamp, record, check_bill_counts
 from profit_store import cash
 
 
@@ -160,10 +160,12 @@ def read_statement(file,start,end):
 
 def save_statement(db,mid,file,start,end):
     grouped=read_statement(file,start,end)
+    counts={d:len(v) for d,v in grouped.items()}
     existing=defaultdict(list)
     with db:
         db.execute('begin immediate')
-        digest=provenance(db,mid,'bills',start,end,file,sum(map(len,grouped.values())))
+        check_bill_counts(db,mid,start,end,counts)
+        digest=provenance(db,mid,'bills',start,end,file,sum(counts.values()))
         for r in db.execute('select day,bid,sn,amount,kind,detail,description,meta from bills where mid=? and day between ? and ?',
                             (mid,str(start),str(end))):
             day,bid,sn,amount,kind,detail,desc,meta=r
@@ -183,5 +185,5 @@ def save_statement(db,mid,file,start,end):
                 db.execute('insert into bills values(?,?,?,?,?,?,?,?,?)',
                     (mid,ref,day,sn,amount,kind,detail,desc,json.dumps(dict(createdAt=at,source='export',code=code))))
                 added+=1
-        record(db,mid,'bills',{d:len(v) for d,v in grouped.items()})
+        record(db,mid,'bills',counts)
     return added,sum(map(len,existing.values()))

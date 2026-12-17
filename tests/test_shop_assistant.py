@@ -100,6 +100,25 @@ class ShopAssistant(TestCase):
             report.update(shops=[ok,dict(ok,id=missing['id'])],missing=[])
             self.assertIn('同名',ask('那退款呢？','北方店利润多少')['answer'])
 
+    def test_numeric_date_does_not_inherit_page_or_follow_up(self):
+        today=dt.datetime.now(ai.TZ).date()
+        first=today-5*dec.DAY
+        last=today-dec.DAY
+        q=f'{first.year}/{first.month}/{first.day}利润多少'
+        initial=self.ask(q)
+        self.assertEqual((initial['first'],initial['last']),(str(first),str(first)))
+        changed=self.ask(f'那{last.year}-{last.month}-{last.day}呢',context=initial['context'])
+        self.assertEqual((changed['first'],changed['last']),(str(last),str(last)))
+        self.assertEqual(ai.resolve_period('2026/2/28至2026-3-1',today),('2026-02-28','2026-03-01'))
+        self.assertIsNone(ai.resolve_period('SKU:2026-01-02利润超过1000.00元吗',today))
+        with patch.object(ai,'call_provider',side_effect=AssertionError('unexpected provider')), \
+                patch.object(ai,'configured_key',return_value='synthetic'):
+            for bad in ('2026/2/29','2026/12-11','2026-13-1','12/11','2026/12/','2026/1/2或昨天'):
+                out=self.ask('那'+bad+'利润呢',context=initial['context'])
+                self.assertEqual(out['sources'],[],bad)
+                self.assertIn('日期',out['answer'])
+        self.assertEqual(self.ask('利润多少')['first'],str(today-7*dec.DAY))
+
     def test_date_range_uses_complete_endpoints(self):
         today=dt.date(2026,12,15)
         for text,expected in [

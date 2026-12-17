@@ -42,6 +42,7 @@ def run():
         raise ValueError('当前店铺暂不可用')
     os.environ.update(PDD_DATA_DIR=str(folder),PDD_DB_PATH=str(folder/'pdd.db'),
                       PDD_HEALTH_PATH=str(folder/'health.json'),PDD_BUG_REPORT='0',PDD_CH_URL='')
+    from profit_import import verify_mall
     from collect_details import CM,DS,DAILY_PATH,connect_shop,resolve_mall_id,post
     day=dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=1)
     trade,shopflow,goods=due(folder,mid,day)
@@ -56,7 +57,9 @@ def run():
         if trade:
             try:
                 data=post(cdp,'新店铺',DAILY_PATH,dict(queryType=2,queryDate=str(day+dt.timedelta(days=1))),
-                          lambda r:isinstance(r,dict) and isinstance(r.get('dayList'),list))
+                          lambda r:isinstance(r,dict) and isinstance(r.get('dayList'),list),mid=mid)
+                for item in data['dayList']:
+                    verify_mall(item,mid)
                 rows=[x for x in data['dayList'] if x.get('stateDate')==str(day)]
                 if len(rows)!=1:raise ValueError('昨日数据尚未发布')
                 resolve_mall_id(cdp,[],mid)

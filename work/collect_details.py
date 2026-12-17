@@ -16,6 +16,7 @@ import chrome_manager as CM
 from cdp_collect import CDP, _mms_call, find_pdd_page, resolve_mall_id
 import resilience as R
 import detail_store as DS
+from source_identity import verify_mall, MallMismatch
 
 GOODS_PATH = '/vodka/v2/mms/query/display/mall/goodsList'
 PROMOTION_PATH = '/mms-gateway/venus/api/goods/promotion/v3/list'
@@ -25,27 +26,32 @@ TZ = dt.timezone(dt.timedelta(hours=8))
 PROMOTION_BACKFILL_LIMIT = 7
 
 
-def unwrap(value):
+def unwrap(value, *, mid=None):
     for _ in range(4):
         if not isinstance(value,dict):
             break
+        if mid is not None:
+            verify_mall(value,mid)
         if isinstance(value.get('result'),dict):
             value = value['result']
         elif isinstance(value.get('data'),dict):
             value = value['data']
         else:
             break
+    else:
+        if mid is not None:
+            verify_mall(value,mid)
     return value
 
 
-def post(cdp, shop, endpoint, body, validate):
+def post(cdp, shop, endpoint, body, validate, *, mid):
     ok, data, error = R.run(endpoint, lambda: _mms_call(cdp,endpoint,body),
                              validate=lambda r: validate(unwrap(r)), shop=shop)
     if not ok:
         # Never persist the raw body or exception, which may contain credentials.
         raise RuntimeError(f'{error["kind"]}: endpoint unavailable; see local health state')
     time.sleep(0.7)
-    return unwrap(data)
+    return unwrap(data,mid=mid)
 
 
 def catalog(cdp, shop, mid, *, photos=None):
@@ -55,7 +61,7 @@ def catalog(cdp, shop, mid, *, photos=None):
         seen = set()
         for page in range(1,61):
             data = post(cdp,shop,GOODS_PATH,{'page':page,'size':50,'is_onsale':sale},
-                        lambda r: isinstance(r,dict) and isinstance(r.get('goods_list'),list) and isinstance(r.get('total'),int))
+                        lambda r: isinstance(r,dict) and isinstance(r.get('goods_list'),list) and isinstance(r.get('total'),int),mid=mid)
             if type(data['total']) is not int or data['total'] < 0:
                 raise ValueError('Invalid catalog total')
             if total is not None and total != data['total']:
@@ -63,11 +69,13 @@ def catalog(cdp, shop, mid, *, photos=None):
             total = data['total']
             before = len(seen)
             for g in data['goods_list']:
+                verify_mall(g,mid)
+                if isinstance(g.get('sku_list'),list):
+                    for sku in g['sku_list']:
+                        verify_mall(sku,mid)
                 gid = g.get('id')
                 if not gid or g.get('is_onsale') not in (sale,bool(sale)):
                     raise ValueError('Catalog ID/status schema mismatch')
-                if g.get('mall_id') and str(g['mall_id']) != str(mid):
-                    raise ValueError('Catalog shop identity mismatch')
                 if str(gid) in goods:
                     raise ValueError('Catalog item repeated during pagination')
                 goods[str(gid)] = g
@@ -146,7 +154,7 @@ def promotions(cdp,shop,mid,start,end,creatives_needed=True,*,include_creatives=
             body = dict(clientType=1,blockType=3,withTagsInfo=True,beginDate=date,endDate=date,
                         pageNumber=page,pageSize=50,sortBy=9999,orderBy=9999,filter={},scenesMode=1,
                         showGoodsPromotionHistoryReport=False)
-            data = post(cdp,shop,PROMOTION_PATH,body,valid_promotion_page)
+            data = post(cdp,shop,PROMOTION_PATH,body,valid_promotion_page,mid=mid)
             if not valid_promotion_page(data):
                 raise ValueError('Invalid promotion response')
             if total is not None and total != data['totalAdNum']:
@@ -154,6 +162,7 @@ def promotions(cdp,shop,mid,start,end,creatives_needed=True,*,include_creatives=
             total = data['totalAdNum']
             before = len(seen)
             for ad in data.get('adInfos') or []:
+                verify_mall(ad,mid)
                 if str(ad.get('mallId')) != str(mid) or not ad.get('adId') or not ad.get('goodsId'):
                     raise ValueError('Promotion identity mismatch')
                 if str(ad['adId']) in seen:
@@ -175,7 +184,11 @@ def promotions(cdp,shop,mid,start,end,creatives_needed=True,*,include_creatives=
                 try:
                     creative = post(cdp,shop,CREATIVE_PATH,dict(adId=ad['adId'],startDate=date,endDate=date,
                                       orderBy=6,sortBy=0,clientType=1,blockType=4),
-                                    lambda x: isinstance(x,dict) and str(x.get('mallId'))==str(mid) and isinstance(x.get('creativeListForDisplay'),list))
+                                    lambda x: isinstance(x,dict) and isinstance(x.get('creativeListForDisplay'),list),mid=mid)
+                    if str(creative.get('mallId'))!=str(mid):
+                        raise MallMismatch('推广创意店铺不符')
+                    for item in creative['creativeListForDisplay']:
+                        verify_mall(item,mid)
                     # Only retain business metrics/creative IDs, not arbitrary response fields.
                     creatives = [dict(creative_id=str(x.get('creativeId') or ''),report=x.get('reportInfo'))
                                  for x in creative['creativeListForDisplay']]
@@ -225,9 +238,10 @@ def _daily_windows(cdp, shop, mid, c, days, end):
         query_date = min(today,anchor+dt.timedelta(days=1)) if exclusive else anchor
         try:
             data = post(cdp,shop,DAILY_PATH,dict(queryType=2,queryDate=query_date.isoformat()),
-                        lambda r: isinstance(r,dict) and isinstance(r.get('dayList'),list))
+                        lambda r: isinstance(r,dict) and isinstance(r.get('dayList'),list),mid=mid)
             rows = []
             for row in data['dayList']:
+                verify_mall(row,mid)
                 day = dt.date.fromisoformat(row['stateDate'])
                 # Keep the normal platform window on a quick sync. For historical
                 # requests ignore repeated latest-day lists or unrelated dates.
@@ -277,7 +291,7 @@ def _promotion_days(cdp, shop, mid, c, days):
             errors += 1
             # A single bad date need not prevent other dates from being repaired.
             # Stop on platform or identity errors and repeated failures.
-            if errors >= 3 or str(exc).startswith(('frequency:', 'auth:', 'drift:', 'cooldown:',
+            if isinstance(exc,MallMismatch) or errors >= 3 or str(exc).startswith(('frequency:', 'auth:', 'drift:', 'cooldown:',
                                                     'mall_id_mismatch','missing_or_conflicting_mall_id',
                                                     'Promotion identity mismatch')):
                 raise
@@ -369,7 +383,7 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
                 if kind=='goods':
                     DS.record_failure(c,mid,'skus','商品与规格未完成同步',scope)
                 result['sections'][kind]={'ok':False,'reason':str(exc)}
-                if str(exc).startswith(('frequency:','auth:','mall_id_mismatch','missing_or_conflicting_mall_id')):
+                if isinstance(exc,MallMismatch) or str(exc).startswith(('frequency:','auth:','mall_id_mismatch','missing_or_conflicting_mall_id')):
                     break
     except Exception as exc:
         result['error']=str(exc)
@@ -400,7 +414,7 @@ def awaiting_yesterday(result,now):
     return now.hour<3 and pending_yesterday_only(result,now)
 
 
-def parse_order_rows(value):
+def parse_order_rows(value, *, mid=None):
     """Recognize actual order response rows without guessing currency units."""
     output={}
     def walk(node,depth=0):
@@ -410,6 +424,8 @@ def parse_order_rows(value):
             for item in node:
                 walk(item,depth+1)
         elif isinstance(node,dict):
+            if mid is not None:
+                verify_mall(node,mid)
             sn=node.get('order_sn') or node.get('orderSn')
             date=node.get('order_time') or node.get('orderTime') or node.get('created_at')
             if sn and date:
@@ -488,10 +504,11 @@ def capture_orders(shop,seconds):
                 body=event.get('result',{})
                 if not body.get('base64Encoded'):
                     try:
-                        for row in parse_order_rows(json.loads(body.get('body',''))):
-                            rows[row['order_sn']]=row
+                        payload=json.loads(body.get('body',''))
                     except (ValueError,TypeError):
-                        pass
+                        continue
+                    for row in parse_order_rows(payload,mid=mid):
+                        rows[row['order_sn']]=row
         cdp.ws.sock.settimeout(10)
         resolve_mall_id(cdp,[],mid)
         for visible in cdp.eval(JS):

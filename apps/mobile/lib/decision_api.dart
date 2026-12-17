@@ -21,6 +21,7 @@ String brief(String d) => d.substring(5, 10).replaceAll('-', '.');
 class Scope {
   final List<String> ids;
   final String first, last;
+  late final String priorFirst, priorLast;
   Scope(List<String> shops, this.first, this.last)
     : ids = List.unmodifiable(shops) {
     if (ids.isEmpty ||
@@ -35,6 +36,9 @@ class Scope {
         end.isBefore(start) ||
         end.difference(start).inDays >= 90)
       throw ArgumentError('日期范围无效');
+    final days = end.difference(start).inDays + 1;
+    priorFirst = iso(start.subtract(Duration(days: days)));
+    priorLast = iso(start.subtract(const Duration(days: 1)));
   }
 
   factory Scope.recent(List<String> ids, DateTime now, {int days = 7}) {
@@ -48,6 +52,12 @@ class Scope {
   }
   String get range =>
       first == last ? brief(first) : '${brief(first)} – ${brief(last)}';
+
+  bool matches(Scope other) =>
+      first == other.first &&
+      last == other.last &&
+      ids.length == other.ids.length &&
+      ids.toSet().containsAll(other.ids);
 
   bool includesDay(Object? day) {
     if (day is! String || day.compareTo(first) < 0 || day.compareTo(last) > 0) {
@@ -166,7 +176,9 @@ class ShopReport {
     check(
       scope.ids.contains(id) &&
           row['first'] == scope.first &&
-          row['last'] == scope.last,
+          row['last'] == scope.last &&
+          priorFirst == scope.priorFirst &&
+          priorLast == scope.priorLast,
     );
     check(cards.map((c) => c.id).toSet().length == cards.length);
   }
@@ -271,6 +283,7 @@ class Report {
 typedef Source = ({
   String? shop,
   int scene,
+  bool supplemental,
   String title,
   String target,
   String query,
@@ -280,6 +293,7 @@ typedef Source = ({
 class Answer {
   final String text, provider, model, mode, reason, first, last;
   final Json? context;
+  late final Scope evidenceScope;
   final List<Source> sources;
   Answer(Scope scope, Json data)
     : text = data['answer'],
@@ -295,6 +309,7 @@ class Answer {
           (
             shop: s['shop'] as String?,
             scene: (s['detailScene'] ?? s['scene']) as int,
+            supplemental: s['supplemental'] as bool? ?? false,
             title: s['title'] as String,
             target: s['target'] as String,
             query: s['query'] as String? ?? '',
@@ -320,6 +335,7 @@ class Answer {
           iso(DateTime.parse(last)) == last &&
           first.compareTo(last) <= 0,
     );
+    var active = scope.ids;
     if (context case final previous?) {
       final shops = previous['shops'];
       check(
@@ -331,10 +347,18 @@ class Answer {
             previous['from'] == first &&
             previous['to'] == last,
       );
+      active = List<String>.from(shops);
     }
+    evidenceScope = Scope(active, first, last);
   }
   Finding? resolve(Report report, Source source) {
+    if (source.supplemental) return null;
     if (first != report.scope.first || last != report.scope.last) return null;
+    // A comparison has no individual shop ID. Its whole cohort must match
+    // even on an older v1 server without evidence hashes.
+    if (source.shop == null
+        ? !evidenceScope.matches(report.scope)
+        : !evidenceScope.ids.contains(source.shop)) return null;
     return report.all
         .where(
           (f) =>
@@ -429,6 +453,18 @@ class DecisionApi {
   final Set<String> _allowed;
   DecisionApi(this.send, Iterable<String> authorizedIds)
     : _allowed = Set.unmodifiable(authorizedIds);
+
+  // Observe the transport before individual requests apply their deadlines.
+  // The same permission set is retained, with no callback on a shared client.
+  DecisionApi observingErrors(void Function(Object) observe) =>
+      DecisionApi((request) async {
+        try {
+          return await send(request);
+        } catch (error) {
+          observe(error);
+          rethrow;
+        }
+      }, _allowed);
 
   void _authorize(Scope scope) {
     if (!_allowed.containsAll(scope.ids)) throw StateError('请重新选择有权限的店铺');

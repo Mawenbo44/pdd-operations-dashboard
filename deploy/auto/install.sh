@@ -10,9 +10,11 @@ fail() {
     exit 1
 }
 
-scripts=(controller.py worker.py source.py preflight.py health.py)
-units=(pdd-release.service pdd-release.timer)
-for file in "${scripts[@]}" "${units[@]}"; do
+scripts=(controller.py worker.py source.py preflight.py health.py auth_form.py)
+units=(pdd-release.service pdd-release.timer pdd-release-restore.service)
+guarded=(pdd-dashboard.service pdd-native-web.service pdd-web-login.service pdd-release.service
+         pdd-operations-{daily,review,repair,backup}.{timer,service})
+for file in "${scripts[@]}" "${units[@]}" restore.conf ../pages_release/release.py; do
     [[ -f "$file" && ! -L "$file" ]] || fail "安装文件缺失或异常 $file"
 done
 
@@ -23,7 +25,7 @@ if sys.version_info < (3, 10):
     sys.exit("系统 Python 需要 3.10 或更高版本")
 for name in sys.argv[1:]:
     compile(Path(name).read_bytes(), name, "exec")
-' "${scripts[@]}"
+' "${scripts[@]}" ../pages_release/release.py
 
 if [[ $# == 1 && $1 == --check ]]; then
     systemd-analyze --user --man=no verify "${units[@]}"
@@ -79,9 +81,30 @@ case "$(systemctl show -p ActiveState --value pdd-release.service)" in
     *) fail '发布器仍在运行或状态未知，请稍后重试' ;;
 esac
 
+gate="$target/maintenance.lock"
+[[ ! -L "$gate" ]] || fail '维护锁不能为符号链接'
+if [[ -e "$gate" ]]; then
+    [[ -f "$gate" && $(stat -c '%u:%g:%a:%h' "$gate") == 0:0:644:1 ]] || fail '请核对维护锁权限'
+fi
+for unit in "${guarded[@]}"; do
+    drop="/etc/systemd/system/$unit.d"
+    guard="$drop/45-pdd-release-restore.conf"
+    [[ ! -L "$drop" && ! -L "$guard" ]] || fail "启动恢复配置路径异常 $unit"
+    if [[ -e "$guard" ]]; then
+        [[ -f "$guard" ]] && cmp -s restore.conf "$guard" || fail "请先核对已有启动恢复配置 $unit"
+    fi
+done
 install -d -o root -g root -m 0755 "$target"
+# Do not replace an inode used by a running service.
+[[ -e "$gate" ]] || install -o root -g root -m 0644 /dev/null "$gate"
 install -o root -g root -m 0644 "${scripts[@]}" "$target/"
+install -o root -g root -m 0644 ../pages_release/release.py "$target/restore_pages.py"
 install -o root -g root -m 0644 "${units[@]}" /etc/systemd/system/
+for unit in "${guarded[@]}"; do
+    drop="/etc/systemd/system/$unit.d"
+    [[ -d "$drop" ]] || install -d -o root -g root -m 0755 "$drop"
+    install -o root -g root -m 0644 restore.conf "$drop/45-pdd-release-restore.conf"
+done
 systemctl daemon-reload
 systemctl enable --now pdd-release.timer
 echo '已启用自动检查，正在执行首次发布检查。源码发生变化时看板会短暂停服。'

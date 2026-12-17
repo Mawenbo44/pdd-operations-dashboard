@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
@@ -43,6 +44,7 @@ class Worker(unittest.TestCase):
         self.candidate = self.state / 'candidate'
         self.previous = self.state / 'previous'
         self.enterContext(patch.multiple(worker, HOME=home, APP=self.app, STATE=self.state))
+        self.enterContext(patch.object(worker, 'os', SimpleNamespace(**vars(worker.os))))
         self.uid = self.enterContext(patch.object(worker.os, 'geteuid', return_value=1001))
         self.latest = self.enterContext(patch.object(worker.source, 'latest', return_value=NEW))
         self.verified = self.enterContext(patch.object(worker.source, 'verified', return_value=True))
@@ -120,7 +122,10 @@ class Worker(unittest.TestCase):
         # management commands, root account lookup or machine state access.
         root = self.app.parent / 'control'
         root.mkdir()
-        self.enterContext(patch.multiple(controller, ROOT=root, JOURNAL=root / 'interrupted.json'))
+        self.enterContext(patch.multiple(controller, ROOT=root, JOURNAL=root / 'interrupted.json',
+                                         GATE=root/'maintenance.lock'))
+        controller.GATE.touch()
+        controller.GATE.chmod(0o644)
         self.enterContext(
             patch.object(
                 controller, 'worker', side_effect=lambda action: worker.main(action) != worker.NO_CHANGE
@@ -298,6 +303,60 @@ class Worker(unittest.TestCase):
             worker.main('backup')
         self.assertEqual(worker.read(self.current), manifest(OLD, self.before))
         self.assert_tree(self.before)
+
+    def test_timeout_stops_only_once_and_manual_release_allows_retry(self):
+        self.installed()
+        service = self.fake_supervisor()
+        marker = self.state/'predeploy-failure.json'
+
+        def timeout(args, **kwargs):
+            if 'backup' in args:
+                self.assertEqual(worker.read(marker)['phase'], 'stopping')
+                raise subprocess.TimeoutExpired('backup', 600)
+            return self.external(args, **kwargs)
+
+        self.run.side_effect = timeout
+        with self.assertRaises(subprocess.TimeoutExpired):
+            controller.deploy()
+        self.assertEqual(worker.read(marker), dict(
+            sha=NEW, attempt=1, phase='backup', reason='TimeoutExpired', retry_at=None))
+        controller.deploy()
+        controller.deploy()
+        self.assertEqual(service.call_args_list.count(call('stop', controller.WEB)), 1)
+        self.assertEqual(worker.read(self.current)['sha'], OLD)
+        self.assertFalse(controller.JOURNAL.exists())
+        marker.rename(self.state/'reviewed.json')
+        self.run.side_effect = self.external
+        controller.deploy()
+        self.assertEqual(worker.read(self.current)['sha'], NEW)
+        self.assertFalse(marker.exists())
+
+    def test_final_confirmation_has_bounded_backoff_per_revision(self):
+        self.installed()
+        service = self.fake_supervisor()
+        marker = self.state/'predeploy-failure.json'
+        self.latest.side_effect = [NEW, TimeoutError(), NEW] * 3
+        now = 1000
+        for attempt, delay in enumerate((*worker.RETRY_DELAYS, None), 1):
+            with patch.object(worker.time, 'time', return_value=now):
+                with self.assertRaises(TimeoutError):
+                    controller.deploy()
+                record = worker.read(marker)
+                self.assertEqual(record['attempt'], attempt)
+                self.assertEqual(record['retry_at'], now + delay if delay else None)
+                controller.deploy()
+                self.assertEqual(service.call_args_list.count(call('stop', controller.WEB)), attempt)
+                self.assertFalse(worker.paused('c' * 40))
+            now += delay or 0
+        self.assertEqual(worker.read(self.current)['sha'], OLD)
+
+    def test_failed_reservation_never_stops_the_original_services(self):
+        self.installed()
+        service = self.fake_supervisor()
+        with patch.object(worker, 'arm', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            controller.deploy()
+        self.assertNotIn(call('stop', controller.WEB), service.call_args_list)
+        self.assertFalse(controller.JOURNAL.exists())
 
     def test_last_network_check_failure_restarts_original_program_without_applying(self):
         self.installed()

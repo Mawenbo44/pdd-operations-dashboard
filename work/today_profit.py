@@ -6,7 +6,7 @@ import json
 from profit_calc import TZ, cents, known_sum
 from aftercare import no_fulfilment
 from incremental_profit import financials, sku_mapping
-from profit_store import connect, has_table, shop
+from profit_store import read_book, has_table, shop
 
 
 def current_orders(db, mid, day, items):
@@ -38,12 +38,18 @@ def current_orders(db, mid, day, items):
 
 
 def snapshot():
+    import account_manager
     from profit_store import DB
+    expected = account_manager.process_mall()
 
     day = dt.datetime.now(TZ).date().isoformat()
-    with closing(connect()) as db:
+    with closing(read_book(DB)) as db:
         db.execute('BEGIN')
         mid = shop(db)
+        if expected is not None and expected != mid:
+            raise ValueError('今日账本与登记店铺不符')
+        from source_identity import verify_daily_owners
+        verify_daily_owners(db,mid)
         finance = financials(db, mid, DB.parent)
         if day in finance['days']:
             return dict(finance['days'][day], day=day, time=finance['stamp'][11:19],

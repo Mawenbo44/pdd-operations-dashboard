@@ -68,7 +68,7 @@ class ProductTraffic(unittest.TestCase):
         def shop(cdp,mid,first,last,**kwargs):
             return [dict(statDate=d,uv=1,pv=2) for d in ledger.dates(first,last)]
         calls=[]
-        def response(cdp,shop,endpoint,payload,validate):
+        def response(cdp,shop,endpoint,payload,validate, *, mid):
             g=payload['goodsId']
             value=None if g==2 and 2 not in calls else 0
             calls.append(g)

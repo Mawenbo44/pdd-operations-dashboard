@@ -20,7 +20,7 @@ def subsidies(orders,receipts):
         last=max((d for d,_,_ in entries),default=None)
         def part(key,expected,entries=entries):
             values=[v for _,cat,v in entries if key==cat]
-            if values and all(type(x) is int for x in values):return sum(values)
+            if values and all(type(x) is int and x>0 for x in values):return sum(values)
             if not values and entries and expected==0:return 0
         repayment=part('订单回款',paid)
         coupon=part('优惠券补贴',promo)

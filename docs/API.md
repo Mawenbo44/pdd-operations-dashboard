@@ -33,9 +33,9 @@
 
 | GET 后缀 | 用途与结构 |
 | --- | --- |
-| `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取 |
+| `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取。`snapshot` 是同店数据版本的非空字符串，仅作相等比较 |
 | `/desk/summary` 的 `days[]` | `orders` 为展示单数，`orderSource` 可为订单明细、订单增量、交易日报或待核。`reportedOrders` 为日报单数，`detailOrders` 为可用订单记录单数，未采全时为空。使用交易日报补充展示时 `available.orders` 仍为假，`income`、`cost` 和 `profit` 留空 |
-| `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表 |
+| `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表。商品盈亏仅在本响应与同店 `/desk/summary` 的 `snapshot` 均存在且相同时计算，缺失或变化须刷新后复核 |
 | `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |
 | `/desk/export` | 店主下载整店 ZIP 报表包。与浏览器导出当前筛选表格的范围不同 |
 | `/status` | 单店同步状态。部分完成时可带 `notices` 字符串列表和 `sourceProgress`。后者包含已结日截止时间 `through`、总天数 `total`、综合核验通过天数 `passed`、各来源覆盖天数 `rows`，可代替首条说明展示。无提示时展示 `message`。原始 `ok`、`failed`、`revision` 不变 |
@@ -134,6 +134,8 @@
 
 决策响应的 `selected` 和 `covered` 是请求店数和已读取店数。`missing` 列不可读的店铺与原因，非空时暂停跨店汇总。`asOf` 表示此次生成时间。`comparison` 为场景 1，`shops` 含每店 `id`、`label`、`first`、`last`、`priorFirst`、`priorLast`、`stamp`、`totals`、`progress` 和 `cards`。`totals.current`、`totals.prior` 是两期核验结果，金额单位分，未知值为 `null`。单独查询今日可含暂估 `progress`。
 
+上期与本期均包含首尾日，天数相同，上期结束日为本期开始日前一天。客户端逐店核对两期起止日期。日期错位时暂停比较，不能用错误区间计算变化额。
+
 每条判断提供 `id`、`name`、`status`、`fact`、`action`、`basis`、`evidence`、`sample`、`check`、`target`、`query` 与 `impact`。`target` 为工作台页面和标签，`query` 为可选明细筛选。`impact` 只表示该条已知的金额或差额，不能跨条目求和。场景 ID 与[路线图](ROADMAP.md)中 17 行的顺序一致。
 
 问答请求示例使用虚构的登记 ID。
@@ -154,7 +156,9 @@
 
 决策卡、跨店比较与助手来源增加 `evidenceHash`，为店铺集合与卡片依据的 SHA-256 小写十六进制摘要。客户端匹配卡片时同时核对选期、店铺、场景、目标、`query` 和摘要。摘要用于识别依据变化，不能作为权限凭证。详见[商品建议与问答复核](OPS_CHECKS.md)。
 
-`POST /desk/v1/action` 使用同源 JSON 与 `X-Dashboard: sync`，最多 8192 字节。必填 shop、mall、revision、op。服务端校验空间、登记与店铺号，比较最新版本。成功返回新版本，失败时先刷新。
+跨店依据的店铺集合以回答中已校验的 `context.shops` 为准。选期或店铺集合与页面不同，按回答的实际范围重新读取决策后核对摘要。标记 `supplemental=true` 的依据包含补充查询，摘要额外绑定查询名称、日期、筛选词和结果，不能直接跳转到同场景的普通卡片。追问应原样传回 `selector`，其中 `商品id:202` 与 `sku:202` 分别约束商品和规格。同时指定两项时按交集读取。
+
+`POST /desk/v1/action` 使用同源 JSON 与 `X-Dashboard: sync`，最多 8192 字节。必填 shop、mall、revision、op。服务端校验空间、登记与店铺号，比较最新版本。成功返回新版本。版本冲突时返回 `400` 并提示刷新，店铺号变化时返回 `409`。收到版本冲突或未确认写入结果时先重取档案核对，不自动重发。
 
 | op | 角色 | 主要字段 |
 | --- | --- | --- |
@@ -225,6 +229,8 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 | `GET /api/v1/shops` | 当前空间的店铺数组，每项包含 `id`、`label`、`status`，包括绑定中的店铺 |
 | `GET /api/v1/shops/{shop_id}/coverage?day=2026-01-02` | 传入列表中的登记 ID 和北京时间业务日，按来源返回 `detail_coverage` 记录 |
 
+覆盖查询只接受一个 `day`，格式为有效的 `YYYY-MM-DD`。缺失、重复、时间戳、带时间或时区的值均返回 `422`。服务端读取数据前后都按工作空间、登记 ID、平台店铺号和就绪状态核对店铺。中途移除或不再属于该空间时返回 `404`，平台店铺号变化或不再就绪时返回 `409`，均不返回来源数据。
+
 以下为合成的覆盖记录示例。
 
 ```json
@@ -238,6 +244,8 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 ```
 
 `updated_at` 保留来源更新时间及原时区。`row_count` 是来源记录条数，不能当作成交订单数。空数组表示没有覆盖记录，不能推断采集完成、零成交或利润为零。查询不会刷新数据或返回原始消息和订单。
+
+`complete` 表示该来源在采集时满足字段要求。日内快照也可能为 `complete`，已结日仍须检查发布时间、明细和核验结果。SQLite 只读连接打开 WAL 模式的副本时可能生成日志和共享内存辅助文件。需要目录完全不变时，使用已经完成检查点且切回常规回滚日志模式的静态副本。
 
 `401` 表示登录失败或需重新登录，`403` 表示角色无权访问，`404` 表示店铺不存在或不在本空间，`409` 表示店铺未就绪，`413` 表示登录请求长度不合要求，`422` 表示参数校验失败。`429` 时按 `Retry-After` 等待。`503` 表示身份服务、数据或会话容量暂不可用，稍后重试，禁止触发全量采集作为补救。
 
@@ -299,6 +307,8 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 | launchDraft | id、title、variants、carouselGallery、detailGallery、verified | 本地多规格草稿。每项 units 为每份采购单位数，stock 为可售份数。可改 price、singlePrice、specId、image |
 | launchTrial | id、goodsId、start、amount、targetBps | 仅创建待审批的测款任务，amount 为累计预算，targetBps 为目标推广费率上限 |
 
+新方案及其草稿用 `sizeVersion=2` 标记整份数量解析规则。选品中 `specConflict=true` 表示历史品名、规格缺失或不一致，当前规格销量 `skuUnits` 留空。已向平台提交的正式商品，申请和批准测款时均须与本店已通过的商品号及审核回执对应。普通任务、测款申请和新品测款重试保持原范围、参数及各店 `nonce`。每店 300 份上限只统计活动草稿，历史回执仍参与防重。详见[商品建议与问答复核](OPS_CHECKS.md)及[发品与审核](PUBLISH.md)。
+
 `GET /desk/v1/launch-photo?shop=<登记编号>&key=<摘要>` 只读本店已缓存图片，不接收外部 URL。具备上传权限时，店主可确认 `POST /desk/v1/launch-upload?shop=<登记编号>&mall=<店铺号>&run=<方案编号>`。同源、`X-Dashboard: sync`、`X-Confirm-Upload: yes`、`image/jpeg`，每张不超过 1 MiB。仅允许已选定且未保存草稿的非演练方案。平台未确认时先核实图片空间，不自动重试。
 
 ## 对账、问答与商品运营的兼容字段
@@ -310,3 +320,17 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 ### 单店差异明细
 
 `GET /shop/{id}/desk/summary` 增加 `reconciliation`。字段顺序为日期、类别、状态、核对依据、金额/笔数、处理建议。每行是六个显示字符串，金额以元展示，计算仍使用原始接口中的整数分。只返回当前授权店铺，前端按所选店铺和日期组合，缺失的店铺显式提示。详情沿用原有单店授权接口，店主导出包附带差异明细。分笔回款表末列追加核验说明。
+
+### 单店兼容入口与站点来源
+
+`GET /accounts/overview?day=YYYY-MM-DD` 使用当前工作空间所有已绑定店铺。尚未确认首次扫码的记录不参与，已绑定但正在重登或重登失败的店仍列出状态和缺口。金额为整数分。`coverage.expected`、`coverage.available`、`coverage.complete` 分别表示预期店数、有效店数和是否完整。有可用结果时 `availableSubtotal` 单列可用小计，只有非空且覆盖完整时 `total` 才有值。没有可用店时两者都为 `null`，已核实的零仍是 0。该接口继续保留参考利润提示。
+
+切换账号时通过同源存储事件通知工作台、团队页、店铺管理和单店旧页清除旧内容。浏览器禁止写入本地存储时尝试同源 BroadcastChannel，仅传递变更通知。恢复浏览器历史缓存时重新加载。前端清屏不替代服务端逐请求的工作空间、角色和店号检查。
+
+现网站点沿用原配置。自建站迁移域名时，在项目根目录执行以下命令，生成独立预览目录。将示例域名替换为实际使用的 HTTPS 域名。
+
+```sh
+python3 -B -m deploy.site_origin https://merchant.example.org ./site-review
+```
+
+生成器不会安装配置。由管理员审阅 `site.conf` 中的域名、证书路径、绑定来源、服务端口及本机已有差异。核实证书、DNS 和已升级的两套健康检查程序，备份现有配置后，将 `pdd-dashboard-origin` 安装到 `/etc/`，对应服务的 `.service.d` 配置放到 `/etc/systemd/system/`，并同步 Nginx 站点。文件须由管理员拥有且普通用户不可写。在维护窗口校验 Nginx 配置，重载服务定义并重启受影响服务。检查登录、绑定窗口、非本站来源拒绝和本机 HTTPS 探测。回退时同步恢复这三处原件。来源必须精确匹配，不允许通配符、端口、尾斜杠或路径。

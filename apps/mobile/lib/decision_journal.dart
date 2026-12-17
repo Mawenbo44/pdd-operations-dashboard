@@ -4,16 +4,14 @@ import 'decision_api.dart';
 import 'desk_connection.dart';
 
 class DecisionJournal extends StatefulWidget {
-  final DecisionApi api;
+  final Future<void> Function(ShopReport, Json) onSave;
   final Report report;
   final String role;
-  final ValueChanged<String> onExpired;
   const DecisionJournal({
     super.key,
-    required this.api,
+    required this.onSave,
     required this.report,
     required this.role,
-    required this.onExpired,
   });
   @override
   State<DecisionJournal> createState() => _JournalState();
@@ -101,8 +99,6 @@ class _JournalState extends State<DecisionJournal> {
       working = true;
       error = null;
     });
-    // The user can return to the workspace before the write completes.
-    final onExpired = widget.onExpired;
     try {
       final Json data = {...input, ...fixed, 'op': op};
       int? cents(String s) {
@@ -124,13 +120,11 @@ class _JournalState extends State<DecisionJournal> {
             ? int.parse(input['target']!)
             : cents(input['target']!);
       }
-      await widget.api.record(shop, data);
-      if (mounted) Navigator.pop(context, true);
-    } on DeskError catch (e) {
-      if (e.signedOut) {
-        onExpired(e.message);
-        return;
+      await widget.onSave(shop, data);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
       }
+    } on DeskError catch (e) {
       error = e.message;
     } on FormatException {
       error = '请检查数字格式与金额精度。';

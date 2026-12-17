@@ -128,6 +128,29 @@ class PagesReleaseTests(unittest.TestCase):
         r.sync()
         self.assert_active('green', NEXT)
 
+    def test_boot_restores_pointer_and_failed_health_is_retried(self):
+        r.save(dict(self.initial, pending=NEW))
+        r.link(self.pointer, 'green')
+        hook = r.CONTROL / '50-auth-pages.conf'
+        with patch.object(r, 'HOOK', hook), patch.object(r.os, 'umask'):
+            for enabled in (False, True):
+                if enabled:
+                    hook.touch()
+                with patch.object(os, 'geteuid', side_effect=[0] + [os.geteuid()] * 20):
+                    r.main('boot')
+                self.assertEqual(self.pointer.readlink(), Path('blue' if enabled else 'green'))
+        self.client.assert_not_called()
+        self.reject = 'health'
+        with self.assertRaisesRegex(r.Refused, 'health'):
+            r.recover()
+        self.assertEqual(json.loads((r.ROOT/'state.json').read_bytes())['pending'], NEW)
+        r.recover()
+        self.assertEqual(self.probes, [self.original, self.original])
+        self.assert_active(failed=NEW)
+        with self.assertRaises(r.Refused):
+            r.sync()
+        self.assertEqual(len(self.probes), 2)
+
     def test_crash_before_or_after_pointer_switch_recovers_once(self):
         for name, data in self.pages.items():
             r.write(r.ROOT/'green'/name, data, 0o644)

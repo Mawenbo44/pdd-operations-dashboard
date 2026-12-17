@@ -75,8 +75,22 @@ def _items(db,mid):
     data = {k:[] for k in ('offer','archived','draft','task','trial','feedback','settings')}
     if db:
         for kind,raw in db.execute('select kind,data from items where mid=? order by rowid desc',(mid,)):
-            data[kind].append(json.loads(raw))
+            item=json.loads(raw)
+            if kind=='draft':
+                # Older versions released the reservation on add errors.
+                # "online" distinguishes completed preflight from a local block.
+                receipt=item.get('submission') or {}
+                if (receipt.get('state')=='blocked' and receipt.get('online') is True
+                        and receipt.get('fingerprint') and not item.get('sent')):
+                    item.update(sent=receipt['fingerprint'],state='uncertain')
+            data[kind].append(item)
     return data
+
+
+def _require_draft_space(data):
+    # Keep historical receipts and fingerprints visible to replay protection.
+    count=sum(d['state'] in ('draft','blocked','refused','pending') for d in data['draft'])
+    require(count<300,'活动草稿已达上限，请先撤销不再使用的草稿')
 
 
 def _find(data,kind,ref):
@@ -238,6 +252,9 @@ def _task(db,mid,data,folder,op,body,now,ref):
         if op=='approve':
             require(obj['amount']<=budget['available'],'超出今日可用额度，请调整日限额或驳回')
             if obj['kind']=='trial':
+                if obj.get('launchId'):
+                    import launch_ops
+                    launch_ops.validate_trial(db,mid,data,obj)
                 require(not any(t['start']==obj['start'] and t['goodsId']==obj['goodsId'] for t in data['trial']),
                         '该商品在同一天已有测试')
                 _put(db,mid,'trial',dict(id=obj['id'],title=obj['title'],start=obj['start'],budget=obj['amount'],
@@ -258,7 +275,7 @@ def _track(mid,draft):
 
 def _listing(db,mid,data,op,body,now,ref,workspace):
     if op=='draft':
-        require(len(data['draft'])<300,'草稿已达上限，请联系管理员整理历史记录')
+        _require_draft_space(data)
         ai=body.get('ai') is True
         if ai:
             last=db.execute("""select checked from journal where mid=? and op='draft' and nonce<>? order by rowid desc limit 1""",
@@ -270,8 +287,12 @@ def _listing(db,mid,data,op,body,now,ref,workspace):
     d=_find(data,'draft',body['id'])
     if d.get('launchId') and op in ('request','confirm'):
         require(not d.get('launchBlocks'), '。'.join(d.get('launchBlocks') or []))
+        import launch_ops
+        launch_ops.validate_draft(db,mid,d)
     product,image=d['product'],d['image']
     state=d['state']
+    if state=='simulated' and op in ('check','request','rehearse'):
+        _require_draft_space(data)
     if op=='review':
         _track(mid,d)
     elif op=='discard':

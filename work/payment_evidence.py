@@ -8,8 +8,9 @@ import sqlite3
 
 import business_ledger as ledger
 from profit_calc import count, yuan
-from profit_import import NO_DEAL_REFUND, check_trade_date, beijing_time, verify_mall
+from profit_import import NO_DEAL_REFUND, UNDATED, check_trade_date, beijing_time, verify_mall
 from profit_store import cash, shop
+from source_identity import matches_mall
 
 
 def _amount(row, name):
@@ -71,15 +72,19 @@ def conflicts(db, mid, orders):
         new = orders.get(old['sn'])
         if not new:
             continue
-        # The order can mature from pending to confirmed or cancelled.
-        if ((old['paid_at'] and old['paid_at'] != new[1]) or
+        # Missing columns cannot erase observed shipment or delivery. The
+        # order can mature, but an existing event must keep its original time.
+        if ((old['shipped'] and old['shipped'] != new[8]) or
+                (old['received'] and old['received'] != new[9]) or
+                (old['paid_at'] and old['paid_at'] != new[1]) or
                 (old['deal_at'] and (old['deal_at'], old['income']) != (new[2], new[7])) or
                 (old['paid_at'] and any(old[k] is not None and old[k] != new[i]
                                         for k, i in (('buyer', 4), ('platform', 5)))) or
                 (old['status'] == NO_DEAL_REFUND and new[3] != NO_DEAL_REFUND)):
             days = {v[:10] for v in (old['paid_at'], old['deal_at'], new[1], new[2]) if v}
             result.append(Conflict(new[0], new[0], days, PAYMENT_CONFLICT,
-                                   (old['buyer'], old['platform'], old['income']), (new[4], new[5], new[7])))
+                                   (old['buyer'], old['platform'], old['income'], old['shipped'], old['received']),
+                                   (new[4], new[5], new[7], new[8], new[9])))
     return result
 
 
@@ -106,7 +111,7 @@ def save(folder, mid, rows, lo, hi):
         init(db)
         db.execute('begin immediate')
         if conflicts(db, mid, orders):
-            raise ValueError('已记录的支付或成交证据发生变化，保留旧记录')
+            raise ValueError('已记录的支付、成交或履约证据发生变化，保留旧记录')
         write(db, mid, orders, days)
     return len(orders)
 
@@ -127,7 +132,7 @@ def _daily(db, mid, lo, hi, folder=None):
             continue
         if not isinstance(info, dict) or info.get('stateDate') != day:
             continue
-        if any(info.get(k) is not None and str(info[k]) != str(mid) for k in ('mallId', 'mall_id')):
+        if not matches_mall(info, mid):
             continue
         if status == 'partial':
             partial[day] = info
@@ -173,15 +178,18 @@ def _sales(db, mid, days, expected):
     """Check both official ledgers by order ID, business date and amount, including boundary orders."""
     missing = set()
     unmatched = set()
-    for sql, fields in (
-            ("select sn,day,paid,platform,received from facts.parts where mid=? and day is not null", 3),
-            ("select sn,day,income from p_sale where mid=? and day is not null", 1)):
+    for schema, table, values, fields in (
+            ('facts', 'parts', 'paid,platform,received', 3),
+            ('main', 'p_sale', 'income', 1)):
+        columns = {col[1] for col in db.execute(f'pragma {schema}.table_info({table})')}
+        status = 'status' if 'status' in columns else 'NULL'
+        sql = f'select sn,day,{status},{values} from {schema}.{table} where mid=? and day is not null'
         seen = set()
-        for sn, day, *amounts in db.execute(sql, (mid,)):
+        for sn, day, state, *amounts in db.execute(sql, (mid,)):
             if day not in days and sn not in expected:
                 continue
             row = expected.get(sn)
-            if (sn in seen or row is None or row[0] != day or None in amounts
+            if (state in UNDATED or sn in seen or row is None or row[0] != day or None in amounts
                     or tuple(amounts) != row[-fields:]):
                 missing.add(day)
                 unmatched.add(sn)
@@ -205,9 +213,13 @@ def _proof(db, mid, scope, folder):
     reported = _daily(db, mid, lo, hi, folder)
     closed = _closed_orders(db, mid)
     expected, cross = {}, {}
+    inconsistent = set()
     for row in db.execute("select * from facts.payment_orders where mid=?", (mid,)):
         pay = (row['paid_at'] or '')[:10]
         deal = (row['deal_at'] or '')[:10]
+        if deal and row['status'] in UNDATED:
+            # Legacy imports can contain a valid payment but an impossible deal.
+            inconsistent.update((pay, deal))
         if deal and (pay in days or deal in days):
             expected[row['sn']] = (deal, row['buyer'], row['platform'], row['income'])
         if pay in days:
@@ -246,9 +258,12 @@ def _proof(db, mid, scope, folder):
         elif amount != item['paidAmount']:
             issues.append('支付金额不符')
         item['paymentVerified'] = not issues
-        item['dealVerified'] = (d in closed and d not in invalid and scope[d]['deal_n'] == item['dealOrders']
+        item['dealVerified'] = (d in closed and d not in invalid and d not in inconsistent
+                                and scope[d]['deal_n'] == item['dealOrders']
                                 and item['dealIncome'] is not None)
-        if not item['dealVerified']:
+        if d in inconsistent:
+            issues.append('成交时间与订单状态冲突')
+        elif not item['dealVerified']:
             issues.append('成交订单集合或逐单金额待核')
         if d in gaps:
             issues.append('跨日成交订单待核')

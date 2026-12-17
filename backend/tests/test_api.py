@@ -9,6 +9,7 @@ from contextlib import closing
 
 from fastapi.testclient import TestClient
 from backend.api import create_app
+from backend.directory import read
 from deploy.login.members import Members, PRIMARY
 
 
@@ -63,6 +64,42 @@ class ReadApi(unittest.TestCase):
         self.assertEqual([s["label"] for s in result], ["A","C"])
         self.assertEqual(self.client.get(self.path.replace(self.shop,"b"*32)).status_code, 404)
         self.assertEqual(self.client.get(self.path.replace(self.shop,"c"*32)).status_code, 409)
+
+    def test_coverage_rechecks_registration_before_return(self):
+        # Leave pdd.db intact, as remove_account does for historical data.
+        for change, status in [
+            ("UPDATE accounts SET workspace='other' WHERE id=?", 404),
+            ("UPDATE accounts SET status='binding' WHERE id=?", 409),
+            ("UPDATE accounts SET mall='43' WHERE id=?", 409),
+            ("DELETE FROM accounts WHERE id=?", 404),
+        ]:
+            with self.subTest(change=change):
+                with closing(sqlite3.connect(self.registry)) as db, db:
+                    db.execute("UPDATE accounts SET workspace='primary',status='ready',mall='42' WHERE id=?",
+                               (self.shop,))
+
+                def change_during_read(path, query, params):
+                    rows = read(path, query, params)
+                    if path == self.data:
+                        with closing(sqlite3.connect(self.registry)) as db, db:
+                            db.execute(change, (self.shop,))
+                    return rows
+
+                with patch("backend.api.read", side_effect=change_during_read):
+                    response = self.client.get(self.path)
+                self.assertEqual(response.status_code, status)
+                self.assertNotIn("sources", response.json())
+
+    def test_single_canonical_business_day(self):
+        path = self.path.split("?")[0]
+        for days in [[], [""], ["0"], ["1767312000"], ["20260102"], ["2026-1-2"],
+                     ["2026-02-29"], ["2026-W01-5"], ["2026-01-02T00:00:00+14:00"],
+                     ["2026-01-02", "2026-01-02"], ["2026-01-02", "2026-01-03"]]:
+            with self.subTest(days=days):
+                response = self.client.get(path, params=[("day", d) for d in days])
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json(), {"detail": "invalid_request"})
+        self.assertEqual(self.client.get(path, params={"day": "2024-02-29"}).json()["day"], "2024-02-29")
 
     def test_read_only(self):
         before = {p:p.read_bytes() for p in self.root.rglob("*") if p.is_file()}

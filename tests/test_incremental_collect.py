@@ -40,6 +40,53 @@ class IncrementalTests(unittest.TestCase):
         save_cache(self.root,self.prior)
         return ic.collect(self.root,1,0)
 
+    def test_live_bill_window_ignores_retired_dates_and_retries_real_gaps(self):
+        import business_ledger as ledger
+        import collect_phase
+        from contextlib import closing
+        collect_phase.initialize(self.root)
+        first=self.today-dt.timedelta(days=89)
+        with closing(ledger.connect(self.root)) as db:
+            ledger.save_bills(db,1,first,self.yesterday,{}, {})
+        for age in (89,90,91,365):
+            with self.subTest(age=age):
+                start=str(self.today-dt.timedelta(days=age))
+                old={'old':[start,'',-10,'技术服务费','技术服务费','']}
+                known_ads=dict.fromkeys(ic.calendar_days(dt.date.fromisoformat(start),self.yesterday),0)
+                self.prior.update(since=start,bill_days=[],bills=old,ads=known_ads)
+                self.bills.reset_mock()
+                result=self.collect()
+                self.assertEqual(result['errors'],[])
+                self.assertEqual(result['bills'],old)
+                self.bills.assert_called_once_with(0,1,self.today,self.today)
+        with closing(ledger.connect(self.root)) as db:
+            ledger.failure(db,1,'bills',first,first)
+        self.bills.reset_mock()
+        self.bills.side_effect=[{},ValueError('temporary'),{},{}]
+        self.assertTrue(ic.collect(self.root,1,0)['errors'])
+        recovered=ic.collect(self.root,1,0)
+        self.assertEqual(recovered['errors'],[])
+        self.assertEqual(recovered['bills'],old)
+        self.assertEqual([c.args[2:] for c in self.bills.call_args_list],
+                         [(self.today,self.today),(first,first)]*2)
+
+    def test_incremental_window_crossing_midnight_is_not_finalized(self):
+        class Clock(dt.datetime):
+            current=dt.datetime.combine(self.today,dt.time(23,59,59),ic.TZ)
+            @classmethod
+            def now(cls,tz=None):
+                return cls.current.astimezone(tz)
+        def live(*args):
+            Clock.current+=dt.timedelta(seconds=2)
+            return {}
+        self.bills.side_effect=live
+        with patch.object(dt,'datetime',Clock):
+            result=self.collect()
+            self.assertEqual(result['bill_days'],[str(self.yesterday)])
+            self.assertIn(str(self.today),result['errors'][0])
+            self.assertEqual(ic.collect(self.root,1,0)['errors'],[])
+            self.assertIn(str(self.today),read_cache(self.root,1)['bill_days'])
+
     def test_legacy_zero_and_complete_days(self):
         result = self.collect()
         for key in ('order_days','refund_days','bill_days','ad_days'):

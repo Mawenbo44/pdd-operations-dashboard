@@ -126,7 +126,7 @@ def _lookup(cdp, mid, sn):
     resolve_mall_id(cdp, [], mid)
     result = post(cdp, '新店铺', ENDPOINT,
                   dict(orderByCreatedAtDesc=True, searchText=sn, pageNumber=1, pageSize=50),
-                  lambda r: isinstance(r, dict) and isinstance(r.get('list'), list) and type(r.get('total')) is int)
+                  lambda r: isinstance(r, dict) and isinstance(r.get('list'), list) and type(r.get('total')) is int, mid=mid)
     resolve_mall_id(cdp, [], mid)
     # Stop immediately if the filter is ignored. Never page through unrelated orders.
     verify_mall(result,mid)

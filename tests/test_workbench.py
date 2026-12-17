@@ -39,7 +39,9 @@ class Operations(unittest.TestCase):
         versions=[('first',),('second',),('second',),('second',)]
         with patch.object(desk,'fingerprint',side_effect=versions),patch.object(desk.time,'sleep'),patch.object(
                 desk,'build',side_effect=[({'amount':10},{},{}),({'amount':20},{},{})]) as reader:
-            self.assertEqual(desk.fetch(self.folder,123,'a','summary'),{'amount':20})
+            summary=desk.fetch(self.folder,123,'a','summary')
+            self.assertRegex(summary.pop('snapshot'),r'^[a-f0-9]{64}$')
+            self.assertEqual(summary,{'amount':20})
             self.assertEqual(reader.call_count,2)
 
     def test_never_publish_unstable_totals(self):

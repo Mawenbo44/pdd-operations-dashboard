@@ -23,10 +23,17 @@ class Workspace extends StatefulWidget {
 }
 
 class _WorkspaceState extends State<Workspace> {
+  // Each login owns one route. Check revocations before any filter, editor
+  // or request timeout can discard a late response from this session.
+  late final DecisionApi api = widget.api.observingErrors((error) {
+    if (error is DeskError && error.signedOut) leave(error.message);
+  });
+
   bool get demo => widget.role == 'demo';
   DateTime get clock => demo ? DateTime.utc(2026, 12, 13, 4) : DateTime.now();
   int page = 0, days = 7, generation = 0;
   bool exiting = false;
+  bool saving = false;
   late List<String> ids;
   Report? report;
   String? error;
@@ -48,18 +55,17 @@ class _WorkspaceState extends State<Workspace> {
 
   void leave([String? message]) {
     if (!mounted || exiting) return;
-    exiting = true;
     final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    exiting = true;
     Navigator.of(context).popUntil((r) => r == route || r.isFirst);
     if (mounted) Navigator.of(context).pop(message);
   }
 
   Future<void> getModels(int version) async {
     try {
-      final result = await widget.api.modelRoutes();
+      final result = await api.modelRoutes();
       if (mounted && version == generation) setState(() => models = result);
-    } on DeskError catch (e) {
-      if (mounted && e.signedOut) leave(e.message);
     } catch (_) {
       /* The report remains usable if model status is unavailable. */
     }
@@ -77,17 +83,17 @@ class _WorkspaceState extends State<Workspace> {
     if (ids.isEmpty) return;
     getModels(version);
     try {
-      final data = await widget.api.load(Scope.recent(ids, clock, days: days));
+      final data = await api.load(Scope.recent(ids, clock, days: days));
       if (!mounted || version != generation) return;
       setState(() => report = data);
     } catch (e) {
-      if (!mounted || version != generation) return;
-      if (e is DeskError && e.signedOut) {
-        leave(e.message);
-        return;
-      }
+      if (!mounted || exiting || version != generation) return;
       setState(
-        () => error = e is DeskError ? e.message : '暂时无法读取经营数据，请检查网络或稍后重试',
+        () => error = e is DeskError
+            ? e.message
+            : e is FormatException
+            ? '经营数据或对照期与当前范围不符，已暂停比较。'
+            : '暂时无法读取经营数据，请检查网络或稍后重试',
       );
     }
   }
@@ -192,38 +198,62 @@ class _WorkspaceState extends State<Workspace> {
 
   Future<void> details(Finding finding) async {
     final ask = await showFinding(
-      context, finding, api: demo ? null : widget.api, onExpired: leave,
+      context, finding, api: demo ? null : api, onExpired: leave,
     );
     if (mounted && ask == true) discuss(finding);
   }
 
   Future<void> catalog() async {
+    final current = report;
+    if (current == null) return;
     final item = await Navigator.push<Finding>(
       context,
       MaterialPageRoute(
         builder: (_) => Catalog(
-          report: report!, api: demo ? null : widget.api, onExpired: leave,
+          report: current, api: demo ? null : api, onExpired: leave,
         ),
       ),
     );
     if (item != null && mounted) discuss(item);
   }
 
+  // The editor can be dismissed before the server responds. Keep the write
+  // and the subsequent read tied to this login, independent of that route.
+  Future<void> saveRecord(ShopReport shop, Json fields) async {
+    if (!mounted || exiting || saving) return;
+    setState(() => saving = true);
+    String? warning;
+    try {
+      await api.record(shop, fields);
+    } on DeskError catch (e) {
+      if (e.signedOut) return;
+      if (!e.refreshJournal) rethrow;
+      warning = e.message;
+    } catch (_) {
+      warning = '保存结果待确认，请核对刷新后的记录。';
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+    if (!mounted || exiting || ModalRoute.of(context)?.isActive != true) return;
+    if (warning != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(warning)));
+    }
+    if (ids.contains(shop.id)) load();
+  }
+
   Future<void> journal() async {
     final current = report;
-    if (current == null) return;
-    final changed = await Navigator.push<bool>(
+    if (current == null || saving) return;
+    await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => DecisionJournal(
           report: current,
           role: widget.role,
-          api: widget.api,
-          onExpired: leave,
+          onSave: saveRecord,
         ),
       ),
     );
-    if (mounted && changed == true) await load();
   }
 
   Widget content() {
@@ -269,13 +299,12 @@ class _WorkspaceState extends State<Workspace> {
         ),
         AssistantView(
           key: ValueKey(generation),
-          api: widget.api,
+          api: api,
           report: report!,
           models: models,
           draft: draft,
           clearDraft: () => draft = null,
           onEvidence: details,
-          onExpired: (s) => leave(s),
         ),
       ],
     );
@@ -311,8 +340,8 @@ class _WorkspaceState extends State<Workspace> {
               actions: [
                 if (report?.shops.any((s) => s.book != null) == true)
                   IconButton(
-                    tooltip: '经营档案与行动复盘',
-                    onPressed: journal,
+                    tooltip: saving ? '档案保存中' : '经营档案与行动复盘',
+                    onPressed: saving ? null : journal,
                     icon: const Icon(Icons.assignment_outlined),
                   ),
                 if (ids.isNotEmpty)

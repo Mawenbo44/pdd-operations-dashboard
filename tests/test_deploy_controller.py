@@ -23,7 +23,10 @@ START = [('start', ctl.DESKTOP), ('start', ctl.WEB)]
 class Controller(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.multiple(ctl, ROOT=root, JOURNAL=root / 'interrupted.json'))
+        self.enterContext(patch.multiple(ctl, ROOT=root, JOURNAL=root / 'interrupted.json',
+                                         GATE=root/'maintenance.lock'))
+        ctl.GATE.touch()
+        ctl.GATE.chmod(0o644)
         self.enterContext(patch.object(ctl.os, 'umask'))
         self.enterContext(redirect_stdout(StringIO()))
         self.account = self.enterContext(
@@ -64,6 +67,67 @@ class Controller(unittest.TestCase):
         if code and kwargs.get('check'):
             raise subprocess.CalledProcessError(code, args)
         return subprocess.CompletedProcess(args, code)
+
+    def test_busy_gate_defers_and_excludes_new_writes_through_stop(self):
+        with ctl.GATE.open('rb') as active:
+            fcntl.flock(active, fcntl.LOCK_SH)
+            ctl.main('deploy')
+            self.assertEqual(self.events, ['stage', 'health', PAUSE, RESUME])
+        self.events.clear()
+        checked = []
+
+        def step(args, **kwargs):
+            result = self.execute(args, **kwargs)
+            if args[-1] == 'check' or args[1:3] in (['stop', ctl.WEB], ['stop', ctl.DESKTOP]):
+                with ctl.GATE.open('rb') as writer, self.assertRaises(BlockingIOError):
+                    fcntl.flock(writer, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                checked.append(args[-1])
+            if args[-1] == 'backup':
+                with ctl.GATE.open('rb') as snapshot:
+                    fcntl.flock(snapshot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return result
+
+        self.run.side_effect = step
+        ctl.main('deploy')
+        self.assertEqual(checked, ['check', ctl.WEB, ctl.DESKTOP])
+        self.assertFalse(ctl.JOURNAL.exists())
+
+    def test_invalid_gate_prevents_stop(self):
+        ctl.GATE.chmod(0o666)
+        with self.assertRaises(RuntimeError):
+            ctl.main('deploy')
+        self.assertEqual(self.events, ['stage', 'health', PAUSE, RESUME])
+
+    def test_boot_reverts_files_before_any_service_or_network(self):
+        ctl.remember('writing', TIMERS)
+        self.results['rollback'] = [1, 0]
+        with self.assertRaises(subprocess.CalledProcessError):
+            ctl.main('boot')
+        self.assertEqual(self.record()['phase'], 'writing')
+        ctl.main('boot')
+        ctl.main('boot')
+        self.assertEqual(self.events, ['rollback', 'rollback'])
+        self.assertEqual(self.record()['phase'], 'restored')
+        ctl.main('deploy')
+        self.assertEqual(self.events[2:], [*START, 'health', RESUME])
+        self.assertFalse(ctl.JOURNAL.exists())
+
+    def test_boot_guard_orders_services_and_timers_without_a_start_cycle(self):
+        unit = (ctl.HERE/'pdd-release-restore.service').read_text()
+        self.assertIn('DefaultDependencies=no', unit)
+        self.assertIn('RemainAfterExit=true', unit)
+        self.assertIn('controller.py boot', unit)
+        self.assertIn('restore_pages.py boot', unit)
+        self.assertNotIn('systemctl', unit)
+        self.assertNotIn('network-online.target', unit)
+        drop = (ctl.HERE/'restore.conf').read_text()
+        for directive in ('Requires', 'After'):
+            self.assertIn(directive+'=pdd-release-restore.service', drop)
+        setup = (ctl.HERE/'install.sh').read_text()
+        for unit in (ctl.DESKTOP, ctl.WEB, 'pdd-web-login.service', 'pdd-release.service',
+                     'pdd-operations-{daily,review,repair,backup}.{timer,service}'):
+            self.assertIn(unit, setup)
+        self.assertIn('45-pdd-release-restore.conf', setup)
 
     def test_normal_order_and_only_previously_active_timers_resume(self):
         self.states[ctl.TIMERS[3]] = 'failed'

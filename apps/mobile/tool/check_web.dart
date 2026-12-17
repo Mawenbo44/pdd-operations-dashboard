@@ -201,10 +201,33 @@ Future<void> checkAnswers(DeskConnection site) async {
         .map((source) => source.shop)
         .toSet();
     require(answer.provider == 'local' && profitShops.containsAll(ids), mode);
+    require(answer.sources.any((s) => s.supplemental), '保留补充查询');
     for (final source in answer.sources) {
-      require(answer.resolve(report, source) != null, '依据跳转');
+      final resolved = answer.resolve(report, source);
+      if (source.supplemental) {
+        final card = report.all.singleWhere(
+          (c) => c.shop == source.shop && c.id == source.scene,
+        );
+        require(
+          source.evidenceHash != null &&
+              source.evidenceHash != card.evidenceHash &&
+              resolved == null,
+          '补充查询不可跳转到普通决策卡',
+        );
+      } else {
+        require(resolved != null, '依据跳转');
+      }
     }
   }
+  final pair = await api.ask(scope, 'fixture-a 和 fixture-b 哪家店利润高？', 'auto');
+  final comparison = pair.sources.singleWhere((source) => source.scene == 1);
+  require(
+    pair.evidenceScope.matches(Scope(ids.take(2).toList(), scope.first, scope.last)) &&
+        pair.resolve(report, comparison) == null,
+    '两店比较不能引用三店合计',
+  );
+  final pairReport = await api.load(pair.evidenceScope);
+  require(pair.resolve(pairReport, comparison) != null, '按点名范围核对两店依据');
   // A named shop can fail while the remaining reports are available.
   // The dashboard must never substitute one of those stores in this reply.
   final unavailable = await api.ask(scope, '遇到缺报演练，fixture-a的利润是多少？', 'auto');

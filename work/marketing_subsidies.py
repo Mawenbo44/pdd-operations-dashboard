@@ -15,16 +15,24 @@ PLATFORM = ('平台补贴汇入', '平台补贴退回')
 HINTS = ('活动补贴', '营销补贴', '现金补贴', '报名补贴', '平台补贴')
 
 
+def coupon_kind(amount, kind, detail, text):
+    """Identify a coupon from the signed posting, never from a net order total."""
+    if type(amount) is not int or kind != '优惠券结算':
+        return None
+    if detail == '优惠券补贴' and amount > 0 and text in (None, '', '交易收入-优惠券结算', '优惠券补贴'):
+        return COUPON[0]
+    if detail == '退款退优惠券' and amount < 0 and text in (None, '', '交易退款-优惠券结算', '退款退优惠券'):
+        return COUPON[1]
+    return None
+
+
 def flow_kind(row):
     """Identify only explicit signed cash entries. Never infer a reversal from the sign."""
     if len(row) < 8 or type(row[4]) is not int:
         return None
     amount, kind, detail, text = row[4:8]
     if kind == '优惠券结算':
-        if detail == '优惠券补贴' and amount > 0 and text in (None, '', '交易收入-优惠券结算', '优惠券补贴'):
-            return COUPON[0]
-        if detail == '退款退优惠券' and amount < 0 and text in (None, '', '交易退款-优惠券结算', '退款退优惠券'):
-            return COUPON[1]
+        return coupon_kind(amount, kind, detail, text)
     if kind == '其他':
         if detail in ('其他', '其他收入') and text == '平台补贴-补贴汇入' and amount > 0:
             return PLATFORM[0]

@@ -7,6 +7,7 @@ import time
 
 from business_ledger import connect,stamp,TZ,verified_days
 from incremental_profit import midnight,day_of
+from source_identity import matches_mall
 
 
 def init(db):
@@ -38,9 +39,13 @@ UNVERIFIED='回款凭据待核'
 
 def receipt_evidence(order,entries,settled):
     """Compare observed gross cash and its two components, independently of refunds."""
+    from marketing_subsidies import coupon_kind
     if not entries:return None,''
     if any(type(x[2]) is not int for x in entries):
         return None,UNVERIFIED+'，入账金额缺失'
+    if any(x[2]<=0 or (x[1]=='优惠券补贴' and
+           not coupon_kind(x[2],'优惠券结算',x[1],x[4] if len(x)>4 else None)) for x in entries):
+        return None,UNVERIFIED+'，回款或券入账方向、描述异常'
     total=sum(x[2] for x in entries)
     if any(x[0] not in settled for x in entries):
         return total,UNVERIFIED+'，入账日账单未结或不完整'
@@ -98,7 +103,7 @@ def candidates(db,mid,first):
     # The date range selects sales. Look up receipts by the indexed shop/order
     # key, including any earlier posting that needs a date check.
     rows=db.execute("""select p.sn,p.day,p.status,p.received,p.paid,p.platform,
-            b.day as posted,b.amount,b.kind,b.bid from parts p
+            b.day as posted,b.amount,b.kind,b.bid,b.description from parts p
         left join bills b on b.mid=p.mid and b.sn=p.sn and b.day<=?
             and (b.kind='交易收入' or (b.kind='优惠券结算' and b.detail='优惠券补贴'))
         where p.mid=? and p.day between ? and ? and p.received>=0 and p.sn<>''
@@ -108,7 +113,7 @@ def candidates(db,mid,first):
     for sn,group in groupby(rows,lambda r:r['sn']):
         lines=list(group)
         r=lines[0]
-        entries=[(x['posted'],'订单回款' if x['kind']=='交易收入' else '优惠券补贴',x['amount'],x['bid'])
+        entries=[(x['posted'],'订单回款' if x['kind']=='交易收入' else '优惠券补贴',x['amount'],x['bid'],x['description'])
                  for x in lines if x['posted']]
         paid,issue=receipt_evidence(r,entries,settled)
         # The status endpoint only returns the gross amount. Legacy rows with
@@ -135,7 +140,7 @@ def candidates(db,mid,first):
 def verify_record(order,day,*,sn=None,mid=None):
     if sn is not None and str(order.get('order_sn') or '').strip()!=sn:
         raise ValueError('最新订单编号不匹配')
-    if mid is not None and any(str(order[k])!=str(mid) for k in ('mallId','mall_id') if k in order):
+    if mid is not None and not matches_mall(order,mid):
         raise ValueError('最新订单店铺不匹配')
     status=order.get('order_status_str')
     if (type(order.get('pay_status')) is not int or order['pay_status'] not in (2,4)

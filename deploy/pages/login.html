@@ -333,6 +333,16 @@ show.hidden=false;
 show.onclick=()=>reveal(password.type==='password');
 window.addEventListener('pagehide',()=>reveal(false));
 document.querySelector('form').addEventListener('submit',()=>reveal(false));
+function notifyAccountChange(){
+ const key='desk-account-changed';
+ try{localStorage.setItem(key,String(Date.now()));return}catch{}
+ // Storage may be read-only. The fallback carries no login or business data.
+ try{
+  const channel=new BroadcastChannel(key);
+  channel.postMessage('changed');
+  channel.close()
+ }catch{}
+}
 if(location.pathname==='/join'){
  const token=location.hash.slice(1),form=document.querySelector('form'),btn=form.querySelector('button[type=submit]'),error=document.getElementById('error');
  const title=document.getElementById('title'),desc=document.getElementById('desc'),note=document.getElementById('note');
@@ -374,13 +384,13 @@ if(location.pathname==='/join'){
    const data=new URLSearchParams(new FormData(form));data.set('invitation',token);data.set('role',role);
    const res=await fetch('/join',{method:'POST',body:data});
    if(res.ok){
-    try{localStorage.setItem('desk-account-changed',String(Date.now()))}catch{}
+    notifyAccountChange()
     location.replace('/');return
    }
    error.textContent=(await res.json()).error||'注册失败，请稍后重试。'
   }catch{error.textContent='请求未完成，请稍后重试。'}finally{btn.disabled=false}
  }
 }else{
- try{localStorage.setItem('desk-account-changed',String(Date.now()))}catch{}
+ notifyAccountChange()
 }
 </script></body></html>

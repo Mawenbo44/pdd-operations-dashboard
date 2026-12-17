@@ -208,7 +208,7 @@ def _select(db,mid,r,body,now,folder,workspace):
 
 def _draft(db,mid,data,r,body,now,ref):
     require(r['state']=='selected','请先确认经营方案，不要重复创建草稿')
-    require(len(data['draft'])<300,'草稿已达上限，请先整理')
+    ops._require_draft_space(data)
     rows=body.get('variants')
     require(isinstance(rows,list) and len(rows)==len(r['variants']),'请确认全部已选规格')
     title=body.get('title') or r['copy']['title']
@@ -254,11 +254,51 @@ def _draft(db,mid,data,r,body,now,ref):
     if not p.get('detailGallery'):blocks.append('尚未确认详情图片')
     preview=publish.preview(mid,p,image)
     d=dict(product=p,image=image,id=ref,checked=now,preview=preview,state='draft',launchId=r['id'],
-           demo=r['demo'],launchBlocks=list(dict.fromkeys(blocks)),launchGoal=r['input']['goal'],
+           demo=r['demo'],sizeVersion=launch_plans.SIZE_VERSION,
+           launchBlocks=list(dict.fromkeys(blocks)),launchGoal=r['input']['goal'],
            launchGoalType=r['input']['goalType'])
     r.update(draftId=ref,state='drafted')
     _save(db,mid,r)
     return ops._put(db,mid,'draft',d)
+
+
+def validate_draft(db,mid,draft):
+    """Recheck quantities at request and confirmation, including saved older plans."""
+    runs=load(db,mid,draft['launchId'])
+    require(runs and not runs[0]['demo'] and runs[0].get('draftId')==draft['id'],
+            '请重新核实正式方案和草稿')
+    run=runs[0]
+    variants=draft['product'].get('variants',[])
+    require(len(variants)==len(run['variants']) and variants,'草稿规格已变化，请重新生成')
+    for sku,row in zip(run['variants'],variants):
+        expected=_source(run,sku)
+        raw=row['input']
+        require(all(raw[k]==expected[k] for k in ('name','sku','cost','units')) and
+                sku['purchase']==launch_plans._purchase(run['input']['unit'],sku['units'],run['input']['cost'])
+                ==raw['cost']*raw['units'],'采购量或成本与方案不符，请重新生成')
+
+
+def validate_trial(db,mid,data,task):
+    """A local trial becomes bound to the official listing once submitted."""
+    runs=load(db,mid,task['launchId'])
+    require(runs and not runs[0]['demo'] and runs[0].get('selected')==task['plan'],
+            '测款方案已变化，请刷新')
+    run=runs[0]
+    if run['state']=='selected':
+        return
+    require(run['state']=='drafted' and run.get('draftId'),'请先确认上新方案')
+    draft=ops._find(data,'draft',run['draftId'])
+    require(draft.get('launchId')==run['id'] and not draft.get('demo'),'请核对测款方案与草稿')
+    receipt=draft.get('submission') or {}
+    if not draft.get('sent') and not receipt.get('goodsId') and draft['state'] not in (
+            'submitted','editing','reviewing','unknown','uncertain','approved','rejected'):
+        return
+    report=draft.get('report') or {}
+    require(draft.get('mode')=='live' and draft['state']=='approved' and report.get('state')=='approved'
+            and receipt.get('commitId') and receipt['commitId']==report.get('commitId')
+            and receipt.get('goodsId')==report.get('goodsId')==task['goodsId']
+            and all(str(r.get('mallId',mid))==str(mid) for r in (receipt,report)),
+            '请先核对本店正式审核回执，测款商品须与审核通过的商品一致')
 
 
 def perform(db,mid,data,folder,op,body,now,ref,workspace):
@@ -277,6 +317,7 @@ def perform(db,mid,data,folder,op,body,now,ref,workspace):
                 '此方案已有待审批或执行中的测试')
         task=ops._task(db,mid,data,folder,'trial',dict(body,title=r['input']['name']+' · 新品测款'),now,ref)
         task.update(launchId=key,plan=r['selected'])
+        validate_trial(db,mid,data,task)
         return ops._put(db,mid,'task',task)
     except ValueError as e:
         if isinstance(e,ops.Invalid):raise

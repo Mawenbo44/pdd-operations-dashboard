@@ -5,6 +5,7 @@ import datetime as dt
 from business_ledger import TZ,connect,stamp,dates
 from merchant_exports import require
 from statement_sync import portal,intervals
+from source_identity import verify_mall
 
 FIELDS=('payOrdrAmt','payOrdrCnt','payOrdrUsrCnt','payUvRto','sucRfOrdrAmt1d','sucRfOrdrCnt1d')
 LABELS=('成交金额(元)','成交订单数','成交买家数','成交转化率','退款金额(元)','退款单数')
@@ -68,6 +69,7 @@ def collect(folder,cdp,mid,port,first,last):
         for day,payload in main.execute('select state_date,payload from detail_daily where mall_id=? and state_date between ? and ?',
                                         (mid,str(first),str(last))):
             raw=json.loads(payload)
+            verify_mall(raw,mid)
             expected=''.join('-' if raw.get(k) is None else 'V' for k in FIELDS)
             if '-' in expected and prior.get(day)!=expected:needed.add(day)
         if not needed:return

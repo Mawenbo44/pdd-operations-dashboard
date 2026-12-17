@@ -135,6 +135,9 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append(f'{missing} 件缺成本')
     if missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
+    if (inc or {}).get('fulfilmentGap'):
+        cost=None
+        gaps.append('发货前退款履约凭据待核')
     if (inc or {}).get('saleConflict'):
         from business_ledger import SALE_CONFLICT
         gaps.append(SALE_CONFLICT)
@@ -198,6 +201,8 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
             other = inc['other']
             if manual is None:
                 fee, fee_source = inc['fee'], 'bill'
+        elif inc.get('billConflict'):
+            gaps.append('增量与资金流水不一致')
         else:
             gaps.append('资金流水有待分类项目' if inc['unclassified'] else '资金流水待补采')
         if inc['refundGap']:
@@ -232,6 +237,9 @@ def reconcile(data, today=None):
 
     flow = data.get('incremental', {})
     incremental = flow.get('days', {})
+    pending_cost=set(flow.get('care',{}).get('pendingCostOrders',()))
+    conflict_days={record['day'] for r in data['refunds'] if r.get('conflictRecord')
+                   for record in (r,r['conflictRecord']) if record['day']}
     summaries = [
         calculate_day(day, sales[day], refunds[day], promos[day], fees.get(day), daily.get(day),
                       coverage, loaded, costs, today, incremental.get(day))
@@ -242,6 +250,18 @@ def reconcile(data, today=None):
     for row in summaries:
         day=row['day']
         if day in incremental:continue
+        if day in conflict_days:
+            row.update(refund=None,profit=None)
+            row['gaps'].append('成功售后与退款记录不一致')
+        if any(r['sn'] in pending_cost for r in sales[day]):
+            row.update(cost=None,profit=None)
+            row['gaps'].append('发货前退款履约凭据待核')
+        for gap in flow.get('care',{}).get('adjustments',{}).get(day,{}).get('gaps',()):
+            row['profit']=None
+            row['gaps'].append(gap)
+        if day in flow.get('billConflictDays',()):
+            row.update(other=None,profit=None)
+            row['gaps'].append('增量与资金流水不一致')
         if day in flow.get('saleConflicts',{}):
             from business_ledger import SALE_CONFLICT
             row.update(income=None,cost=None,profit=None)

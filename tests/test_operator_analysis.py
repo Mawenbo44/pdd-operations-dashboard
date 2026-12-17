@@ -69,6 +69,15 @@ class OperatingTests(unittest.TestCase):
             self.assertEqual([r[3] for r in picked],codes)
             self.assertEqual(op.locate(rows,op.selector(text))[0],picked)
 
+    def test_goods_and_sku_identifiers_are_distinct_filters(self):
+        rows=[['','','101','202','','5斤'],['','','202','303','','2斤']]
+        for q,expected in [('SKU:202',rows[:1]),('规格号202',rows[:1]),('商品ID:202',rows[1:]),
+                           ('商品 ID:202 SKU:202',[]),('商品ID:101 SKU:202 5斤',rows[:1]),
+                           ('商品ID:101 SKU:202 2斤',[])]:
+            with self.subTest(q=q):
+                self.assertEqual(op.locate(rows,q)[0],expected)
+                self.assertEqual(op.locate(rows,op.selector(q))[0],expected)
+
     def test_receipt_delta_tracks_new_lost_and_matched_packs(self):
         def item(sku,n,v):
             r=list(self.items[0])

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import pwd
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 ROOT = Path('/var/lib/pdd-release-control')
 JOURNAL = ROOT / 'interrupted.json'
 HERE = Path(__file__).resolve().parent
+GATE = HERE / 'maintenance.lock'
 DESKTOP = 'pdd-dashboard.service'
 WEB = 'pdd-native-web.service'
 JOBS = tuple(f'pdd-operations-{name}.service' for name in ('daily', 'repair', 'review', 'backup'))
@@ -92,7 +94,7 @@ def start():
     service('start', WEB)
 
 
-def restore():
+def restore(*, offline=False):
     """Resume only timers that were active. Never restore business databases."""
     if not JOURNAL.exists():
         return
@@ -109,10 +111,15 @@ def restore():
     ):
         raise RuntimeError('恢复记录异常，需人工复核')
     if phase == 'writing':
-        stop()
+        if not offline:
+            stop()
         worker('rollback')
         remember('restored', timers)
         phase = 'restored'
+    if offline:
+        # The boot prerequisite cannot start any of the units that depend on it.
+        # Keep the journal for the subsequent online health and timer recovery.
+        return
     if phase in ('stopping', 'restored'):
         start()
         worker('health')
@@ -134,9 +141,21 @@ def deploy():
         if not idle():
             print('定时任务已经启动，延至下次检查')
             return
-        worker('check')
-        remember('stopping', timers)
-        stop()
+        # Stable, root-owned inode shared with all dashboard write admissions.
+        # Release only after both services stop so the snapshot can take shop locks.
+        with os.fdopen(os.open(GATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as gate:
+            meta = os.fstat(gate.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o644):
+                raise RuntimeError('维护锁属性异常')
+            try:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print('业务正在写入，延至下次检查')
+                return
+            worker('check')
+            remember('stopping', timers)
+            stop()
         worker('backup')
         remember('writing', timers)
         worker('apply')
@@ -149,13 +168,13 @@ def deploy():
 
 
 def main(action):
-    if action not in ('deploy', 'recover'):
+    if action not in ('deploy', 'recover', 'boot'):
         raise ValueError('未知操作')
     os.umask(0o077)
     with (ROOT / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if JOURNAL.exists():
-            restore()
+            restore(offline=action == 'boot')
         elif action == 'deploy':
             deploy()
 

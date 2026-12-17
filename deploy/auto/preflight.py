@@ -141,7 +141,26 @@ def check(app, backup):
         check_idle(folder)
         if key in bound and not all(regular(folder / name) for name in ('pdd.db', 'collection.db')):
             raise Blocked('已绑定店铺缺少必要账本')
+    check_space(app, backup, bound)
     return bound
+
+
+def check_space(app, backup, bound):
+    # Peak usage includes the SQLite copies, archive and verification extraction.
+    # Count only known files, never walk browser profiles or unrelated shop data.
+    root = app.parent / 'predeploy-backups'
+    if not regular(root, directory=True):
+        root = app.parent
+    accounts = app / 'work/accounts'
+    paths = [accounts/'registry.db', accounts/'sugar-casde.json',
+             app/'outputs/live-cockpit.html', app/'outputs/sync-status.json']
+    paths.extend(app/'work/live-data'/name for name in backup.FILES)
+    for key in bound:
+        paths.extend(accounts/key/name for name in (*backup.FILES, 'dashboard.html'))
+    paths.extend(p.with_name(p.name + '-wal') for p in tuple(paths) if p.suffix == '.db')
+    size = sum(p.stat().st_size for p in paths if regular(p))
+    if shutil.disk_usage(root).free <= 256 * 1024**2 + 3 * size:
+        raise Blocked('部署备份可用空间不足，请核实快照和磁盘容量')
 
 
 def checksum(stream):

@@ -105,6 +105,8 @@ def install():
     if hook.exists():
         r.require(r.read(hook) == config, '本机已有其他同名发布配置')
     scripts = {name: (HERE / name).read_bytes() for name in SCRIPTS}
+    # Install the matching parser even when upgrading a host with the original publisher.
+    scripts['auth_form.py'] = (HERE.parent/'auto/auth_form.py').read_bytes()
     # Reuse the administrator-installed GitHub client, including any local timeout fix.
     scripts['source.py'] = r.read(SOURCE)
     for name, data in scripts.items():

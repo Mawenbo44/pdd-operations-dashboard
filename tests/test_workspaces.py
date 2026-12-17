@@ -58,7 +58,12 @@ class Registry(unittest.TestCase):
 
     def login(self,key,mid,name):
         def fake_cli(env,args,timeout):
-            if args[0]=='sync':return dict(ok=True,mall_id=mid,mall_name=name)
+            if args[0]=='sync':
+                with closing(sqlite3.connect(self.base/key/'pdd.db')) as db, db:
+                    db.execute('create table if not exists sync_snapshot(mall_id integer)')
+                    if not db.execute('select 1 from sync_snapshot').fetchone():
+                        db.execute('insert into sync_snapshot values(?)',(mid,))
+                return dict(ok=True,mall_id=mid,mall_name=name)
             if args[0]=='list':return dict(shops=[])
             if args[0]=='report':
                 self.assertEqual(env['PDD_ACCOUNT_LABEL'],accounts.get(key)['label'])

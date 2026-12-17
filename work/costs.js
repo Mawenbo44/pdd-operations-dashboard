@@ -53,7 +53,7 @@ window.showCosts=async function(nonce){
  const navHtml=`<div class="cb-metrics">${metric('catalog','今日已有成本',priced+' / '+catalog.length,'按 SKU 统计')+metric('missing','有历史缺口的 SKU',missing.length,'点击补录缺少成本的日期')+metric('orders','待核成本的订单行',count,'含规格、件数待核')+metric('history','成本变更',log.length,'按保存批次追溯')}</div><div class="tabs">${nav}</div>`;
  const checked=new Set();
  const inventory=tab==='catalog'||tab==='missing';
- let filter='',pg=0,filtered=[];
+ let filter=inventory?state.view:'',pg=0,filtered=[];
  const help={catalog:'显示今天生效的成本。未调价会沿用上一版，可在历史中查看未来版本。',missing:'按已采订单列出历史成本缺项，首次建议日期为最早缺成本的成交日。请核实后保存。',orders:'按成交日从新到旧显示本店已采订单。已核实的发货前全额退款免计成本。',history:'单击详情查看变更前后金额。撤销按整批执行，同一记录如有后续变更，先撤销最新的一批。'};
  const bulk=`<div class="cb-tools"><span id="cbSelected"></span>${button('multi','批量定价','disabled','')+button('pct','比例调价','disabled','')+button('daily','今日调价','','primary')}</div>`;
  const search=`<input id="cbSearch" type="search" placeholder="搜索${tab==='orders'?'订单号、商品或 SKU':tab==='history'?'SKU、订单号或备注':'商品、规格或 SKU'}" aria-label="搜索成本记录">`;
@@ -116,6 +116,7 @@ window.showCosts=async function(nonce){
   toggle()
  }
  if(tab!=='upload'){
+  $('cbSearch').value=filter;
   $('cbSearch').oninput=e=>{pg=0;filter=e.target.value;draw()};
   $('cbTable').onchange=e=>{
    const el=e.target;

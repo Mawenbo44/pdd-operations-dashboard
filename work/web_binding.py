@@ -2,7 +2,6 @@
 import os
 import secrets
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack
@@ -11,6 +10,11 @@ from urllib.request import Request, urlopen
 import account_manager as accounts
 
 SOCKET_DIR=Path('/run/pdd-bind-web')
+
+def allowed_origin(value):
+    expected = os.environ.get('PDD_WEB_ORIGIN','https://pdd.aitianhui.cn')
+    return bool(expected and value == expected and expected.startswith('https://'))
+
 
 def login(row,env):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:

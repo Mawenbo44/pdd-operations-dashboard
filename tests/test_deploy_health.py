@@ -42,6 +42,27 @@ class HealthTests(unittest.TestCase):
         self.assertNotIn(str(missing), result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_application_health_and_template_release_share_form_contract(self):
+        from deploy.pages_release import fetch
+        self.assertIs(fetch.validate, health.validate)
+        original = (ROOT/'deploy/pages/login.html').read_bytes()
+        bodies = {(18764, '/account-id'): b'main', (18767, '/desk'): b'<html>desk</html>',
+                  (18767, '/desk/app.js'): b'load();'}
+        marker = b'type="password"'
+        self.assertIn(marker, original)
+        with patch.object(health, 'get', side_effect=lambda port, path, *a, **k: bodies.get((port, path), b'')):
+            for variant in (marker, b"type='password'", b'type = "password"'):
+                bodies[443, '/login'] = original.replace(marker, variant)
+                fetch.validate('login.html', bodies[443, '/login'])
+                health.check_once(self.hashes)
+            for malformed in (original.replace(marker, b'type="text"'),
+                              original.replace(b'<!--ERROR-->', b'')):
+                bodies[443, '/login'] = malformed
+                with self.assertRaises(ValueError):
+                    fetch.validate('login.html', malformed)
+                with self.assertRaises(health.CheckFailed):
+                    health.check_once(self.hashes)
+
     def test_requires_consecutive_successes(self):
         with (
             patch.object(
@@ -154,7 +175,7 @@ class HealthTests(unittest.TestCase):
             (False, '/desk/app.js'): (200, b'load();', []),
             (False, '/me'): (403, b'', []),
             (True, '/desk'): (303, b'', ['https://' + health.HOST + '/login']),
-            (True, '/login'): (200, b'<form><input type="password"></form>', []),
+            (True, '/login'): (200, (ROOT/'deploy/pages/login.html').read_bytes(), []),
         }
         http_port, https_port = self.serve(), self.serve(server_context)
         ports = []

@@ -51,10 +51,10 @@ def stamp():
     return dt.datetime.now(TZ).isoformat(timespec='seconds')
 
 
-def record(db,mid,source,counts):
+def record(db,mid,source,counts,*,observed_at=None):
     now=stamp()
     db.executemany('insert or replace into source_days values(?,?,?,?,?,?,?)',
-        [(mid,source,k,'complete',n,now,now) for k,n in counts.items()])
+        [(mid,source,k,'complete',n,observed_at or now,now) for k,n in counts.items()])
 
 
 def failure(db,mid,source,start,end):
@@ -140,7 +140,15 @@ def _verify_bill_ids(db,mid,start,end,incoming):
     return used
 
 
-def save_bills(db,mid,start,end,bills,detail):
+def check_bill_counts(db,mid,start,end,counts):
+    """The previous verified count survives even if stored detail rows were lost."""
+    for day,n in db.execute("""select day,n from source_days where mid=? and source='bills'
+                               and day between ? and ? and n>0""",(mid,str(start),str(end))):
+        if counts[day]<n:
+            raise ValueError('账单少于历史核验笔数')
+
+
+def save_bills(db,mid,start,end,bills,detail,*,observed_at=None):
     counts=dict.fromkeys(dates(start,end),0)
     if type(mid) is not int or mid<=0 or set(detail)!=set(bills):
         raise ValueError('资金字段不完整')
@@ -158,10 +166,7 @@ def save_bills(db,mid,start,end,bills,detail):
         counts[day]+=1
     with db:
         db.execute('begin immediate')
-        for day,n in db.execute("""select day,n from source_days where mid=? and source='bills'
-                                    and day between ? and ? and n>0""",(mid,str(start),str(end))):
-            if counts[day]<n:
-                raise ValueError('实时账单少于历史核验笔数')
+        check_bill_counts(db,mid,start,end,counts)
         used=_verify_bill_ids(db,mid,start,end,incoming)
         data=((mid,key,*values,json.dumps(detail[key],ensure_ascii=False))
               for key,values in bills.items() if key not in used)
@@ -169,7 +174,7 @@ def save_bills(db,mid,start,end,bills,detail):
             db.executemany('insert into bills values(?,?,?,?,?,?,?,?,?)',data)
         except sqlite3.IntegrityError as exc:
             raise ValueError('账单跨日期冲突') from exc
-        record(db,mid,'bills',counts)
+        record(db,mid,'bills',counts,observed_at=observed_at)
 
 
 def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
@@ -189,9 +194,11 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
             detail={}
             try:
                 resolve_mall_id(cdp,[],mid)
+                # A last page received after midnight cannot close an intraday first page.
+                observed_at=stamp()
                 rows=read_bills(port,mid,start,end,detail=detail)
                 resolve_mall_id(cdp,[],mid)
-                save_bills(db,mid,start,end,rows,detail)
+                save_bills(db,mid,start,end,rows,detail,observed_at=observed_at)
                 print('资金',start,end,len(rows),flush=True)
             except Exception:
                 failure(db,mid,'bills',start,end)
@@ -317,6 +324,7 @@ SALE_CONFLICT='成交订单与实收账本不一致'
 def reconcile_sales(db,mid,parts,closed,*,attached=False):
     """Compare the order, amount and cost basis on every jointly covered day."""
     from collections import defaultdict
+    from profit_import import UNDATED
     schema='mainshop' if attached else 'main'
     if not closed or not db.execute(f"select 1 from {schema}.sqlite_master where name='p_loaded'").fetchone():
         return {},{}
@@ -333,17 +341,17 @@ def reconcile_sales(db,mid,parts,closed,*,attached=False):
     def index(rows):
         result=defaultdict(dict)
         seen={}
-        for sn,d,value,*identity in rows:
+        for sn,d,value,status,*identity in rows:
             if d not in eligible:continue
-            if not sn or type(value) is not int or value<0 or sn in seen:
+            if not sn or type(value) is not int or value<0 or sn in seen or status in UNDATED:
                 conflicts[d].add(sn)
                 if sn in seen:conflicts[seen[sn]].add(sn)
             seen[sn]=d
             result[d][sn]=(value,*identity)
         return result
-    source=index((sn,r['day'],r['received'],*(r['gid' if k=='goods_id' else k] for k in fields))
-                 for sn,r in parts)
-    projection=','.join(['sn','day','income',*fields])
+    source=index((sn,r['day'],r['received'],r['status'] if 'status' in r.keys() else None,
+                  *(r['gid' if k=='goods_id' else k] for k in fields)) for sn,r in parts)
+    projection=','.join(['sn','day','income','status' if 'status' in columns else 'NULL',*fields])
     posted=index(db.execute(f'select {projection} from {schema}.p_sale where mid=? and day between ? and ?',
                             (mid,min(eligible),max(eligible))))
     totals={}
@@ -354,6 +362,52 @@ def reconcile_sales(db,mid,parts,closed,*,attached=False):
             conflicts[d].update(sn for sn in left.keys()&right.keys() if left[sn]!=right[sn])
         if d not in conflicts:totals[d]=(len(left),sum(v[0] for v in left.values()))
     return totals,dict(conflicts)
+
+
+def bill_conflicts(evidence, cached, closed):
+    """Compare one shop's quick postings to its retained statements, before date filtering."""
+    from collections import Counter
+    fields=('day','sn','amount','kind','detail','description')
+    known={}
+    conflicts=set()
+    unbound=Counter()
+    for row in evidence:
+        bid=row['bid']
+        facts=tuple(row[k] for k in fields)
+        keys=[bid]
+        if str(bid).startswith('导出-'):
+            try:
+                meta=json.loads(row['meta'] or '{}')
+            except (TypeError,ValueError,RecursionError):
+                meta=None
+            if not isinstance(meta,dict):
+                conflicts.add(row['day'])
+                continue
+            if 'platformBillId' in meta:
+                alias=meta['platformBillId']
+                if isinstance(alias,str) and alias.strip():
+                    if alias!=bid:keys.append(alias)
+                else:
+                    conflicts.add(row['day'])
+            elif bid not in cached:
+                # Reserve rows with a known ID first. Only unbound exports can
+                # explain another ID by an exact, one-to-one signed match.
+                unbound[facts]+=1
+        for key in keys:
+            if key in known:
+                conflicts.update((row['day'],known[key][0]))
+            known[key]=facts
+    for bid,values in cached.items():
+        actual=known.get(bid)
+        if actual is not None:
+            if tuple(values)!=actual or type(values[2]) is not int:
+                conflicts.update((actual[0],values[0]))
+        elif values[0] in closed:
+            if type(values[2]) is int and unbound[tuple(values)]:
+                unbound[tuple(values)]-=1
+            else:
+                conflicts.add(values[0])
+    return conflicts
 
 
 def enrich(cache,folder,mid,*,sales_db=None):
@@ -375,37 +429,34 @@ def enrich(cache,folder,mid,*,sales_db=None):
             raise ValueError('缓存日期范围异常')
         window=set(dates(dt.date.fromisoformat(start),today))
         old_dates={d for d in window if old['since']<=d<=old['through']}
-        out=dict(old,since=start,through=str(today),bills=dict(old['bills']))
+        out=dict(old,since=start,through=str(today))
         from payment_reconciliation import read_checked
         out['payment_proof']=read_checked(folder,mid,db,cache)
-        for key,source in [('bill_days','bills'),('order_days','orders'),('refund_days','refunds')]:
+        def closed(source):
+            return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d and d<str(today)}
+        closed_orders=closed('orders')
+        closed_applications=closed('refunds')
+        for key,accepted in [('order_days',closed_orders),('refund_days',closed_applications)]:
             covered=set(old.get(key,old_dates)) & old_dates
-            accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}
-            if source=='bills':
-                # A quick-sync amount is provisional for the current day only.
-                # A failed run after midnight cannot promote it to a closed bill.
-                covered.intersection_update({str(today)})
-                from collections import Counter
-                # Match historical downloads with live IDs without ever double counting them.
-                evidence=list(db.execute('select bid,day,sn,amount,kind,detail,description from bills where mid=?',(mid,)))
-                incoming={r[0] for r in evidence}
-                local_days={r[1] for r in evidence if str(r[0]).startswith('导出-') and r[1] in accepted}
-                if local_days:
-                    exported=Counter(tuple(r[1:]) for r in evidence if r[1] in local_days)
-                    for bid,v in old['bills'].items():
-                        if v[0] in local_days and exported[tuple(v)]>0:
-                            exported[tuple(v)]-=1
-                            incoming.add(bid)
-                            out['bills'].pop(bid,None)
-                conflicts={values[0] for bid,values in old['bills'].items() if values[0] in accepted and bid not in incoming}
-                accepted-=conflicts
-                covered-=conflicts
-                for row in evidence:
-                    if row[1] not in accepted:continue
-                    if row[0] in out['bills'] and list(row[1:4])!=out['bills'][row[0]][:3]:
-                        accepted.discard(row[1]);covered.discard(row[1]);continue
-                    out['bills'][row[0]]=list(row[1:])
-            out[key]=sorted(covered|accepted)
+            out[key]=sorted(covered | (accepted & window))
+        # Closed history has a single source of amounts. The cache can
+        # challenge that source but can never add another historical posting.
+        evidence=list(db.execute("""select mid,bid,day,sn,amount,kind,detail,description,meta
+                                    from bills where mid=?""",(mid,)))
+        complete=closed('bills')
+        conflicts=bill_conflicts(evidence,old['bills'],complete)
+        complete-=conflicts
+        out['bill_conflicts']=conflicts
+        live=set(old.get('bill_days',old_dates)) & old_dates & {str(today)}
+        out['bill_days']=sorted(((complete & window) | live)-conflicts)
+        out['bills']={bid:v for bid,v in old['bills'].items() if v[0]==str(today) and v[0] not in conflicts}
+        debits=[]
+        for r in evidence:
+            is_debit=r['kind']=='退款' or r['detail']=='退款退优惠券'
+            if is_debit:debits.append(r)
+            # Retain prior debits for repeated claims across the window edge.
+            if r['day'] in complete and (is_debit or r['day'] in window):
+                out['bills'][r['bid']]=list(r[2:8])
         import service_expenses
         choices=service_expenses.decisions(folder,mid)
         out['service_decisions']={bid:service_expenses.match(choices,mid,bid,values)
@@ -415,9 +466,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
             out['daily_ads']={d:v for d,v in db.execute(
                 'select day,amount from promotion_report where mid=? and day<?',(mid,str(today)) ) if type(v) is int and v>=0}
         from refund_links import reconcile,verified_order_ids
-        complete={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
         cases=list(db.execute("select * from cases where mid=? and status='退款成功' and day is not null",(mid,)))
-        debits=list(db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",(mid,)))
         matched=reconcile(cases,debits,complete)
         verified=verified_order_ids(cases,debits,matched,complete)
         # A coupon booking can post later than the refund it accompanies.
@@ -435,7 +484,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
                 elif sn in grouped and type(v) is int and v>0 and (k=='交易收入'
                         or (k,t)==('优惠券结算','优惠券补贴')):
                     receipts.add(sn)
-        index((r[1:] for r in evidence),official)
+        index((r[2:8] for r in evidence),official)
         index(out['bills'].values(),cached)
         out['principal_orders']={}
         out['included_coupons']={}
@@ -443,6 +492,9 @@ def enrich(cache,folder,mid,*,sales_db=None):
         out['closed_bill_days']=complete
         out['pending_refund_orders']={sn for sn in official.keys()|cached.keys() if sn and
                                       (sn not in verified or official[sn]!=cached[sn])}
+        out['pending_refund_orders'].update(sn for d,sn,_,kind,detail,desc in old['bills'].values()
+            if sn and d not in complete and (kind=='退款' or detail=='退款退优惠券')
+            and category(kind,detail,desc)!='售后补偿')
         for sn,rs in grouped.items():
             if sn not in verified or not official[sn] or official[sn]!=cached[sn]:continue
             # A charge inside the window may settle a case closed before it.
@@ -459,11 +511,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
                 delta=r['amount']-matched[r['ref']][0]
                 if delta:
                     out['included_coupons'].setdefault(sn,Counter())[r['day'],r['amount'],delta]+=1
-        from aftercare import policy,reviews
-        def closed(source):
-            return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d}
-        closed_orders=closed('orders')
-        closed_applications=closed('refunds')
+        from aftercare import policy,reviews,disputed_refs
         # Daily refund coverage is indexed by application date. A later
         # completion and a matched debit cannot repair a failed application
         # export. Older, individually rechecked claims can predate the window.
@@ -484,15 +532,37 @@ def enrich(cache,folder,mid,*,sales_db=None):
         for orders in rejected['refunds'].values():
             out['pending_refund_orders'].update(orders)
         out['sale_conflicts']=rejected['orders']
+        parts=list(db.execute("select * from parts where mid=?",(mid,)))
         if sales_db is not None:
-            rows=db.execute('select sn,day,received,gid,sku,qty from parts where mid=? and day between ? and ?',
-                            (mid,start,str(today)))
-            _,disputed=reconcile_sales(sales_db,mid,((r['sn'],r) for r in rows),closed_orders & window)
+            # Cost overrides and their previews are available for all retained
+            # orders, including dates outside the dashboard's rolling window.
+            # A deleted or moved part invalidates the stored row count. Retain
+            # the original scope for detecting conflicts, never as coverage.
+            recorded={d for d,t in db.execute("""select day,stamp from source_days
+                where mid=? and source='orders' and stamp is not null""",(mid,))
+                if d and d<str(today) and t[:10]>d}
+            _,disputed=reconcile_sales(sales_db,mid,((r['sn'],r) for r in parts),recorded)
             for d,orders in disputed.items():
                 out['sale_conflicts'].setdefault(d,set()).update(orders)
-        care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
-                    db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
-                    complete,closed_orders,closed_applications)
+        import refund_stages
+        candidates={r['sn'] for r in cases if r['kind']=='未发货退款'}
+        lines=defaultdict(list)
+        for row in parts:
+            if row['sn'] in candidates:lines[row['sn']].append(row)
+        blocked={sn for group in out['sale_conflicts'].values() for sn in group}
+        blocked.update(out['pending_refund_orders'])
+        if candidates and sales_db is not None:
+            from incremental_profit import confirmed_principal,refund_records
+            # An additional or conflicting cached claim also invalidates the
+            # single full-refund premise of the cost exemption.
+            blocked.update(candidates-confirmed_principal(out,refund_records(out,sales_db)))
+        stages=refund_stages.classify(db,mid,[r for r in cases if r['sn'] in candidates],lines,matched,
+                                      conflicts=blocked,source_db=sales_db)
+        care_cases=list(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)))
+        disputes=disputed_refs(db,mid,care_cases,cache=old,sales_db=sales_db)
+        care=policy(care_cases,
+                    parts,matched,reviews(folder,mid),complete,closed_orders,closed_applications,
+                    stages=stages,disputed=disputes)
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}

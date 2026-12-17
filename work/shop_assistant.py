@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import threading
 import time
+import unicodedata
 
 import decisions
 from business_ledger import TZ
@@ -142,6 +143,7 @@ _DAY_NUMBER=r'(\d{1,2})(?:\s*[日号]|(?!\d|\s*(?:[.元斤克件袋箱笔单款�
 _CALENDAR=re.compile(r'(?<!\d)(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?:\s*'+_DAY_NUMBER+r')?',re.I)
 _DANGLING_RANGE=re.compile(_RANGE+r'(?=\s*(?:$|\d|昨|今|前天|[本上这][周月]|月底|月末))')
 _OTHER_DAY=re.compile(r'(?:和|与|、|或|对比|比较)\s*\d{1,2}\s*[日号](?!店)')
+_NUMERIC_DAY=re.compile(r'(?<!\d)(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?!\d)')
 
 
 def _calendar_range(text,dates,today):
@@ -181,8 +183,16 @@ def _calendar_range(text,dates,today):
 
 def resolve_period(text,today):
     """Only the server can turn an intent into a concrete bounded reporting period."""
-    explicit=list(re.finditer(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)',text))
+    from operator_analysis import without_identifiers
+    text=without_identifiers(unicodedata.normalize('NFKC',text))
+    explicit=list(_NUMERIC_DAY.finditer(text))
+    # A date-like fragment must not borrow the current page or previous turn.
+    unmatched=_NUMERIC_DAY.sub(' ',text)
+    if re.search(r'(?<!\d)\d{4}\s*[-/]\s*\d|(?<!\d)\d{4}\.\d+[./-]\d|(?<!\d)\d{1,2}/\d{1,2}(?!\d)',unmatched):
+        raise ValueError()
     dates=list(_CALENDAR.finditer(text))
+    if (dates or explicit) and re.search(r'今天|今日|昨天|昨日|前天',text):
+        raise ValueError()
     if explicit:
         if dates or len(explicit)>2:raise ValueError()
         if len(explicit)==2 and not re.fullmatch(_RANGE,text[explicit[0].end():explicit[1].start()].strip()):
@@ -190,7 +200,11 @@ def resolve_period(text,today):
         suffix=text[explicit[-1].end():].lstrip()
         if _DANGLING_RANGE.match(suffix) or _OTHER_DAY.search(suffix):
             raise ValueError()
-        return explicit[0][1],explicit[-1][1]
+        def iso(m):
+            return str(dt.date(int(m[1]),int(m[3]),int(m[4])))
+        first,last=iso(explicit[0]),iso(explicit[-1])
+        if first>last:raise ValueError()
+        return first,last
     if dates:return _calendar_range(text,dates,today)
     if re.search(r'(?<!\d)\d{1,2}\s*[日号]?\s*'+_RANGE+r'\s*\d{1,2}\s*[日号](?!店)',text):
         raise ValueError()
@@ -271,7 +285,7 @@ def memory(shop):
 
 _VALUE=re.compile(r'(?P<prefix>[+＋−－-]?\s*[¥￥]\s*[+＋−－-]?|[+＋−－-]?)\s*'
                   r'(?<![\d.])(?P<n>\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.])\s*'
-                  r'(?P<unit>万元|元|%|％|笔|单|件|个百分点|人次|人|斤|公斤)?')
+                  r'(?P<unit>万(?:\s*元)?|元|%|％|笔|单|件|个百分点|人次|人|斤|公斤)?')
 _SHOP=re.compile(r'店铺\s*(\d+)')
 _SENTENCE=re.compile(r'[。！？；;\n]+')
 
@@ -281,30 +295,52 @@ _METRIC=re.compile(r'净利润|利润|毛利|退款|退券|实收|推广消耗|�
 _METRIC_ALIASES={'净利润':'利润','推广消耗':'推广','推广费':'推广','消耗':'推广','支付金额':'支付额'}
 _ARROW=re.compile(r'(?:→|->|(?:下跌|上涨|上升|下降|增|涨|升|降|跌|减|变)?[至到])')
 _BARE_AMOUNT=re.compile(r'(?:'+_METRIC.pattern+r')(?:为|是|为约|约|合计|总计)?[：:\s]*$')
+_LEADING_UNIT=re.compile(r'[(（]\s*(万元|万|元)\s*[)）](?:为|是|约|[:：\s])*$')
+_LOSS=re.compile(r'(负(?:数|值)?|亏(?:损)?)(?:金额|为|是|约|的|了|达|计|合计|共|[:：\s])*$')
+_EXTRA_UNIT=re.compile(r'\(?\s*(?:亏|负|万|亿|千|百|[wWkKmM]|元|件|笔|单|人|斤|公斤|%)')
 
 
-def _claims(text):
+def _claims(text,*,strict=False):
     """Keep period and metric labels bound to each amount, including A → B cards."""
     from decimal import Decimal
     end=0
     previous_metric=None
     for m in _VALUE.finditer(text):
-        unit=m['unit']
-        if re.search('[¥￥]',m['prefix']) and unit!='万元':unit='元'
         prefix=text[end:m.start()]
-        if not unit and _BARE_AMOUNT.search(prefix):
+        tail=text[m.end():].lstrip()
+        if strict and (re.search(r'\d',prefix) or prefix.rstrip().endswith('(')):
+            # A parenthesized amount may be an accounting negative. Do not
+            # silently treat it as positive or drop an unparsed numeric token.
+            raise ValueError()
+        unit=m['unit']
+        leading=_LEADING_UNIT.search(prefix)
+        currency=bool(re.search('[¥￥]',m['prefix']))
+        loss=_LOSS.search(prefix[:leading.start()] if leading else prefix)
+        if strict and not loss and re.search(r'亏|负(?!责)',prefix):
+            raise ValueError()
+        if leading:
+            if strict and (unit or currency):raise ValueError()
+            unit=leading[1]
+        if strict and (currency or loss) and unit and unit!='元' and not unit.startswith('万'):
+            raise ValueError()
+        if not unit and (currency or loss or _BARE_AMOUNT.search(prefix)):
             # A bare "本期利润8400" is an amount too. Never let it bypass
             # the consistency check just because the model omitted 元.
             unit='元'
-        if not unit:continue
+        if not unit:
+            if strict:raise ValueError()
+            continue
+        if strict and _EXTRA_UNIT.match(tail):raise ValueError()
         value=Decimal(m['n'].replace(',',''))
-        if re.search('[−－-]',m['prefix']):value=-value
-        if unit=='万元':
+        if strict and loss and '+' in m['prefix']:raise ValueError()
+        if loss or re.search('[−－-]',m['prefix']):value=-value
+        if unit.startswith('万'):
             unit='元'
             value*=10000
         labels=_PERIOD.findall(prefix)
         metrics=_METRIC.findall(prefix)
         metric=metrics[-1] if metrics and unit=='元' else None
+        if loss and loss[1].startswith('亏') and not metric:metric='利润'
         period=None
         if labels:
             period='prior' if labels[-1].startswith(('上','前')) else 'current'
@@ -317,6 +353,7 @@ def _claims(text):
         yield ('%' if unit=='％' else unit,value,period,metric)
         end=m.end()
         previous_metric=metric
+    if strict and re.search(r'\d',text[end:]):raise ValueError()
 
 
 def quantities(text):
@@ -347,6 +384,13 @@ def _indexed_evidence(contexts):
 
 
 def supported(answer,contexts,count):
+    # The response is required to be plain text, but a provider can put
+    # emphasis marks between a sign, metric, number and unit. Check the
+    # complete claim and keep the original output for display.
+    answer=unicodedata.normalize('NFKC',answer)
+    answer=re.sub(r'[*_~`]+|[\u200b-\u200f\ufeff]','',answer)
+    if re.search(r'\d\s+\d[\d,.]*\s*(?:万元|元|%)|¥(?!\s*[+−-]?\s*\d)',_SHOP.sub('店铺',answer)):
+        return False
     refs=[int(x) for x in re.findall(r'\[(\d+)\]',answer)]
     if any(x<1 or x>count for x in refs):return False
     if re.search(r'https?://|已为你(?:修改|下单|投放)|保证盈利|稳赚',answer):return False
@@ -364,7 +408,11 @@ def supported(answer,contexts,count):
         if names:
             candidates=[r for r in candidates if r[1] in names]
         if cited-{r[0] for r in candidates}:return False
-        values=set(_claims(part))
+        # Shop aliases and citations were checked above. Every other number in
+        # a reply must resolve to a quantity, even when no unit follows it.
+        prose=re.sub(r'\[\d+\]',' ',_SHOP.sub('店铺',part))
+        try:values=set(_claims(prose,strict=True))
+        except ValueError:return False
         if not values:continue
         if len(names)>1 or (len(shops)>1 and not cited):return False
         if not names and len(shops)>1:
@@ -573,12 +621,16 @@ def respond(base,workspace,body,fetch):
     if report['missing'] and not narrowed:local.append(f'有 {len(report["missing"])} 家店铺暂不可读，仅展示可用数据。')
     if not shops:local.append('所选店铺没有可读取的报表，请先检查同步状态。')
     elif not topics:local.append('请围绕所选店铺的经营数据提问。例如“推广消耗多少”“哪款要补货”或“利润为什么下降”。')
-    def add_source(card,shop=None):
+    def add_source(card,shop=None,*,supplement=None):
         # Existing mobile builds validate v1 source IDs. New clients use detailScene.
         num=card['id']
         legacy={18:5,19:2,20:11,21:4,22:9,23:6,24:7,25:4,26:7,27:6,28:12,29:5}
+        extra=None
+        if supplement is not None:
+            extra=dict(name=card['name'],period=span,selector=selector(research),detail=supplement)
         sources.append(dict(shop=shop['id'] if shop else None,scene=legacy.get(num,num),detailScene=num,
-                            evidenceHash=decisions.evidence_hash(card,[shop['id']] if shop else active),
+                            evidenceHash=decisions.evidence_hash(card,[shop['id']] if shop else active,supplement=extra),
+                            supplemental=extra is not None,
                             query=card.get('query',''),target=card['target'],
                             title=(shop['label']+' · ' if shop else '')+card['name']))
         return len(sources)
@@ -617,7 +669,7 @@ def respond(base,workspace,body,fetch):
             if num==1:continue
             card=next((x for x in shop['cards']+shop.get('insights',[]) if x['id']==num),None)
             if not card:continue
-            i=add_source(card,shop)
+            i=add_source(card,shop,supplement=shop.get('pricingGuard') if num==27 else None)
             if span[0]==str(today) and num not in (5,18,26,27):continue
             # Only server-generated summaries. Raw titles, keywords and legacy source notes
             # are never input to a model, even if the client can view those records.
@@ -646,7 +698,7 @@ def respond(base,workspace,body,fetch):
                 if key not in shop.get('research',{}) or not re.search(pattern,combined):continue
                 scene,detail=shop['research'][key]
                 card=next(c for c in shop['cards']+shop['insights'] if c['id']==scene)
-                i=add_source(dict(card,name=key),shop)
+                i=add_source(dict(card,name=key),shop,supplement=detail)
                 facts.append(dict(index=i,name=key,fact=redact(detail,all_shops)))
                 summary.append(f'[{i}] '+detail)
         if facts or values or span[0]==str(today):
@@ -705,7 +757,7 @@ def respond(base,workspace,body,fetch):
                     if tool not in shop.get('research',{}):continue
                     scene,detail=shop['research'][tool]
                     card=next(c for c in shop['cards']+shop['insights'] if c['id']==scene)
-                    i=add_source(dict(card,name=tool),shop)
+                    i=add_source(dict(card,name=tool),shop,supplement=detail)
                     more.append(dict(index=i,shop='店铺'+str(all_shops.index(shop)+1),name=tool,
                                      fact=redact(detail,all_shops)))
                 contexts.append(dict(追加证据=more))

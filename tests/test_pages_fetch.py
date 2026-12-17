@@ -117,6 +117,24 @@ class LocalGit(unittest.TestCase):
                 patch.object(subprocess, 'run', local):
             return fetch.fetch(sha, previous, source)
 
+    def test_local_pre_push_checks_actual_tree_and_auth_contract(self):
+        from deploy.ci import publish
+        work = {f.split('/')[1]: b'fixture' for f in publish.REQUIRED if f.startswith('work/')}
+        def tree(pages=PAGES, app=work):
+            return self.commit({'work': app, 'deploy': {'pages': pages}, 'outputs': {'pdd-local.py': b'app'}})
+
+        with patch.object(Path, 'cwd', return_value=self.repo):
+            publish.validate_tree(tree())
+            for bad in (tree({'login.html': LOGIN}),
+                        tree({**PAGES, 'team.html': self.blob(TEAM, '100755')}),
+                        tree({**PAGES, 'team.html': self.blob(TEAM, '120000')}),
+                        tree({**PAGES, 'login.html': b'broken'}),
+                        tree(app={**work, 'subdirectory': {'theme.css': b'body{}'}}),
+                        tree(app={k:v for k,v in work.items() if k != 'native_web.py'}),
+                        tree(app={**work, 'desk.js': b''})):
+                with self.subTest(sha=bad), self.assertRaises(RuntimeError):
+                    publish.validate_tree(bad)
+
     def test_exact_blobs_first_and_fast_forward(self):
         pages = {**PAGES, 'team.html': TEAM.rjust(160 * 1024)}
         sha = self.commit({'deploy': {'pages': pages}, 'work': {'login.html': b'wrong'}}, self.base)

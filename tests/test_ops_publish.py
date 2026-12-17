@@ -566,13 +566,44 @@ class Publish(unittest.TestCase):
         for call in self.http.call_args_list:
             self.assertEqual(call.args[0], 'gw-api.pinduoduo.com')
 
-    def test_explicit_rejection_does_not_echo_platform_diagnostics(self):
+    def test_add_error_does_not_release_reservation_or_echo_diagnostics(self):
         self.save()
         self.add = dict(error_response=dict(error_code=50001, error_msg=self.config['accessToken']))
         result = self.submit()
-        self.assertEqual(result['state'], 'blocked')
+        self.assertEqual(result['state'], 'uncertain')
         self.assertIn('50001', result['message'])
         self.assertNotIn(self.config['accessToken'], json.dumps(result))
+
+    def test_add_error_protects_same_and_copied_draft(self):
+        import ops_center as center
+        self.save()
+        def local(op,**fields):
+            body=dict(op=op,nonce=uuid.uuid4().hex,**fields)
+            return center._perform(self.root,int(MALL),'owner',op,body,'synthetic')
+        def request():
+            d=local('draft',input=PRODUCT,catId='30',templateId='60',specId='101',image=IMAGE,singlePrice=1600)
+            local('check',id=d['id'])
+            q=local('request',id=d['id'])
+            return dict(id=q['id'],approval=q['approval'],confirmation='确认发布'+MALL,
+                        fingerprint=q['preview']['fingerprint'])
+        first=request()
+        self.add=dict(error_response=dict(error_code=999999999))
+        out=local('confirm',**first)
+        self.assertEqual((out['state'],out['sent']),('uncertain',first['fingerprint']))
+        with self.assertRaises(center.Invalid):
+            local('request',id=first['id'])
+        duplicate=request()
+        with self.assertRaisesRegex(center.Invalid,'重复发送'):
+            local('confirm',**duplicate)
+        self.assertEqual(len(self.sent()),1)
+        # Previous releases lost sent but retained the preflight and error.
+        out.pop('sent')
+        out.update(state='blocked',submission=dict(out['submission'],state='blocked',online=True))
+        with closing(sqlite3.connect(self.root/center.FILE)) as db,db:
+            center._put(db,int(MALL),'draft',out)
+        with self.assertRaisesRegex(center.Invalid,'重复发送'):
+            local('confirm',**duplicate)
+        self.assertEqual(len(self.sent()),1)
 
     def test_uncertain_add_never_retries_or_reports_success(self):
         self.save()

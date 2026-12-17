@@ -508,8 +508,7 @@ void main() {
         home: DecisionJournal(
           report: Report(_scope, data),
           role: 'owner',
-          api: DecisionApi((r) async => {}, [_shop.id]),
-          onExpired: (message) => fail(message),
+          onSave: (_, _) async => fail('仅打开表单，不应保存'),
         ),
       ),
     );

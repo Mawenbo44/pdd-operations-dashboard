@@ -176,6 +176,25 @@ class LaunchPlans(unittest.TestCase):
         self.assertEqual(raised['plans'][1]['daily'],0)
         self.assertTrue(self.balanced(raised)['review'])
 
+    def test_changed_spec_cannot_lend_sales_to_current_advice(self):
+        self._verified_campaign()
+        self.stock[0][8]=2400
+        line=self.data['items']['rows'][0]
+        for spec in ('10斤','500克×4袋','4斤精装',None,''):
+            with self.subTest(spec=spec):
+                line[5]=spec
+                result=self.fixture(dict(self.full,daily=820))
+                self.assertIsNone(result['market']['own'][0]['units'])
+                self.assertTrue(all(p['daily']==0 for p in result['plans']))
+                self.assertFalse(self.balanced(result)['adEvidence'])
+                self.assertIn('历史成交规格',str(result['market']['gaps']))
+        line[5]='2000克'
+        result=self.fixture(dict(self.full,daily=820))
+        self.assertEqual(result['market']['own'][0]['units'],3)
+        self.assertEqual(result['plans'][1]['daily'],820)
+        line[4]='红糖'
+        self.assertFalse(self.balanced(self.fixture())['adEvidence'])
+
     def test_gross_on_organic_sales_does_not_clear_the_advertising_threshold(self):
         self._verified_campaign()
         self.stock[0][8]=2400

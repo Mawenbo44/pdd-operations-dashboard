@@ -195,7 +195,7 @@ class IndependentRetries(unittest.TestCase):
                 return cls(2026, 1, 9, 6, 45, tzinfo=tz)
 
         calls = []
-        def product(cdp, shop, endpoint, payload, validate):
+        def product(cdp, shop, endpoint, payload, validate, *, mid):
             gid = payload['goodsId']
             delayed = gid == 1 and calls.count(1) < 2
             calls.append(gid)

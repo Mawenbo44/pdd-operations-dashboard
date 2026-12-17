@@ -9,7 +9,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-HOST = 'pdd.aitianhui.cn'
+if __package__:
+    from .auth_form import configured_host, validate
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from auth_form import configured_host, validate
+
+HOST = configured_host()
 TIME_LIMIT = 52
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -82,8 +88,10 @@ def check_once(hashes):
     get(18767, '/me', 403, gateway=True)
     get(443, '/desk', 303)
     login = get(443, '/login', 200)
-    if b'<form' not in login or b'type="password"' not in login:
-        raise CheckFailed('本站登录页缺少登录表单')
+    try:
+        validate('login.html', login)
+    except ValueError:
+        raise CheckFailed('本站登录页表单不符合要求') from None
 
 
 def wait_ready(hashes):

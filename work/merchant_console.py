@@ -360,17 +360,23 @@ def refund_conflict_rows(tables,data):
         official=(claim[16],claim[2],claim[5]) if claim else None
         posted=(record['day'],record['sn'],record['cents']) if record else None
         if official==posted and not record.get('conflict'):continue
-        if not any(v and v[0] in days for v in (official,posted)):continue
-        disputed.update(v[1] for v in (official,posted) if v and v[1])
+        alternate=(record or {}).get('conflictRecord')
+        cached=(alternate['day'],alternate['sn'],alternate['cents']) if alternate else None
+        facts=[v for v in (official,posted,cached) if v]
+        if not any(v[0] in days for v in facts):continue
+        disputed.update(v[1] for v in facts if v[1])
         reason=('售后库缺少对应成功记录' if not claim else '利润账缺少对应成功记录' if not record else
                 '成功售后与利润记录不一致')
-        for day,sn,amount in dict.fromkeys(v for v in (official,posted) if v and v[0] in days):
+        if cached:reason+='，增量售后与利润记录不一致'
+        seen=set()
+        for day,sn,amount in facts:
+            if day not in days or day in seen:continue
+            seen.add(day)
             existing=indexed.get((day,ref))
             if existing:
                 existing[-1]+='；'+reason
             else:
                 rows.append([day,sn,ref,amount,None,None,None,None,reason])
-            if official and posted and official[0]==posted[0]:break
     return disputed
 
 
@@ -493,6 +499,7 @@ def expense_table(cash_rows,days,inc):
 
 def item_tables(folder,mid,tables,data):
     from profit_import import UNDATED
+    from receivable_check import missing_success
     sales={str(x['sn']):x for x in data['sales'] if x.get('sn')}
     disputed={sn for keys in data['incremental'].get('saleConflicts',{}).values() for sn in keys}
     pending_refunds=set(data['incremental'].get('pendingRefundOrders',()))
@@ -524,6 +531,7 @@ def item_tables(folder,mid,tables,data):
     rates=Rates(data['costs'],data.get('costSettings'))
     orderRows=[]
     exempt=data['incremental'].get('care',{}).get('exempt',{})
+    pending_cost=set(data['incremental'].get('care',{}).get('pendingCostOrders',()))
     associated=defaultdict(list)
     for case in data['incremental'].get('care',{}).get('rows',[]):
         associated[case[2]].append(case)
@@ -559,12 +567,13 @@ def item_tables(folder,mid,tables,data):
         cost=rates.resolve(sn,sku,d,qty) if unique else None
         waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
         if waived:cost=0
+        if sn in pending_cost:cost=None
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']
         evidence=reported[sn]
         by_ref={r[1]:r for r in refunds}
         aligned=(unique and len(by_ref)==len(refunds) and len({r[1] for r in evidence})==len(evidence)
-                 and ('退款成功' not in str(x[9]) or bool(refunds))
+                 and (bool(refunds) or not any(missing_success(status,None) for status in (x[9],sale.get('status'))))
                  and all(r[1] in by_ref and (len(r)<=16 or r[16]) for r in evidence))
         def matched_sum(i,*,aligned=aligned,refunds=refunds,by_ref=by_ref,evidence=evidence):
             if (not aligned or any(type(r[i]) is not int for r in refunds)
@@ -588,6 +597,7 @@ def item_tables(folder,mid,tables,data):
                 or (r[3]=='退货待核' and type(r[7]) is not int) for r in claims)
         net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
         reason=(SALE_CONFLICT if sn in disputed else '多商品分摊待核' if not unique else
+                '发货前退款履约凭据待核' if sn in pending_cost else
                 '退款或退券扣账待核' if sn in pending_refunds else '退款扣账待核' if principal is None else
                 '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
@@ -662,13 +672,18 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                 _cache[key]=hit
             break
         else:raise ValueError('采集正在更新，稍后刷新')
-        if section=='summary':return info
+        if section in ('summary','items'):
+            # Stable across cache expiry, but different after a write, day or shop change.
+            # Do not expose local directory names or individual file metadata.
+            from hashlib import sha256
+            snapshot=sha256(repr((key,sig)).encode()).hexdigest()
+            if section=='summary':return dict(info,snapshot=snapshot)
+            return {**extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')},
+                    'snapshot':snapshot}
         if section=='stock':return stock
         if section=='decisions':return analysis
-        if section in ('items','export'):
-            if section=='export':
-                from merchant_archive import package
-                return package(info,{**tables,'items':extra['items']})
-            return {**extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')}}
+        if section=='export':
+            from merchant_archive import package
+            return package(info,{**tables,'items':extra['items']})
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')

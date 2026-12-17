@@ -30,7 +30,47 @@ window.OpsDesk=(()=>{
   const [a,b='']=s.split('.');return Number(a)*100+Number(b.padEnd(2,'0'))
  };
  const int=s=>s===''||s==null?null:Number(s);
- const post=(x,op,args={})=>request(endpoint,{...args,op,shop:x.shop,mall:x.mall,nonce:nonce()});
+ const post=(x,op,args={},token=nonce())=>request(endpoint,{...args,op,shop:x.shop,mall:x.mall,nonce:token});
+ // Persist only an opaque intent digest and per-shop random keys in this tab.
+ // Interrupted batches resume with the same keys. Finishing retires the
+ // intent so an explicit new task may use the same title and amount.
+ const pendingTasks=new Map();
+ async function sendTasks(shops,op,args,active){
+  const ordered=[...shops].sort((a,b)=>a.shop.localeCompare(b.shop));
+  const intent=JSON.stringify([ordered.map(x=>[x.shop,x.mall]),op,args]);
+  const digest=crypto.subtle&&await crypto.subtle.digest('SHA-256',new TextEncoder().encode(intent));
+  const key=digest?'ops-task-'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join(''):intent;
+  let batch=pendingTasks.get(key);
+  if(!batch&&digest){
+   try{batch=JSON.parse(sessionStorage.getItem(key))}catch{}
+  }
+  if(!Array.isArray(batch)||batch.length!==ordered.length||
+     !batch.every(x=>typeof x?.done==='boolean'&&/^[a-f0-9]{32}$/.test(x.token))){
+   batch=ordered.map(()=>({token:nonce(),done:false}))
+  }
+  function save(){
+   const complete=batch.every(x=>x.done);
+   if(complete)pendingTasks.delete(key);else pendingTasks.set(key,batch);
+   if(digest){
+    try{if(complete)sessionStorage.removeItem(key);else sessionStorage.setItem(key,JSON.stringify(batch))}catch{}
+   }
+  }
+  const failed=[];
+  for(const [i,shop] of ordered.entries()){
+   if(!active())break;
+   if(batch[i].done)continue;
+   save();
+   try{
+    const reply=await post(shop,op,args,batch[i].token);
+    if(!reply?.id)throw Error('未收到任务编号');
+    batch[i].done=true;save()
+   }catch(error){
+    if(ordered.length===1)throw error;
+    failed.push(shop.label)
+   }
+  }
+  return failed
+ }
  let picked='',seed=null,qty=1;
  function preview(r){
   const p=r.product,c=p.pricing;
@@ -195,7 +235,8 @@ window.OpsDesk=(()=>{
    toast(msg);render()
   }
   if(state.tab==='launch'){
-   window.OpsLaunch.bind(root,x,{jump,active,cents,int,run,post:(op,body)=>post(x,op,body)});
+   window.OpsLaunch.bind(root,x,{jump,active,cents,int,run,post:(op,body)=>
+    op==='launchTrial'?sendTasks([x],op,body,active):post(x,op,body)});
    return
   }
   root.onsubmit=e=>{
@@ -230,16 +271,11 @@ window.OpsDesk=(()=>{
      if(!trial&&data.multi){
       const amount=cents(data.amount);
       if(!await approval('分店提交审批',loaded.map(s=>s.label).join('、')+' 每家 '+money(amount)+'，共申请 '+money(amount*loaded.length)+'。需各店独立审批。','分别创建')||!active())return;
-      const failed=[];
-      for(const shop of loaded){
-       if(!active())break;
-       try{await post(shop,'task',{title:data.title,amount,detail:data.detail})}
-       catch{failed.push(shop.label)}
-      }
-      if(active()&&failed.length)dialog('部分任务待核对',note(failed.join('、')+' 未收到成功回执，请到对应店铺核实，避免重复提交。'));
+      const failed=await sendTasks(loaded,'task',{title:data.title,amount,detail:data.detail},active);
+      if(active()&&failed.length)return dialog('部分任务待核对',note(failed.join('、')+' 未收到成功回执。保持店铺和内容不变再次提交，仅重试未确认店铺。'));
       return refresh('批量申请已处理，请按店核对待审批任务')
      }
-     await post(x,trial?'trial':'task',{...data,amount:cents(data.amount),targetBps:cents(data.targetBps)});
+     await sendTasks([x],trial?'trial':'task',{...data,amount:cents(data.amount),targetBps:cents(data.targetBps)},active);
      if(!active())return;
      if(trial){toast('测款已提交，等待审批');go('operator','tasks')}else refresh('任务已提交')
      return
@@ -292,7 +328,8 @@ window.OpsDesk=(()=>{
     }
     if(!active())return;
     const result=await post(x,target,args);
-    refresh(op==='scan'?'新增 '+result.count+' 个复核任务':result.report?.message||names[result.state]||'已保存')
+    const report=op==='confirm'?result.submission:result.report;
+    refresh(op==='scan'?'新增 '+result.count+' 个复核任务':report?.message||names[result.state]||'已保存')
    })
   }
  }

@@ -83,6 +83,20 @@ class PublishChecks(unittest.TestCase):
                 with self.subTest(side=side, changes=changes), self.assertRaises(RuntimeError):
                     publish.validate_pr(changed, BRANCH, SHA, BASE)
 
+    def test_pr_requires_positive_number_and_base_evidence(self):
+        pr = dict(number=13, created_at='2026-01-02T00:00:00Z', base=dict(sha=BASE))
+        run = dict(id=42, html_url='https://example.invalid/check', created_at=pr['created_at'],
+                   repository=REPO, head_repository=REPO, event='pull_request', head_branch=BRANCH,
+                   head_sha=SHA, status='completed', conclusion='success',
+                   path='.github/workflows/dashboard-release.yml')
+        with patch.object(publish, 'api') as api, patch('builtins.print'):
+            for refs in (None, [], [{}], [dict(pr, base=None)], [dict(pr, number=12)]):
+                api.return_value = dict(workflow_runs=[dict(run, pull_requests=refs)])
+                with self.subTest(refs=refs), self.assertRaises(RuntimeError):
+                    publish.wait_for_checks('pull_request', BRANCH, SHA, pr)
+            api.return_value = dict(workflow_runs=[dict(run, pull_requests=[pr])])
+            publish.wait_for_checks('pull_request', BRANCH, SHA, pr)
+
     def test_matching_head_cannot_reuse_an_older_or_unrelated_pr_run(self):
         pr = dict(number=12, created_at='2026-01-02T00:00:00Z', base=dict(sha=BASE))
         run = dict(id=13, html_url='https://example.invalid/run', created_at=pr['created_at'],
@@ -120,6 +134,7 @@ class ReleaseCommand(unittest.TestCase):
             ('push', 'origin', f'{SHA}:refs/heads/{BRANCH}'): '',
         }
         self.git = self.enterContext(patch.object(publish, 'git', side_effect=self.command))
+        self.tree = self.enterContext(patch.object(publish, 'validate_tree'))
         self.api = self.enterContext(patch.object(publish, 'api', side_effect=AssertionError))
         self.watch = self.enterContext(patch.object(publish, 'watch_main'))
         self.enterContext(patch('builtins.print'))
@@ -139,6 +154,15 @@ class ReleaseCommand(unittest.TestCase):
         self.assertIn(call('diff', '--check', BASE, SHA), self.git.call_args_list)
         self.api.assert_not_called()
         self.watch.assert_called_once_with(SHA)
+
+    def test_bad_target_tree_stops_before_publication(self):
+        self.tree.side_effect = RuntimeError('bad target')
+        for via_pr in (True, False):
+            with self.assertRaisesRegex(RuntimeError, 'bad target'):
+                publish.publish(via_pr=via_pr)
+            self.tree.assert_called_with(SHA)
+        self.assertFalse(self.pushes())
+        self.api.assert_not_called()
 
     def test_retry_existing_main_only_watches_receipt(self):
         self.commands[('rev-parse', 'HEAD')] = BASE

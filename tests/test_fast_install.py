@@ -74,6 +74,45 @@ class FastInstall(unittest.TestCase):
         for path in self.targets:
             self.assertFalse(path.exists(), path)
 
+    def test_same_revision_fresh_install_and_detach_preserve_actual_original(self):
+        for path in self.original:
+            install.write(path, self.files['source.py'])
+        with patch.object(install, 'KNOWN', set()):
+            install.main(self.files)
+            install.main(self.files)
+            install.main(self.files, detach=True)
+        for key, (path, _) in install.SOURCES.items():
+            saved = install.CONTROL/'before-fast-release'/(key+'-source.py')
+            self.assertEqual(path.read_bytes(), self.files['source.py'])
+            self.assertEqual(saved.read_bytes(), path.read_bytes())
+
+    def test_previous_fast_upgrade_keeps_pre_acceleration_originals(self):
+        old_payload = dict(self.files, **{'source.py': b'# original accelerated downloader'})
+        install.main(old_payload)
+        with patch.object(install, 'FAST_4986FA6', hashlib.sha256(old_payload['source.py']).hexdigest()):
+            install.main(self.files)
+        for key, (path, _) in install.SOURCES.items():
+            self.assertEqual(path.read_bytes(), self.files['source.py'])
+            self.assertEqual((install.CONTROL/'before-fast-release'/(key+'-source.py')).read_bytes(),
+                             self.original[path])
+        install.main(self.files, detach=True)
+        self.assert_restored()
+
+    def test_detach_after_auth_extension_removed_preserves_other_units(self):
+        install.main(self.files)
+        self.hook.unlink()
+        with self.assertRaises(FileNotFoundError):
+            install.main(self.files)
+        install.main(self.files, detach=True)
+        self.assertFalse(self.hook.exists())
+        self.assertEqual({p: p.read_bytes() for p in self.original}, self.original)
+        for path in self.targets:
+            self.assertFalse(path.exists())
+        self.system.assert_any_call('start', install.TIMER)
+        self.hook.write_bytes(b'custom')
+        with self.assertRaises(RuntimeError):
+            install.main(self.files, detach=True)
+
     def test_install_reinstall_and_detach_preserve_both_originals(self):
         install.PROGRAM.rmdir()
         for _ in range(2):

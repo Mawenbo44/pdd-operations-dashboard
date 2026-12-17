@@ -129,6 +129,69 @@ class CollectionTests(unittest.TestCase):
         store.save_daily(self.c,1,[daily(payOrdrCnt=4,payOrdrAmt=25.85,sucRfOrdrAmt1d=0)])
         self.assertEqual(self.coverage('daily')['status'],'complete')
 
+    def test_daily_and_catalog_reject_foreign_envelopes_and_rows(self):
+        store.save_daily(self.c,1,[daily()])
+        goods = dict(id=11,mallId=1,is_onsale=1,sku_list=[dict(skuId=9,skuQuantity=2)])
+        store.save_catalog(self.c,1,[dict(goods_id='10',is_onsale=1)],
+                           [dict(goods_id='10',sku_id='7',quantity=0)],True,'api','all')
+        before = tuple(self.c.execute('select * from detail_daily').fetchone())
+        valid = dict(dayList=[daily(payOrdrAmt=20)])
+        for page in (dict(result=valid,mallId=2), dict(result=dict(mall_id=2,data=valid)),
+                     dict(result=dict(valid,mallId=2)), dict(dayList=[],mallId=2),
+                     dict(dayList=[daily(),daily(YESTERDAY,mall_id=1,mallId=2)])):
+            with self.subTest(page=page), patch.object(collector.R,'run',return_value=(True,page,None)):
+                with self.assertRaises(collector.MallMismatch):
+                    collector._daily_windows(None,'shop',1,self.c,{DAY},DAY)
+                self.assertEqual(tuple(self.c.execute('select * from detail_daily').fetchone()),before)
+                self.assertEqual(self.coverage('daily')['status'],'failed')
+        for row in (dict(goods,mallId=2),dict(goods,mall_id=2),
+                    dict(goods,sku_list=[dict(skuId=9,mallId=2)])):
+            with patch.object(collector.R,'run',return_value=(True,dict(total=1,goods_list=[row]),None)):
+                with self.assertRaises(collector.MallMismatch):
+                    collector.catalog(None,'shop',1)
+        with self.assertRaises(collector.MallMismatch):
+            store.save_catalog(self.c,1,[dict(goods_id='11',mallId=2)],[],True,'api','all')
+        self.assertEqual(self.scalar('select goods_id from detail_goods'),'10')
+
+    def test_foreign_traffic_and_zero_promotion_pages_are_rejected(self):
+        import traffic
+        flow = dict(statDate=str(DAY),uv=1,pv=2)
+        for data in (dict(mallId=2,rows=[flow]),dict(rows=[flow,dict(flow,mall_id=2)])):
+            with patch.object(collector.R,'run',return_value=(True,data,None)):
+                with self.assertRaises(collector.MallMismatch):
+                    traffic._mall_rows(None,1,DAY,DAY,optional=True)
+        store.save_promotion_day(self.c,1,DAY,[ad('ok',5)],'api')
+        empty = dict(mall_id=2,result=dict(totalAdNum=0,adInfos=[]))
+        with patch.object(collector.R,'run',return_value=(True,empty,None)) as request:
+            with self.assertRaises(collector.MallMismatch):
+                collector._promotion_days(None,'shop',1,self.c,{DAY,YESTERDAY})
+            self.assertEqual(request.call_count,1)
+        self.assertEqual(self.scalar('select spend_yuan from detail_promotion'),5)
+
+    def test_missing_stock_or_price_keeps_old_time_and_valid_sibling_refreshes(self):
+        goods = [dict(goods_id='g',is_onsale=1)]
+        one = dict(goods_id='g',sku_id='1',quantity=0,price_yuan=2)
+        two = dict(one,sku_id='2',quantity=7)
+        three = dict(one,sku_id='3',quantity=1)
+        def stock():
+            return [tuple(r) for r in self.c.execute(
+                'select sku_id,quantity,price_yuan,updated_at from detail_skus order by sku_id')]
+        old,new='2026-01-01T11:00:00+08:00','2026-01-04T11:00:00+08:00'
+        with patch.object(store,'now',return_value=old):
+            self.assertTrue(store.save_catalog(self.c,1,goods,[one,two,three],True,'api','all'))
+        with patch.object(store,'now',return_value=new):
+            for complete,item in [(False,dict(one,quantity=None)),(True,dict(one,quantity=None)),
+                                  (True,dict(one,price_yuan=None))]:
+                self.assertFalse(store.save_catalog(self.c,1,goods,[item,dict(two,quantity=0)],complete,'api','all'))
+                self.assertEqual(stock(),[('1',0,2,old),('2',0,2,new),('3',1,2,old)])
+                self.assertEqual(self.scalar('select status from detail_runs order by id desc'),'partial')
+            self.assertEqual(store.save_rows(self.c,'skus',1,[dict(one,quantity=None)],'CSV','subset'),0)
+            self.assertEqual(stock()[0],('1',0,2,old))
+            self.assertTrue(store.save_catalog(self.c,1,[dict(goods[0],is_onsale=0)],
+                                               [dict(one,quantity=5)],True,'api','all'))
+            self.assertEqual(stock(),[('1',5,2,new)])
+            self.assertEqual(self.scalar('select is_onsale from detail_goods'),0)
+
     def test_catalog_missing_or_empty_skus_never_wipe_existing_data(self):
         products, skus = [{'goods_id':'g'}], [{'goods_id':'g','sku_id':'s'}]
         store.save_catalog(self.c,1,products,skus,True,'api','all')
@@ -272,7 +335,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_daily_list_excluding_query_date_has_no_boundary_holes(self):
         days = {DAY-dt.timedelta(days=i) for i in range(90)}
-        def exclusive(cdp,shop,path,body,validate):
+        def exclusive(cdp,shop,path,body,validate, *, mid):
             anchor = dt.date.fromisoformat(body['queryDate'])
             return {'dayList':[daily(anchor-dt.timedelta(days=i+1)) for i in range(30)]}
         with patch.object(collector,'post',side_effect=exclusive):
@@ -280,7 +343,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual({d for d,s in states.items() if s=='complete'},days)
 
     def test_full_sync_then_only_refresh_requested_dates(self):
-        def fake_post(cdp,shop,path,body,validate):
+        def fake_post(cdp,shop,path,body,validate, *, mid):
             if path==collector.DAILY_PATH:
                 anchor = dt.date.fromisoformat(body['queryDate'])
                 answer = {'dayList':[daily(anchor-dt.timedelta(days=i)) for i in range(30)]}

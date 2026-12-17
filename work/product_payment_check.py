@@ -37,7 +37,7 @@ def save(db,mid,gid,items,first,last):
     seen=set()
     rows=[]
     for r in items:
-        if any(k in r and str(r[k])!=str(v) for k,v in (('mallId',mid),('goodsId',gid))):
+        if any(k in r and str(r[k])!=str(v) for k,v in (('mallId',mid),('mall_id',mid),('goodsId',gid),('goods_id',gid))):
             raise ValueError('商品支付证据与店铺或商品不符')
         d=dt.date.fromisoformat(r['statDate']).isoformat()
         if d not in scope or d in seen:raise ValueError('商品支付日期重复或超出范围')

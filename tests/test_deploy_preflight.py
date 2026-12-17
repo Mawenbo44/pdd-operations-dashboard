@@ -118,6 +118,13 @@ class Preflight(unittest.TestCase):
         with self.assertRaisesRegex(preflight.Blocked, '字段'):
             self.check()
 
+    def test_low_space_rejected_before_pausing_services(self):
+        usage = shutil.disk_usage(self.base)._replace(free=256 * 1024**2 + 1)
+        with patch.object(preflight.shutil, 'disk_usage', return_value=usage):
+            with self.assertRaisesRegex(preflight.Blocked, '空间不足'):
+                self.check()
+        self.assertFalse(self.backups.exists())
+
     def test_invalid_main_database_and_unsafe_backup_root_never_publish(self):
         self.backups.mkdir()
         self.backups.chmod(0o755)
@@ -173,10 +180,14 @@ class Preflight(unittest.TestCase):
             self.assertFalse(first.exists())
             expected = {second, third, unrelated}
             self.assertEqual(set(self.backups.iterdir()), expected)
-            (self.out / 'live-cockpit.html').symlink_to(self.registry)
-            with self.assertRaises(preflight.Blocked):
+            linked = self.out / 'live-cockpit.html'
+            linked.symlink_to(self.registry)
+            with self.assertRaisesRegex(preflight.Blocked, '符号链接'):
+                self.check()
+            with self.assertRaisesRegex(preflight.Blocked, '符号链接'):
                 self.snapshot()
             self.assertEqual(set(self.backups.iterdir()), expected)
+            linked.unlink()
             self.sql(self.shop / 'pdd.db', 'insert into detail_daily values(9);')
             with self.assertRaises(ValueError):
                 self.snapshot()
@@ -185,7 +196,7 @@ class Preflight(unittest.TestCase):
     def test_cli_uses_candidate_modules_even_with_incompatible_installed_code(self):
         candidate = self.base / 'new'
         (candidate / 'work').mkdir(parents=True)
-        for name in ('shop_backup', 'profit_store', 'account_manager', 'business_ledger'):
+        for name in ('shop_backup', 'profit_store', 'account_manager', 'business_ledger', 'source_identity'):
             shutil.copyfile(ROOT / 'work' / (name + '.py'), candidate / 'work' / (name + '.py'))
         (self.app / 'work/shop_backup.py').write_text('raise AssertionError("old")')
         # Exercise the command entry point in a fresh interpreter without opening a socket.

@@ -127,7 +127,7 @@ class ReportColumns(unittest.TestCase):
         self.finance['daily'] = [dict(day=DAYS[i], payload=json.dumps(dict(payOrdrAmt=v)))
                                  for i, v in enumerate([0.03, 0, None])]
         plot = self.open_ledger(2)
-        self.assertIn('日报成交金额', plot.locator('.chart').get_attribute('aria-label'))
+        self.assertIn('日报支付金额', plot.locator('.chart').get_attribute('aria-label'))
         self.assertIn('¥0.03', plot.locator('.column-slot').first.get_attribute('aria-label'))
         self.assertEqual(plot.locator('.column-zero').count(), 1)
         self.assertEqual(plot.locator('.column-missing').count(), 1)

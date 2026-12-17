@@ -6,7 +6,15 @@ import ssl
 import time
 from contextlib import closing
 
-HOST = 'pdd.aitianhui.cn'
+if __package__:
+    from ..auto.auth_form import configured_host
+else:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from auth_form import configured_host
+
+HOST = configured_host()
 LOGIN_TARGETS = ('/login', f'https://{HOST}/login', f'https://{HOST}:443/login')
 MAX_BYTES = 2 * 1024 * 1024
 TIME_LIMIT = 50

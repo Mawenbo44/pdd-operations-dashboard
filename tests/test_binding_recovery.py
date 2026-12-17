@@ -121,6 +121,30 @@ class LegacySnapshots(unittest.TestCase):
         with self.assertRaises(ValueError):
             cdp.resolve_mall_id(session,[dict(mall_id=1,mallId=2)])
 
+    def test_binding_checks_goods_daily_and_events_before_publishing(self):
+        session=Mock()
+        session.eval.return_value='1'
+        row=dict(id=7,mall_id=1)
+        good=dict(total=1,goods_list=[row])
+        for page in (dict(mallId=2,result=good),dict(result=dict(good,mall_id=2)),
+                     dict(good,goods_list=[dict(row,sku_list=[dict(mallId=2)])])):
+            with patch.object(cdp.R,'run',return_value=(True,page,None)):
+                rows,err=cdp.collect_goods(session,expected=1)
+            self.assertIsNone(rows)
+            self.assertEqual(err['reason'],'mall_id_mismatch')
+        with patch.object(cdp.R,'run',return_value=(True,good,None)):
+            self.assertEqual(cdp.collect_goods(session,expected=1),([row],None))
+        snapshot=dict(mall_id=1,collected_at='2026-01-01 11:00:00',goods=[row])
+        store.insert_snapshot(snapshot)
+        for key,name in [('dayList','day_list'),('list','commit_list')]:
+            self.assertEqual(cdp.checked_items(session,1,[row],{key:[{}]},key),[{}])
+            for bad in (dict(mall_id=2,result={key:[]}),{key:[dict(mallId=2)]}):
+                with self.assertRaises(ValueError):
+                    cdp.checked_items(session,1,[row],bad,key)
+            with self.assertRaises(ValueError):
+                store.insert_snapshot(dict(snapshot,goods=[dict(id=8)],**{name:[dict(mallId=2)]}))
+        self.assertEqual([r['goods_id'] for r in store.latest_goods(1)],[7])
+
     def test_catalog_rejects_truncation_and_page_drift(self):
         def page(start,n,total):
             return True,dict(total=total,goods_list=[{'id':i} for i in range(start,start+n)]),None

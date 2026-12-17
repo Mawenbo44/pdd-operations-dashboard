@@ -55,6 +55,46 @@ def bound_shops(reg):
     return shops
 
 
+def verify_store_rows(db, mid):
+    """Check every persisted shop key, including optional and pre-migration tables."""
+    from source_identity import verify_daily_owners
+    expected = str(mid)
+    check(re.fullmatch('[1-9][0-9]*', expected), '缺少已登记店铺编号')
+    verify_daily_owners(db,mid)
+    for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+        columns = {col.lower() for col, in db.execute('SELECT name FROM pragma_table_info(?)', (table,))}
+        keys = columns.intersection(('mid', 'mall_id'))
+        if table.lower() in ('profit_source', 'profit_scope'):
+            check('shop' in columns, '原始凭据缺少店铺字段')
+            keys.add('shop')
+        if table.lower() in ('source_days', 'items', 'journal', 'review', 'service_review', 'bills'):
+            check('mid' in keys, '业务表缺少店铺字段')
+        name = '"' + table.replace('"', '""') + '"'
+        for key in keys:
+            # Early collectors used 0 for an unidentified catalog snapshot.
+            # Never allow that placeholder in financial or manual adjustment rows.
+            legacy = (key == 'mall_id' and table.lower() in
+                      ('goods_snapshot', 'sku_snapshot', 'sync_snapshot', 'shop_daily', 'commit_events'))
+            query = f'SELECT 1 FROM {name} WHERE CAST("{key}" AS TEXT) IS NOT ?'
+            if legacy:
+                query += f' AND "{key}" != 0 AND "{key}" IS NOT NULL'
+            check(not db.execute(query + ' LIMIT 1', (expected,)).fetchone(), '账本记录与登记店铺不符')
+
+
+def verify_books(folder, mid):
+    """The primary identity must be independently provable, even for an empty shop."""
+    for name in ('pdd.db', 'collection.db'):
+        path = folder / name
+        check(path.is_file() and not path.is_symlink(), '缺少已绑定店铺账簿')
+        with closing(database(path)) as db:
+            db.execute('BEGIN')
+            if name == 'pdd.db':
+                check(str(profit_store.shop(db)) == str(mid), '主账店铺数据不一致')
+            else:
+                check(profit_store.has_table(db, 'source_days'), '缺少采集覆盖表')
+            verify_store_rows(db, mid)
+
+
 def validate_dir(root,manifest):
     check(manifest.get('format')==FORMAT and 'registry.db' in manifest['files'],'备份格式错误')
     for name,checksum in manifest['files'].items():
@@ -65,23 +105,23 @@ def validate_dir(root,manifest):
                 check(conn.execute('pragma integrity_check').fetchone()==('ok',),'恢复检查失败')
         else:
             data=json.loads(path.read_text(encoding='utf8'))
-            if name.endswith('/incremental-v1.json'):
-                check(str(data['mid'])==str(manifest['shops'][name.split('/')[0]]),'增量店铺不一致')
+            if name.endswith(('/incremental-v1.json','/incremental-status.json')):
+                check(isinstance(data,dict) and str(data.get('mid'))==str(manifest['shops'][name.split('/')[0]]),
+                      '增量店铺不一致')
     with closing(database(root/'registry.db')) as reg:
         bound=bound_shops(reg)
     check(bound==manifest['shops'],'注册表与店铺清单不一致')
     for key,mid in bound.items():
-        if key+'/operations.db' in manifest['files']:
-            with closing(database(root/key/'operations.db')) as db:
-                seen={str(x[0]) for x in db.execute('select mid from items union select mid from journal')}
-                check(not seen or seen=={str(mid)},'商品运营数据归属不一致')
         for name in ('pdd.db','collection.db'):
             check(key+'/'+name in manifest['files'],'缺少已绑定店铺账簿')
-        with closing(database(root/key/'pdd.db')) as db:
-            check(str(profit_store.shop(db))==str(mid),'主账店铺数据不一致')
-        with closing(database(root/key/'collection.db')) as db:
-            seen={str(x[0]) for x in db.execute('select distinct mid from source_days where mid>0')}
-            check(not seen or seen=={str(mid)},'采集店铺数据不一致')
+        verify_books(root/key, mid)
+        for name in ('operations.db', 'aftercare.db', 'decisions.db', 'jobs.db'):
+            if key+'/'+name in manifest['files']:
+                with closing(database(root/key/name)) as db:
+                    if name == 'operations.db':
+                        check(all(profit_store.has_table(db, tab) for tab in ('items','journal')),
+                              '缺少商品运营记录表')
+                    verify_store_rows(db, mid)
     return len(bound)
 
 

@@ -14,6 +14,26 @@ from refund_links import reconcile
 
 
 class DailyProof(unittest.TestCase):
+    def test_foreign_partial_day_cannot_certify_zero_or_trigger_collection(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        import profit_store
+        import test_payment_evidence as fixture
+        import trade_display
+        import trade_proof
+
+        store=fixture.PaymentEvidence()
+        self.addCleanup(store.doCleanups)
+        store.setUp()
+        store.partial_day(mallId=5,店铺ID=6)
+        with closing(profit_store.connect()) as db:
+            self.assertNotIn(fixture.A,trade_proof.lookup(db,store.folder,5))
+        date=dt.date.fromisoformat(fixture.A)
+        with patch.object(trade_display,'portal') as portal:
+            with self.assertRaisesRegex(ValueError,'店铺'):
+                trade_display.collect(store.folder,None,5,None,date,date)
+            portal.assert_not_called()
+
     def test_missing_is_not_automatically_zero(self):
         raw=dict.fromkeys(FIELDS)
         self.assertIsNone(resolve(raw,'------',0,False,False))

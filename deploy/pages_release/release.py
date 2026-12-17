@@ -17,6 +17,7 @@ PROGRAM = Path('/usr/local/lib/pdd-pages-release')
 ROOT = Path('/var/lib/pdd-auth-pages')
 LOGIN = Path('/usr/local/lib/pdd-login')
 CONTROL = Path('/var/lib/pdd-release-control')
+HOOK = Path('/etc/systemd/system/pdd-release.service.d/50-auth-pages.conf')
 NAMES = ('login.html', 'team.html')
 LIMIT = 160 * 1024
 SLOTS = ('blue', 'green')
@@ -141,7 +142,7 @@ def verify_links():
                 '认证服务页面入口已更改')
 
 
-def recover():
+def recover(*, offline=False):
     """The recorded slot stays authoritative until the health check commits."""
     directory(ROOT)
     verify_links()
@@ -153,11 +154,15 @@ def recover():
         require(state[field] is None or re.fullmatch('[a-f0-9]{40}', state[field]), '页面登记版本不符')
     pointer = ROOT / 'current'
     if state['pending']:
-        link(pointer, active)
-        save(dict(state, pending=None, failed=state['pending']))
-        print('已恢复原认证页面，暂停重试该版本', state['pending'], flush=True)
-        client('health', data=old['login.html'])
-        state = json.loads(read(ROOT / 'state.json'))
+        if not pointer.is_symlink() or str(pointer.readlink()) != active:
+            link(pointer, active)
+        # Keep pending until the original slot has passed its online checks.
+        # A power loss or another failed probe must retry this step on recovery.
+        if not offline:
+            client('health', data=old['login.html'])
+            state = dict(state, pending=None, failed=state['pending'])
+            save(state)
+            print('已恢复原认证页面，暂停重试该版本', state['failed'], flush=True)
     require(pointer.is_symlink() and str(pointer.readlink()) == active, '页面指向已变化')
     return state
 
@@ -209,7 +214,10 @@ def main(action):
     directory(CONTROL)
     with (CONTROL / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if action == 'recover':
+        if action == 'boot':
+            if os.path.lexists(HOOK):
+                recover(offline=True)
+        elif action == 'recover':
             recover()
         elif action == 'sync':
             require(not (CONTROL / 'interrupted.json').exists(), '工作台发布尚未恢复')

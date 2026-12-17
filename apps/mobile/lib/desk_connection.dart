@@ -7,7 +7,12 @@ import 'decision_api.dart';
 class DeskError implements Exception {
   final String message;
   final bool signedOut;
-  const DeskError(this.message, {this.signedOut = false});
+  final bool refreshJournal;
+  const DeskError(
+    this.message, {
+    this.signedOut = false,
+    this.refreshJournal = false,
+  });
 }
 
 class DeskConnection {
@@ -97,7 +102,25 @@ class DeskConnection {
     );
     if (res.statusCode != 200 ||
         res.headers.contentType?.mimeType != 'application/json') {
+      final journal = request.uri.path == '/desk/v1/action';
+      if (journal &&
+          res.statusCode == 400 &&
+          res.headers.contentType?.mimeType == 'application/json') {
+        final body = jsonDecode(await utf8.decoder.bind(res).join());
+        // Older gateways report stale revisions as form errors.
+        if (body is Json &&
+            const {'店铺记录已更新，请刷新后再操作', '请刷新后重试'}.contains(body['error'])) {
+          throw const DeskError('档案版本已变化，请核对刷新后的记录再操作。', refreshJournal: true);
+        }
+        throw const DeskError('请检查档案内容和数值范围后再保存。');
+      }
       await res.drain<void>();
+      if (journal && res.statusCode == 409) {
+        throw const DeskError('店铺绑定已变化，请重新登录', signedOut: true);
+      }
+      if (journal && res.statusCode >= 500) {
+        throw const DeskError('保存结果待确认，请核对刷新后的记录。', refreshJournal: true);
+      }
       if (res.statusCode == 404 && optionalShop != null) {
         // Older gateways can lack the optional report. A missing shop or
         // expired session on the established summary route still signs out.

@@ -163,6 +163,8 @@ class ReconciliationGuards(unittest.TestCase):
         self.assertIsNone(day['profit'])
         self.assertFalse(self.tables['receipts']['rows'])
         with f.ledger:f.ledger.execute("update bills set detail='优惠券补贴' where mid=1 and bid='v'")
+        self.assertIsNone(self.view()['cash'])  # The original description still conflicts.
+        with f.ledger:f.ledger.execute("update bills set description='交易收入-优惠券结算' where mid=1 and bid='v'")
         day=self.view()
         self.assertEqual((day['cash'],day['coupon'],day['profit']),(200,200,0))
 

@@ -105,7 +105,7 @@ def proven(rows,days):
 
 
 _SIZE=re.compile(r'(?<![\d.])(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半][零〇一二两三四五六七八九十百千万半点]*)(公斤|千克|斤|kg|克|g|毫升|升|ml)(?![a-z])')
-_CODE=re.compile(r'(?:sku|规格号|商品id)\s*[：:#]?\s*([a-z0-9_-]+)')
+_CODE=re.compile(r'(sku|规格号|商品\s*id)\s*[：:#]?\s*([a-z0-9_-]+)')
 _DIGITS=str.maketrans('零〇一二两三四五六七八九','001223456789')
 
 
@@ -129,29 +129,38 @@ def _size_token(match):
     return amount+unit
 
 
+def without_identifiers(text):
+    """Do not read a size or a calendar day inside a product code."""
+    return _CODE.sub('、',text.lower())
+
+
 def _filters(text):
     text=text.lower()
     # A SKU ending with a digit must not swallow the following size.
-    sizes=''.join(_CODE.sub('、',text).split())
-    return {_size_token(m) for m in _SIZE.finditer(sizes)},set(_CODE.findall(text))
+    sizes=''.join(without_identifiers(text).split())
+    codes=_CODE.findall(text)
+    return ({_size_token(m) for m in _SIZE.finditer(sizes)},
+            {value for kind,value in codes if kind.startswith('商品')},
+            {value for kind,value in codes if not kind.startswith('商品')})
 
 
 def selector(text):
     """Canonical query filters only, with no merchant facts or free-form prose."""
-    sizes,codes=_filters(text)
-    return '、'.join(sorted(sizes)+['sku:'+code for code in sorted(codes)])
+    sizes,goods,skus=_filters(text)
+    return '、'.join(sorted(sizes)+['商品id:'+code for code in sorted(goods)]
+                    +['sku:'+code for code in sorted(skus)])
 
 
 def locate(rows,question):
     """Match explicit SKU, exact spec or independent weight tokens, never fuzzy-match another size."""
-    sizes,codes=_filters(question)
-    if not sizes and not codes:
+    sizes,goods,skus=_filters(question)
+    if not sizes and not goods and not skus:
         return rows,''
     def wanted(r):
-        if codes and not codes.intersection({r[2].lower(),r[3].lower()}):
+        if (goods and r[2].lower() not in goods) or (skus and r[3].lower() not in skus):
             return False
         return not sizes or sizes.intersection(_filters(str(r[5] or ''))[0])
-    return [r for r in rows if wanted(r)],'、'.join(sorted(sizes|codes))
+    return [r for r in rows if wanted(r)],selector(question)
 
 
 def receipt_bridge(before,after):

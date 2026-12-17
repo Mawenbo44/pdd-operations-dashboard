@@ -24,7 +24,24 @@ READ = {"/", "/profit", "/profit/data", "/today", "/today/data", "/status"}
 WRITE = {"/sync", "/sync/today", "/sync/full", "/sync/repair", "/profit/save"}
 
 
-def web_html(source, prefix, port):
+def protect_shop_page(source):
+    """Retire sensitive single-shop views on account change and bfcache restore."""
+    guard = """<script>
+    (() => {
+      function retire() {
+        document.documentElement.replaceChildren();
+        location.replace('/desk');
+      }
+      addEventListener('storage', e => { if (e.key === 'desk-account-changed') retire() });
+      try{new BroadcastChannel('desk-account-changed').onmessage=()=>retire()}catch{}
+      addEventListener('pageshow', e => { if (e.persisted) retire() });
+    })();
+    </script>"""
+    # All authenticated shop templates have a title before their inline business data.
+    return source.replace('</title>', '</title>' + guard, 1)
+
+
+def web_html(source, prefix, port, role='viewer'):
     # Business data is JSON and may contain strings resembling links.
     parts = re.split(r'(<script id="data" type="application/json">.*?</script>)', source, flags=re.S)
     for i in range(0, len(parts), 2):
@@ -38,12 +55,14 @@ def web_html(source, prefix, port):
             return m.group(1) + prefix + path + m.group(1)
         parts[i] = re.sub(r"""(['"])(/[^'"\s<>]*)\1""", scoped, s).replace("已保存到本机数据库", "已保存")
     navigation = '<nav aria-label="店铺导航" style="padding:8px 4%;text-align:right;background:#050e1c;border-bottom:1px solid #24415a"><a href="/accounts" style="color:#79f6dc;font:600 15px/2 system-ui">退出当前店铺</a></nav>'
+    if role=='owner':
+        navigation = navigation.replace('<nav ', '<nav data-cost-owner ', 1)
     parts[0] = re.sub(r"<body\b[^>]*>", lambda m: m.group() + navigation, parts[0], count=1, flags=re.I)
     if navigation not in parts[0]:
         parts[0], count = re.subn(r"(<(?:main|header|h1|div)\b)", lambda m: navigation + m.group(), parts[0], count=1, flags=re.I)
         if not count:
             parts[0] += navigation
-    return "".join(parts)
+    return protect_shop_page("".join(parts))
 
 
 def entry():
@@ -63,11 +82,15 @@ def empty_dashboard():
 def overview(day,rows=None):
     items=[]
     for row in (accounts.listing() if rows is None else rows):
+        if row['status']!='ready' and row.get('mall') in (None,''):
+            continue  # an unconfirmed initial scan is not a bound store
+        item=dict(id=row['id'],label=row['label'],profit=None,orders=None,income=None,refund=None,
+                  spend=None,gaps=['未采集该日数据'],estimated=False,status=row['status'])
         if row['status']!='ready' or not re.fullmatch('[a-f0-9]{32}',row['id']):
+            item['gaps']=['店铺正在绑定' if row['status']=='binding' else '店铺未就绪，请核对绑定']
+            items.append(item)
             continue
         folder=accounts.BASE/row['id']
-        item=dict(id=row['id'],label=row['label'],profit=None,orders=None,income=None,refund=None,
-                  spend=None,gaps=['未采集该日数据'],estimated=False)
         try:
             data=profit_store.data(folder,row['mall'])
             summary=data['selected'].get(day)
@@ -79,10 +102,13 @@ def overview(day,rows=None):
                 info=json.loads(state.read_text(encoding='utf8'))
                 item['sync']=info.get('message','')
         except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
-            item['gaps']=['店铺数据暂不可用，请核对绑定和同步状态']
+            item.update(profit=None,gaps=['店铺数据暂不可用，请核对绑定和同步状态'])
         items.append(item)
-    ready=bool(items) and all(type(r['profit']) is int and not r['gaps'] for r in items)
-    return dict(day=day,shops=items,total=sum(r['profit'] for r in items) if ready else None,
+    known=[r['profit'] for r in items if type(r['profit']) is int and not r['gaps']]
+    complete=bool(items) and len(known)==len(items)
+    return dict(day=day,shops=items,total=sum(known) if complete else None,
+                coverage=dict(expected=len(items),available=len(known),complete=complete),
+                availableSubtotal=sum(known) if known else None,
                 profitReferenceOnly=True,profitNote=profit_store.REFERENCE_NOTE,
                 estimated=any(r['estimated'] for r in items))
 
@@ -393,7 +419,7 @@ class Gateway(BaseHTTPRequestHandler):
                 if row['status']!='ready' or not row['mall']:
                     return self.send_error(404)
                 if endpoint=='/checks':
-                    return self.send(200,Path(__file__).with_name('checks.html').read_text(encoding='utf8'))
+                    return self.send(200,protect_shop_page(Path(__file__).with_name('checks.html').read_text(encoding='utf8')))
                 data=collection_report.report(accounts.BASE/key,int(row['mall']),row['label'])
                 return self.send(200,json.dumps(data,allow_nan=False,ensure_ascii=False,separators=(',',':')),'application/json; charset=utf-8')
             except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
@@ -425,11 +451,12 @@ class Gateway(BaseHTTPRequestHandler):
                 body = response.read()
                 kind = response.getheader("Content-Type","application/octet-stream")
                 if kind.startswith("text/html") and response.status == 200:
-                    body = web_html(body.decode(),"/shop/"+key,port)
+                    body = web_html(body.decode(),"/shop/"+key,port,role)
                     if endpoint=='/profit':
+                        costs=('<a href="/desk?page=costs&amp;shop='+key+'">进入本店成本管理，查看并调整成本</a>'
+                               if role=='owner' else '<p>请联系管理员维护成本。</p>')
                         body=body.replace('<section id="costs">',
-                            '<section id="costs"><h2>SKU 成本</h2><a href="/desk?page=costs&amp;shop='+key+
-                            '">进入本店成本管理，查看并调整成本</a></section><section hidden>',1)
+                            '<section id="costs"><h2>SKU 成本</h2>'+costs+'</section><section hidden>',1)
                 self.send(response.status,body,kind)
             finally:
                 conn.close()
@@ -437,7 +464,14 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_error(400)
         except (OSError,http.client.HTTPException):
             self.send_error(502)
-    do_GET = do_POST = dispatch
+    do_GET = dispatch
+
+    def do_POST(self):
+        try:
+            with accounts.writing():
+                self.dispatch()
+        except accounts.MaintenanceBusy as exc:
+            self.send(503,json.dumps({'error':str(exc)}),'application/json')
 
 if __name__ == "__main__":
     accounts.init()

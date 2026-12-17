@@ -24,7 +24,9 @@ SOURCES = {
 WATCH = ('pdd-release-watch.path', 'pdd-release-watch.service')
 TIMER = 'pdd-release.timer'
 PUBLISHER = 'pdd-release.service'
+FAST_4986FA6 = '21ef9c1f531bb109d8441c1d49032ee3e9f2c228d2d1fb420e43317f91165f96'
 KNOWN = {
+    FAST_4986FA6,
     '9cc59c1132eff4e679ea1263aad499c23f846016de0dd3620ee59d85d51d9eda',  # original
     'ba184aa0aa0fd5cdb8a3857bf08476d5dd82fa1d91bf96896eb8b93f6401158c',  # production bootstrap fix
 }
@@ -116,14 +118,18 @@ def plan(files):
     backup.mkdir(mode=0o700, exist_ok=True)
     safe_dir(backup)
     old, new = {}, {}
+    # A fresh installation already has the reviewed payload. Existing hosts
+    # can also upgrade the prior accelerated downloader without losing originals.
+    known = KNOWN | {hashlib.sha256(files['source.py']).hexdigest()}
     for key, (path, user) in SOURCES.items():
         current = read(path)
         saved = backup / (key + '-source.py')
         if not os.path.lexists(saved):
-            require(hashlib.sha256(current).hexdigest() in KNOWN, f'发布器含有未知本机修改 {path}')
+            require(hashlib.sha256(current).hexdigest() in known, f'发布器含有未知本机修改 {path}')
             write(saved, current)
         original = read(saved)
-        require(hashlib.sha256(original).hexdigest() in KNOWN and current in (original, files['source.py']),
+        require(hashlib.sha256(original).hexdigest() in known
+                and (current in (original, files['source.py']) or hashlib.sha256(current).hexdigest() == FAST_4986FA6),
                 f'发布器或备份与已知版本不一致 {path}')
         old[path], new[path] = original, files['source.py']
     return targets, old, new
@@ -202,8 +208,10 @@ def main(files, detach=False):
     os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
     for folder in (CONTROL, UNITS, DROP):
         safe_dir(folder)
-    require(read(DROP / '50-auth-pages.conf').find(b'/usr/local/lib/pdd-pages-release/release.py sync') >= 0,
-            '需先接入原工作台和认证页面发布器')
+    hook = DROP / '50-auth-pages.conf'
+    if not detach or os.path.lexists(hook):
+        require(b'/usr/local/lib/pdd-pages-release/release.py sync' in read(hook),
+                '需先接入原工作台和认证页面发布器')
     if not os.path.lexists(PROGRAM):
         PROGRAM.mkdir(mode=0o755)
         PROGRAM.chmod(0o755)

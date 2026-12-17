@@ -15,6 +15,13 @@ class Overview extends StatelessWidget {
       required this.onAll,
       required this.onRefresh});
 
+  String shopTime(ShopReport shop) {
+    final instant = DateTime.tryParse(shop.stamp ?? '');
+    if (instant == null || !instant.isUtc) return '时点待核';
+    final cn = instant.add(const Duration(hours: 8));
+    return cn.toString().substring(0, 16);
+  }
+
   @override
   Widget build(BuildContext context) {
     final picks = report.priorities;
@@ -84,6 +91,14 @@ class Overview extends StatelessWidget {
                             ? '报表尚未齐全，暂缓判断。'
                             : '暂无优先事项，可查看全部指标的核验情况。',
                         style: type(14, color: muted))),
+              if (report.shops.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: Text('各店数据时点 · 北京时间',
+                        style: type(13, color: muted, weight: FontWeight.bold))),
+              for (final shop in report.shops)
+                Text('${shop.label} · ${shopTime(shop)}',
+                    style: type(12, color: muted)),
               if (asOf != null)
                 Center(
                     child: Padding(

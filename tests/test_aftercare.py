@@ -17,16 +17,17 @@ class Proof(unittest.TestCase):
                        status='退款成功',qty=1,amount=940,coupon=60)
         self.part=dict(sn='a',day=self.day,received=1000,status='未发货，退款成功',qty=1)
 
-    def apply(self,amount=940,coupon=60,case=None,part=None,posts=None,complete=True):
+    def apply(self,amount=940,coupon=60,case=None,part=None,posts=None,complete=True,verified=True):
         days={self.day}
         return aftercare.policy([case or self.case],[part or self.part],{'r':(amount,coupon)},posts or {},
-                                days if complete else set(),days,days)
+                                days if complete else set(),days,days,
+                                stages={'r':dict(stage='未发货',extent='全额')} if verified else None)
 
     def test_waive_cost_only_after_matching_complete_pre_shipment_refund(self):
         result=self.apply()
         self.assertTrue(aftercare.no_fulfilment(result['exempt'],'a',self.day,1000,1))
         self.assertFalse(aftercare.no_fulfilment(result['exempt'],'a',self.day,1001,1))
-        for options in [dict(complete=False),dict(coupon=None),dict(amount=None),
+        for options in [dict(verified=False),dict(complete=False),dict(coupon=None),dict(amount=None),
                         dict(part=dict(self.part,qty=3)),dict(part=dict(self.part,status='已收货，退款成功'))]:
             result=self.apply(**options)
             self.assertFalse(result['exempt'])

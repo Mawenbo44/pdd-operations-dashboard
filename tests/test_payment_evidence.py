@@ -96,6 +96,28 @@ class PaymentEvidence(unittest.TestCase):
             self.assertEqual(json.loads(db.execute("select payload from detail_daily where state_date=?", (A,)).fetchone()[0]), raw)
             self.assertEqual(db.execute("select status from detail_coverage where day=?", (A,)).fetchone()[0], 'partial')
 
+    def test_positive_product_payment_blocks_zero_when_traffic_is_incomplete(self):
+        import morning_review
+        self.partial_day(uv=10, markers='---V--', payUvRto=0)
+        day = dt.date.fromisoformat(A)
+        zero = dict(statDate=A, goodsUv=2, goodsPv=3, payOrdrAmtCent=0, payOrdrAmt='0',
+                    payOrdrCnt=0, payOrdrGoodsQty=0)
+        paid = dict(zero, goodsPv=None, payOrdrAmtCent=1250, payOrdrAmt='12.50',
+                    payOrdrCnt=1, payOrdrGoodsQty=1)
+        with closing(ledger.connect(self.folder)) as db:
+            traffic.save(db, 5, '8', [zero], day, day)
+            traffic.save(db, 6, '8', [paid], day, day)
+            self.assertTrue(self.proof()[A]['verified'])
+            traffic.save(db, 5, '8', [paid], day, day)
+            self.assertEqual(db.execute("select sold from traffic where mid=5 and gid='8'").fetchone()[0], 0)
+            for rows in ([paid], []):
+                traffic.save(db, 5, '8', rows, day, day)
+                self.assertFalse(self.proof()[A]['verified'])
+                self.assertTrue(morning_review.due(self.folder,5,day)[0])
+            with db:
+                db.execute('drop table product_payment')
+            self.assertTrue(self.proof()[A]['verified'])
+
     def test_zero_conversion_with_visitors_requires_all_cross_checks(self):
         self.partial_day(uv=10, markers='---V--', payUvRto=0)
         self.assertTrue(self.proof()[A]['verified'])
@@ -134,6 +156,15 @@ class PaymentEvidence(unittest.TestCase):
             raw = dict(dict.fromkeys(trade_display.FIELDS), stateDate=A, mallId=6)
             db.execute("update detail_daily set payload=? where state_date=?", (json.dumps(raw), A))
         self.assertFalse(self.proof()[A]['verified'])
+
+    def test_legacy_daily_chinese_shop_fields_cannot_certify_payment(self):
+        self.store([])
+        for key in ('店铺ID','店铺id'):
+            raw = dict(stateDate=A, mallId=5, payOrdrCnt=0, payOrdrAmt=0, **{key: 6})
+            with closing(profit_store.connect()) as db, db:
+                db.execute("update detail_daily set payload=? where state_date=?", (json.dumps(raw), A))
+            self.assertFalse(self.proof()[A]['paymentVerified'])
+            self.assertTrue(self.proof()[B]['paymentVerified'])
 
     def test_pending_refunds_crossovers_and_no_double_counting(self):
         rows = [order('a'), order('b', A, B, buyer='7', coupon='1', income='8'),

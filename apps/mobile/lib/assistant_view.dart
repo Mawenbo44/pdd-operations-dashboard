@@ -10,7 +10,6 @@ class AssistantView extends StatefulWidget {
   final String? draft;
   final VoidCallback clearDraft;
   final void Function(Finding) onEvidence;
-  final void Function(String) onExpired;
   const AssistantView(
       {super.key,
       required this.api,
@@ -18,8 +17,7 @@ class AssistantView extends StatefulWidget {
       required this.models,
       required this.draft,
       required this.clearDraft,
-      required this.onEvidence,
-      required this.onExpired});
+      required this.onEvidence});
   @override
   State<AssistantView> createState() => _AssistantViewState();
 }
@@ -86,11 +84,7 @@ class _AssistantViewState extends State<AssistantView> {
         pending = null;
       });
     } catch (e) {
-      if (!mounted) return;
-      if (e is DeskError && e.signedOut) {
-        widget.onExpired(e.message);
-        return;
-      }
+      if (!mounted || (e is DeskError && e.signedOut)) return;
       setState(() {
         error = e is DeskError ? e.message : '暂时未取得回答，可重新发送';
         pending = null;
@@ -147,22 +141,22 @@ class _AssistantViewState extends State<AssistantView> {
 
   Future<void> openSource(Answer answer, Source source) async {
     if (fetchingSource) return;
+    if (source.supplemental) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('此项包含补充查询，当前决策卡没有完整依据，请重新核对。')),
+      );
+      return;
+    }
     var report = widget.report;
-    final scope = report.scope;
-    if (scope.first != answer.first || scope.last != answer.last) {
+    if (!answer.evidenceScope.matches(report.scope)) {
       setState(() => fetchingSource = true);
       try {
-        report =
-            await widget.api.load(Scope(scope.ids, answer.first, answer.last));
+        report = await widget.api.load(answer.evidenceScope);
         if (!mounted) return;
       } catch (e) {
-        if (!mounted) return;
-        if (e is DeskError && e.signedOut) {
-          widget.onExpired(e.message);
-        } else {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('该日期的依据暂不可用')));
-        }
+        if (!mounted || (e is DeskError && e.signedOut)) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('该范围的依据暂不可用')));
         return;
       } finally {
         if (mounted) setState(() => fetchingSource = false);

@@ -10,9 +10,14 @@ import json
 import re
 import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
+from deploy.auto import source
+from deploy.auto.health import MAX_BYTES
 from deploy.auto.source import MANUAL, REMOTE, REPO, WORKFLOW
+from deploy.auto.worker import REQUIRED
+from deploy.pages_release import fetch as pages
 
 PAGE_TEMPLATES = {'deploy/pages/login.html', 'deploy/pages/team.html'}
 
@@ -23,6 +28,26 @@ def validate_paths(paths):
             raise RuntimeError(f'{path} 需配套升级，请与看板发布分开提交')
         if (path == 'deploy/pages' or path.startswith('deploy/pages/')) and path not in PAGE_TEMPLATES:
             raise RuntimeError(f'{path} 不在页面发布范围内，仅支持 deploy/pages 下的 login.html 和 team.html')
+
+
+def validate_tree(sha):
+    """Inspect the exact Git objects before sending anything to the public remote."""
+    repo = Path.cwd()
+    try:
+        tree = source._git(repo, 'ls-tree', '-rlz', sha, '--', 'work', 'outputs')
+        files = source._manifest(tree)
+        for row in tree.rstrip(b'\0').split(b'\0'):
+            name = row.split(b'\t', 1)[1].decode('utf-8')
+            if name not in files:
+                raise RuntimeError(f'{name} 未纳入服务器运行文件清单，请单独安排升级')
+        if not REQUIRED.issubset(files):
+            raise RuntimeError('缺少工作台发布必需文件')
+        for name in ('work/desk.html', 'work/desk.js'):
+            if not 0 < files[name][1] <= MAX_BYTES:
+                raise RuntimeError(f'{name} 为空或超过工作台健康检查上限')
+        pages._read(repo, sha, source)
+    except ValueError as exc:
+        raise RuntimeError(f'目标提交无法自动发布，{exc}') from None
 
 
 def validate_pr(pr, branch, sha, base):
@@ -72,14 +97,16 @@ def wait_for_checks(event, branch, sha, pr=None):
             if last != run['id']:
                 print(event, run['html_url'], flush=True)
                 last = run['id']
-            # GitHub can omit pull_requests. Never accept a run from a previous
-            # PR for the same branch and commit, or a different base revision.
-            refs = run.get('pull_requests') or []
-            if pr and (run['created_at'] < pr['created_at'] or
-                       (refs and not any(r['number'] == pr['number'] and
-                                         r['base']['sha'] == pr['base']['sha'] for r in refs))):
-                raise RuntimeError('检查不属于当前合并请求和基线')
             if completed(run, event, branch, sha):
+                if pr:
+                    # A matching head and timestamp cannot identify the tested base.
+                    refs = run.get('pull_requests')
+                    if (not isinstance(refs, list) or not refs or
+                            (run.get('created_at') or '') < pr['created_at'] or
+                            not any(isinstance(r, dict) and r.get('number') == pr['number']
+                                    and isinstance(r.get('base'), dict)
+                                    and r['base'].get('sha') == pr['base']['sha'] for r in refs)):
+                        raise RuntimeError('无法核实检查所属的合并请求和基线，请核对后重试')
                 return
         elapsed = time.monotonic() - start
         time.sleep(2 if elapsed < 60 else 6 if elapsed < 180 else 12)
@@ -116,6 +143,7 @@ def release_base(sha):
     paths = git('diff', '--name-only', '--no-renames', '-z', base, sha).split('\0')
     validate_paths(paths)
     git('diff', '--check', base, sha)
+    validate_tree(sha)
     return base
 
 

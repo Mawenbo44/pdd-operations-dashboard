@@ -191,6 +191,43 @@ class OrderImport(unittest.TestCase):
         from ledger_import import order_snapshot
         order_snapshot(self.folder, 5, rows, self.a, self.b, payments=include_payments)
 
+    def test_pending_or_cancelled_order_cannot_be_a_sale(self):
+        self.f.daily(self.a,1,'12')
+        self.save([payments.order('x',deal=None,status='待成交')])
+        for status in ('待付款','待成交','已取消','未成交，退款成功'):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError,'冲突'):
+                self.save([payments.order('x',status=status)])
+        proof = self.f.proof()[self.a]
+        self.assertEqual((proof['paidAmount'],proof['pending'],proof['dealOrders']),(1200,1,0))
+        self.assertFalse(proof['verified'])
+        self.save([payments.order('x',deal=self.b)])
+        proof = self.f.proof()
+        self.assertTrue(proof[self.a]['verified'] and proof[self.b]['verified'])
+        self.assertEqual(proof[self.b]['priorPaid'],1)
+
+    def test_legacy_conflicting_status_blocks_sales_and_deal_proof(self):
+        self.f.daily(self.a,1,'12')
+        self.save([payments.order('x')])
+        with closing(ledger.connect(self.folder)) as db, closing(profit_store.connect()) as main:
+            def compare():
+                parts=db.execute('select * from parts where mid=5')
+                return ledger.reconcile_sales(main,5,((r['sn'],r) for r in parts),{self.a})
+            self.assertEqual(compare(),({self.a:(1,1300)},{}))
+            for target,table in ((main,'p_sale'),(db,'parts')):
+                with target:
+                    target.execute(f"update {table} set status='待成交'")
+                self.assertEqual(compare(),({},{self.a:{'x'}}))
+                self.assertFalse(self.f.proof()[self.a]['verified'])
+                with target:
+                    target.execute(f"update {table} set status='已发货'")
+            with db:
+                db.execute("update payment_orders set status='待成交'")
+        proof=self.f.proof()[self.a]
+        self.assertTrue(proof['paymentVerified'])
+        self.assertFalse(proof['dealVerified'])
+        self.assertFalse(proof['verified'])
+        self.assertIn('订单状态冲突',proof['reason'])
+
     def test_income_revision_keeps_all_original_values(self):
         import import_conflicts
         good = payments.order('x', income='12')

@@ -5,19 +5,11 @@ import xml.etree.ElementTree as ET,csv,io,re
 import datetime as dt
 import json
 from profit_store import connect, cash, shop
+from source_identity import verify_mall
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 NO_DEAL_REFUND='未成交，退款成功'
 UNDATED=('待付款','已取消','待成交',NO_DEAL_REFUND)
-
-
-def verify_mall(row, mid):
-    """Session checks still apply when a platform response omits the shop ID."""
-    if not isinstance(row, dict):
-        raise ValueError('来源记录格式不符')
-    for key in ('mallId', 'mall_id', '店铺ID', '店铺id'):
-        if key in row and str(row[key]).strip() != str(mid):
-            raise ValueError('来源记录店铺不符')
 
 
 def beijing_time(value):
@@ -37,6 +29,8 @@ def check_trade_date(row):
         raise ValueError('缺少成交时间')
     if status==NO_DEAL_REFUND and (when or any(str(row.get(k) or '').strip() for k in ('发货时间','确认收货时间'))):
         raise ValueError('未成交退款与履约证据冲突')
+    if when and status in UNDATED:
+        raise ValueError('成交时间与订单状态冲突')
     if when:
         local = beijing_time(when)
         if not local:

@@ -489,6 +489,10 @@ class _Blocked(Exception):
     """Safe fixed messages only. Never pass request parameters or platform text."""
 
 
+class _PlatformError(_Blocked):
+    """A numeric error received after sending does not establish rollback."""
+
+
 def _require(condition, message):
     if not condition:
         raise _Blocked(message)
@@ -586,7 +590,7 @@ def _call(cfg, method, fields, deadline, *, jpeg=None):
         code = reply['error_response'].get('error_code')
         if key in reply or not re.fullmatch(r'-?[1-9][0-9]{0,8}', str(code)):
             raise ValueError()
-        raise _Blocked(f'拼多多接口返回错误 {code}，请在开放平台核对授权及参数')
+        raise _PlatformError(f'拼多多接口返回错误 {code}，请在开放平台核对授权及参数')
     if not isinstance(reply.get(key), dict):
         raise ValueError()
     return reply[key]
@@ -751,6 +755,9 @@ def submit(mid, product, image, fingerprint):
             raise ValueError()
         return dict(mallId=_id(mid), state='submitted', ready=False, enabled=True, goodsId=goods,
                     commitId=commit, fingerprint=fingerprint, message='平台已受理，请回读审核状态')
+    except _PlatformError as exc:
+        return dict(mallId=_id(mid), state='uncertain', ready=False, enabled=True, fingerprint=fingerprint,
+                    message=str(exc)+'。发品结果待核，请先到商家后台核实，切勿重复提交。')
     except _Blocked as exc:
         return _blocked(result, str(exc))
     except _IO:

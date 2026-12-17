@@ -1,6 +1,6 @@
 """Local account registry. Business data and browser profiles live in separate directories."""
 import json,os,re,socket,sqlite3,subprocess,sys,threading,time,uuid
-from contextlib import closing,contextmanager
+from contextlib import closing,contextmanager,ExitStack
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -8,6 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'work/accounts'
 MAIN='http://127.0.0.1:18764'
 LOCK=threading.RLock()
+MAINTENANCE=Path('/usr/local/lib/pdd-release/maintenance.lock')
 SCHEMA="""create table if not exists accounts(
     id text primary key,label text,port integer unique,chrome integer unique,
     status text,message text,mall text,workspace text not null,
@@ -41,9 +42,46 @@ def db():
             raise
     return c
 
+def recover_interrupted(folder):
+    """Only the owner of the store lock can finalize an abandoned sync."""
+    from incremental_profit import write_json
+    from job_history import stamp
+    path=Path(folder)/'sync-status.json'
+    if not path.is_file() or path.is_symlink():
+        return
+    with account_operation(folder):
+        current=json.loads(path.read_text(encoding='utf8'))
+        if not isinstance(current,dict) or current.get('busy') is not True:
+            return
+        finished=stamp()
+        revision=current.get('revision',0)
+        history=path.with_name('jobs.db')
+        if history.is_file() and not history.is_symlink():
+            with closing(sqlite3.connect(history,timeout=2)) as jobs,jobs:
+                if jobs.execute("select 1 from sqlite_master where type='table' and name='job_log'").fetchone():
+                    jobs.execute("update job_log set outcome='中断',finished=? where outcome='进行中'",(finished,))
+        current.update(busy=False,ok=False,waiting=False,finished=finished,
+                       revision=(revision if type(revision) is int else 0)+1,
+                       message='上次更新中断，请重新同步')
+        write_json(path,current)
+
+
 def init():
-    with closing(db()) as c,c:
-        c.execute("update accounts set status='retry',message='服务重启，请继续绑定' where status='binding'")
+    for row in listing():
+        if not re.fullmatch('[a-f0-9]{32}',row['id']):
+            continue
+        folder=BASE/row['id']
+        if folder.is_symlink():
+            continue
+        try:
+            if row['status']=='binding':
+                with account_operation(folder if folder.is_dir() else None), closing(db()) as c,c:
+                    c.execute("update accounts set status='retry',message='服务重启，请继续绑定' where status='binding' and id=?",
+                              (row['id'],))
+            recover_interrupted(folder)
+        except (ValueError,OSError,sqlite3.Error):
+            # A live owner or unavailable store must not prevent other shops from starting.
+            continue
 
 def listing(workspace=None):
     with closing(db()) as c:
@@ -59,6 +97,21 @@ def get(key):
     with closing(db()) as c:r=c.execute('select * from accounts where id=?',(key,)).fetchone()
     if not r:raise ValueError('账号不存在')
     return dict(r)
+
+def process_mall(*,binding=False):
+    """Only a single-store process has a registration ID. Ignore labels and CLI shop names."""
+    key = os.environ.get('PDD_ACCOUNT_ID')
+    if not key:
+        return None
+    row = get(key)
+    folder = Path(os.environ.get('PDD_ACCOUNT_DIR', ''))
+    if (not re.fullmatch('[a-f0-9]{32}',key) or row['status'] not in (('ready','binding') if binding else ('ready',))
+            or not re.fullmatch('[1-9][0-9]*',str(row['mall'])) or (BASE/key).is_symlink()
+            or folder.resolve()!=(BASE/key).resolve()):
+        raise ValueError('请核对店铺身份、目录和绑定状态')
+    return int(row['mall'])
+
+
 def update(key,status,message,mall=None):
     with closing(db()) as c,c:
         c.execute('update accounts set status=?,message=?,mall=coalesce(?,mall) where id=?',(status,message,mall,key))
@@ -96,8 +149,55 @@ def confirm_identity(key,mall,name):
                   (label,mall,key))
         return label
 
+class MaintenanceBusy(ValueError):
+    """The release controller owns the writer gate or it cannot be checked."""
+
+
+@contextmanager
+def writing():
+    """Old installations have no gate. Never create or replace it from an app process."""
+    if os.name != 'posix':
+        yield
+        return
+    import fcntl
+    with ExitStack() as stack:
+        try:
+            try:
+                handle = MAINTENANCE.open('rb')
+            except FileNotFoundError:
+                handle = None
+            if handle is not None:
+                stack.enter_context(handle)
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise MaintenanceBusy('系统正在维护或无法核对发布状态，请稍后重试') from exc
+        yield
+
+
+def start_task(target, *args, store=None):
+    """Acquire before accepting, transfer the open descriptor to the worker without a gap."""
+    lease = ExitStack()
+    lease.enter_context(writing() if store is None else account_operation(store))
+
+    def run():
+        with lease:
+            target(*args)
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except BaseException:
+        lease.close()
+        raise
+
+
 @contextmanager
 def account_operation(directory):
+    with writing(), _exclusive(directory):
+        yield
+
+
+@contextmanager
+def _exclusive(directory):
     if os.name!='posix' or directory is None:
         yield
         return
@@ -137,8 +237,13 @@ def bind(row, login=None, after_ready=None):
         except Exception:update(row['id'],'ready','已绑定，可进入看板点击全量对账。')
 
 def bind_account(row,login):
+    from shop_backup import verify_books
     key=row['id'];env=environment(row)
+    directory=BASE/key
     try:
+        # A re-login must not turn missing historic books into a new, empty shop.
+        if row.get('mall'):
+            verify_books(directory, row['mall'])
         result=login(row,env) if login else cli(env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
         if not result.get('login_persisted'):raise ValueError('登录未完成，请点击继续绑定')
         candidate=result.get('mall_id')
@@ -151,6 +256,22 @@ def bind_account(row,login):
         if row.get('mall') and str(row['mall'])!=mall:raise ValueError('登录的店铺与原绑定店铺不符')
         clean=dict(os.environ);clean.pop('PDD_ACCOUNT_DIR',None)
         main=cli(clean,['list'],20)
+        if not row.get('mall'):
+            import collect_phase
+            import profit_store
+            from shop_backup import database
+            # sync must already have persisted a snapshot. Initialize schemas only,
+            # before reserving the ID so a crash cannot leave a half-bound shop.
+            db_path=directory/'pdd.db'
+            if not db_path.is_file() or db_path.is_symlink() or (directory/'collection.db').is_symlink():
+                raise ValueError('尚未建立可信店铺快照，请继续绑定')
+            with closing(database(db_path)) as snapshot:
+                if str(profit_store.shop(snapshot))!=mall:
+                    raise ValueError('店铺快照与绑定身份不符')
+            with closing(profit_store.connect(db_path)):
+                pass
+            collect_phase.initialize(directory)
+        verify_books(directory, mall)
         with LOCK:
             if any(str(s.get('mall_id'))==mall for s in main['shops']):
                 raise ValueError('该店铺已绑定，请使用原有看板或改用其他店铺扫码')
@@ -160,7 +281,7 @@ def bind_account(row,login):
     except Exception as e:
         update(key,'retry',str(e) if isinstance(e,ValueError) and not isinstance(e,json.JSONDecodeError) else '绑定未完成，请检查商家登录窗口并重试')
 def remove_account(key,workspace='primary'):
-    with LOCK, closing(db()) as c, c:
+    with writing(), LOCK, closing(db()) as c, c:
         c.execute('BEGIN IMMEDIATE')
         row=c.execute('SELECT * FROM accounts WHERE id=? AND workspace=?',(key,workspace)).fetchone()
         if row is None:
@@ -206,7 +327,7 @@ def isolate_unconfirmed(row):
 def add(label=None,key=None,worker=None,workspace='primary'):
     if not re.fullmatch('primary|[a-f0-9]{32}',workspace):
         raise ValueError('工作空间无效')
-    with LOCK:
+    with writing(), LOCK:
         if key:
             r=get(key)
             if r['workspace']!=workspace:raise ValueError('账号不存在')
@@ -233,7 +354,11 @@ def add(label=None,key=None,worker=None,workspace='primary'):
                     used.update(p for row in c.execute('SELECT port,chrome FROM removed_accounts') for p in row)
                 if c.execute('select 1 from accounts where label=? and workspace=?',(label,workspace)).fetchone():raise ValueError('账号名称已存在')
                 c.execute('insert into accounts values(?,?,?,?,?,?,?,?)',(key,label,available(18800,used),available(19230,used),'binding','请在专用浏览器中登录',None,workspace))
-        threading.Thread(target=worker or bind,args=(get(key),),daemon=True).start()
+        try:
+            start_task(worker or bind, get(key))
+        except Exception:
+            update(key,'retry','绑定任务启动失败，请重试')
+            raise ValueError('绑定任务启动失败，请重试') from None
     return key
 def open_account(key):
     row=get(key)

@@ -1,8 +1,9 @@
 import asyncio,os,sys
 from aiohttp import web, WSMsgType
+from web_binding import allowed_origin
 
 async def bridge(request):
-    if request.headers.get("Origin") != "https://pdd.aitianhui.cn":
+    if not allowed_origin(request.headers.get("Origin")):
         raise web.HTTPForbidden()
     ws=web.WebSocketResponse(protocols=("binary",),max_msg_size=4000000)
     reader,writer=await asyncio.open_unix_connection(sys.argv[2])

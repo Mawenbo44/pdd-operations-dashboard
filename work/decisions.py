@@ -555,10 +555,12 @@ def compare(results,missing):
                 action='检查缺失日期，或选择已完成同步的相同周期。',evidence='暂估收入不参与正式利润对比。')
 
 
-def evidence_hash(card,ids):
+def evidence_hash(card,ids,*,supplement=None):
     """Identify the exact cohort and evidence shown, independent of card ordering."""
     fields=('id','query','target','status','fact','sample','evidence','action','check','basis','impact')
     data=[sorted(ids),{key:card.get(key) for key in fields}]
+    if supplement is not None:
+        data.append(supplement)
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 

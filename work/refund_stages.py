@@ -72,17 +72,21 @@ def _batches(db, sql, mid, keys):
         yield from db.execute(sql + ' in (' + ','.join('?' * len(batch)) + ')', (mid, *batch))
 
 
-def _load(db, mid, groups):
+def _load(db, mid, groups, source_db=None):
     payments, sources = {}, {}
     if db.execute("select 1 from main.sqlite_master where type='table' and name='payment_orders'").fetchone():
         sql = "select * from main.payment_orders where mid=? and sn"
         payments = {row['sn']: row for row in _batches(db, sql, mid, list(groups))}
-    if (any(row[1] == 'mainshop' for row in db.execute('pragma database_list'))
-            and db.execute("""select 1 from mainshop.sqlite_master
-                            where type='table' and name='profit_source'""").fetchone()):
+    # The collection report attaches pdd.db. Profit calculations already hold
+    # that shop's independent read transaction and must use the same snapshot.
+    source = source_db if source_db is not None else db
+    schema = 'main' if source_db is not None else 'mainshop'
+    if (any(row[1] == schema for row in source.execute('pragma database_list'))
+            and source.execute(f"""select 1 from {schema}.sqlite_master
+                                where type='table' and name='profit_source'""").fetchone()):
         refs = [r['ref'] for claims in groups.values() for r in claims]
-        sql = "select id,data from mainshop.profit_source where shop=? and kind='refunds' and id"
-        sources = dict(_batches(db, sql, mid, refs))
+        sql = f"select id,data from {schema}.profit_source where shop=? and kind='refunds' and id"
+        sources = dict(_batches(source, sql, mid, refs))
     return payments, sources
 
 
@@ -223,7 +227,7 @@ def _extent(events, paid):
         i = j
 
 
-def classify(db, mid, cases, parts, links, *, conflicts=()):
+def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None):
     """Return one record per successful case using all retained orders for this shop.
 
     The caller supplies collection_report's unfiltered cases, grouped parts and
@@ -236,7 +240,7 @@ def classify(db, mid, cases, parts, links, *, conflicts=()):
             groups[case['sn']].append(case)
     if not groups:
         return {}
-    payments, sources = _load(db, mid, groups)
+    payments, sources = _load(db, mid, groups, source_db)
     result = {}
     for sn, claims in groups.items():
         lines = [r for r in parts.get(sn, ()) if r['mid'] == mid and r['sn'] == sn]

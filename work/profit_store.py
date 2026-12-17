@@ -7,8 +7,8 @@ import sqlite3
 
 DB=Path(os.environ.get('PDD_ACCOUNT_DIR',Path(__file__).resolve().parent/'live-data'))/'pdd.db'
 REFERENCE_NOTE='此处利润仅供参考，可能包含尚未核对推广账户或分天报表的日期。正式结果请查看工作台的利润分析。'
-def connect():
-    c=sqlite3.connect(DB,timeout=15);c.row_factory=sqlite3.Row;c.execute('pragma journal_mode=PERSIST')
+def connect(path=None):
+    c=sqlite3.connect(DB if path is None else path,timeout=15);c.row_factory=sqlite3.Row;c.execute('pragma journal_mode=PERSIST')
     c.executescript("""
     CREATE TABLE IF NOT EXISTS promotion_day(mall_id INTEGER,day TEXT,final INTEGER,PRIMARY KEY(mall_id,day));
     CREATE TABLE IF NOT EXISTS p_cost(mid INTEGER,sku TEXT,since TEXT,cents INTEGER,recover INTEGER,PRIMARY KEY(mid,sku,since));
@@ -110,22 +110,28 @@ def save(obj,*,expected_mid=None,actor='local'):
                 cost_book.persist(c,mid,[[key,before,rate]],'legacy','单店录入',{})
         elif kind in ('fee','feeUndo'):save_fee(c,mid,day,obj,actor)
         else:raise ValueError('未知操作')
+def read_book(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('缺少可信店铺账本')
+    conn = sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def data(directory=None, expected_mid=None):
     from profit_calc import reconcile
     from incremental_profit import financials, read_cache, refund_records, sku_mapping
 
     folder = directory or DB.parent
-    if directory is not None:
-        conn = sqlite3.connect((directory/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
-        conn.row_factory = sqlite3.Row
-    else:
-        conn = connect()
+    conn = read_book(directory/'pdd.db' if directory is not None else DB)
     with closing(conn) as c, c:
         # Refunds, sales, coverage and costs must all come from one snapshot.
         c.execute('BEGIN')
         m=shop(c)
         if expected_mid is not None and str(m)!=str(expected_mid):
             raise ValueError('店铺目录与绑定身份不符')
+        from source_identity import verify_daily_owners
+        verify_daily_owners(c,m)
         result = {k:query(c,sql,m) for k,sql in {
           'promo_days':'select day from promotion_day where mall_id=?',
           'costs':'select sku,since,cents from p_cost where mid=? order by since desc',

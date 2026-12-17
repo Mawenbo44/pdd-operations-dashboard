@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from business_ledger import connect,stamp,TZ
 from merchant_exports import provenance,require
-from profit_import import read_order_file, beijing_time
+from profit_import import read_order_file, beijing_time, verify_mall
 
 
 def init(db):
@@ -49,7 +49,13 @@ def select(rows,requested,before):
 
 
 def save(db,mid,file,missing,first,start,end):
-    selected=select(read_order_file(file),missing,first)
+    require(start<=end<=first,'历史订单导出范围无效')
+    rows=read_order_file(file)
+    for row in rows:
+        verify_mall(row,mid)
+        when=beijing_time(row['订单成交时间'])
+        require(not when or str(start)<=when[:10]<=str(end),'历史订单成交日超出导出范围')
+    selected=select(rows,missing,first)
     if not selected:return 0
     with db:
         db.execute('begin immediate')

@@ -267,6 +267,9 @@ assert(page.includes('查看各复盘节点'));
         today=dt.date.fromisoformat(shop.a)+30*ops.DAY
         checked=str(today)+'T05:00:00+08:00'
         with shop.db,shop.aux:
+            # Keep the historic pack in this positive fixture consistent with the catalog.
+            shop.db.execute("update p_sale set spec='2斤',goods='白砂糖' where mid=1")
+            shop.aux.execute("update parts set spec='2斤' where mid=1")
             shop.db.execute("""insert into detail_goods(mall_id,goods_id,goods_name,is_onsale,sold_30d,updated_at)
                            values(1,'1','白砂糖',1,200,?)""",(checked,))
             shop.db.execute("""insert into detail_skus(mall_id,goods_id,sku_id,spec,quantity,group_price_yuan,updated_at)
@@ -287,6 +290,11 @@ assert(page.includes('查看各复盘节点'));
         self.assertEqual(result['trials'][0]['income'],3600)
         self.assertIsNone(result['trials'][0]['spend'])
         self.assertEqual(before,[p.stat().st_mtime_ns for p in (shop.root/'pdd.db',shop.root/'collection.db')])
+        with shop.db:
+            shop.db.execute("update p_sale set goods='不同商品' where mid=1 and day=?", (shop.a,))
+        mismatch=ops.analyze(shop.root,1,[dict(self.exp,start=shop.a)],[],today)
+        self.assertIsNone(mismatch['opportunities'][0]['skuUnits'])
+        self.assertEqual(mismatch['trials'][0]['income'],3600)
         with shop.db:
             shop.db.execute("update p_sale set qty=3 where mid=1 and day=?", (shop.a,))
         changed=ops.analyze(shop.root,1,[dict(self.exp,start=shop.a)],[],today)

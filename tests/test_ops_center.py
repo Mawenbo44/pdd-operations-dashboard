@@ -5,7 +5,9 @@ from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,6 +111,29 @@ class CenterTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.view()
         self.assertFalse((self.folder/center.FILE).exists())
+
+    @unittest.skipUnless(shutil.which('node'),'Node required for browser script')
+    def test_task_retries_resume_unacknowledged_shops(self):
+        subprocess.run(['node','tests/ops_task_retry.js'],check=True,timeout=10,
+                       cwd=Path(__file__).resolve().parents[1])
+
+    def test_active_draft_limit_releases_capacity_but_keeps_sent(self):
+        first=self.request_live()
+        self.call('confirm',**self.confirmation(first))
+        with closing(sqlite3.connect(self.folder/center.FILE)) as db,db:
+            for i in range(299):
+                center._put(db,101,'draft',dict(id=str(i),state='draft',product={},image=''))
+            center._put(db,101,'draft',dict(id='past',state='simulated',product={},image=''))
+        pending=self.request_live()
+        with self.assertRaisesRegex(center.Invalid,'活动草稿'):
+            self.draft()
+        with self.assertRaisesRegex(center.Invalid,'活动草稿'):
+            self.call('rehearse',id='past')
+        self.call('discard',id='0')
+        self.assertEqual(self.draft()['state'],'draft')
+        with self.assertRaisesRegex(center.Invalid,'重复发送'):
+            self.call('confirm',**self.confirmation(pending))
+        self.pub.submit.assert_called_once()
 
     def test_reservations_retries_and_no_cross_shop_or_workspace_reads(self):
         nonce=uuid.uuid4().hex

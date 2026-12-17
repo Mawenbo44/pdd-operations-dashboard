@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
+from profit_import import verify_mall
 import peer_daily
 import product_payment_check
 
@@ -30,6 +31,7 @@ def save(db,mid,gid,items,first,last):
     if gid:items=list(items)
     rows={}
     for r in items:
+        verify_mall(r,mid)
         day=dt.date.fromisoformat(r['statDate']).isoformat()
         if day not in scope or day in rows:
             raise ValueError('流量日期重复或超出查询范围')
@@ -98,6 +100,9 @@ def _mall_rows(cdp,mid,first,last,*,optional):
         return None
     time.sleep(1)
     resolve_mall_id(cdp,[],mid)
+    verify_mall(data,mid)
+    for item in data['rows']:
+        verify_mall(item,mid)
     return data['rows']
 
 
@@ -166,12 +171,12 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
             if checks.get(gid,'')[:10]==str(today):continue
             try:
                 data=post(cdp,'新店铺',GOODS,dict(goodsId=int(gid)),
-                          lambda x:isinstance(x,dict) and isinstance(x.get('dayGoodsDetailList'),list))
+                          lambda x:isinstance(x,dict) and isinstance(x.get('dayGoodsDetailList'),list),mid=mid)
                 resolve_mall_id(cdp,[],mid)
                 items=data['dayGoodsDetailList']
                 # Even a delayed window must belong to the requested shop and product.
                 if any(k in row and str(row[k])!=str(v) for row in [data,*items]
-                       for k,v in (('mallId',mid),('goodsId',gid))):
+                       for k,v in (('mallId',mid),('mall_id',mid),('goodsId',gid),('goods_id',gid))):
                     raise ValueError('商品流量与店铺或商品不符')
                 if not matches_latest(items,last):
                     with db:

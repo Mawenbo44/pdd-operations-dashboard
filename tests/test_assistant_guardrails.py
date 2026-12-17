@@ -15,6 +15,35 @@ import shop_assistant as ai
 
 
 class ScopedEvidence(TestCase):
+    def test_units_before_amounts_losses_and_unclassified_numbers(self):
+        data=[dict(shop='店铺1',facts=[dict(index=1,fact='本期利润200元')]),
+              dict(shop='店铺2',facts=[dict(index=2,fact='本期利润150元')])]
+        for value in ('是（99999）元','是(99999元)','(元) 99999','为负200元',
+                      '亏损200元','为200 万','为200 万 元','（万元）200',
+                      '是（200）元','是99999左右','是 200 千元','约¥200万','(元) 150',
+                      '为200（万元）','为200元（亏损）','亏损（元）200','为负的200元',
+                      '为亏损金额200元','（万元）约200元','为200w'):
+            claim='店铺1本期利润'+value+'[1]。'
+            self.assertFalse(ai.supported(claim,data,2),claim)
+        for value in ('(元) 200','（万元）0.02','是 0.02 万','为0.02 万 元'):
+            claim='店铺1本期利润'+value+'[1]。'
+            self.assertTrue(ai.supported(claim,data,2),claim)
+        data[0]['facts'][0]['fact']='本期利润-200元'
+        for value in ('为负200元','亏损200元','为负 0.02 万','(元) -200'):
+            claim='店铺1本期利润'+value+'[1]。'
+            self.assertTrue(ai.supported(claim,data,2),claim)
+
+    def test_formatted_amounts_must_match_sign_shop_and_source(self):
+        data=[dict(shop='店铺1',facts=[dict(index=1,fact='本期利润200元，本期退款−3500元')]),
+              dict(shop='店铺2',facts=[dict(index=2,fact='本期利润150元')])]
+        for claim in ('店铺1本期利润 **200** 元[1]。','店铺1本期退款 −`3,500` 元[1]。',
+                      '店铺1本期利润 __¥200__[1]。','店铺2本期利润 **１５０** 元[2]。'):
+            self.assertTrue(ai.supported(claim,data,2),claim)
+        for claim in ('店铺1本期利润 **150** 元[1]。','店铺1本期利润 **99999** 元[1]。',
+                      '店铺1本期利润 `150`[1]。','店铺1本期退款 **3,500** 元[1]。',
+                      '店铺1本期利润 **200** 元[2]。','店铺1本期利润 ¥?200 [1]。'):
+            self.assertFalse(ai.supported(claim,data,2),claim)
+
     def test_period_and_metric_must_match_the_cited_amount(self):
         card=next(c for c in dec.analyze(*sample())['cards'] if c['id']==13)
         for fact in ('上期利润8400元，本期利润4900元，变化-3500元。',card['fact']):
@@ -104,6 +133,27 @@ class FollowUpScope(TestCase):
         before=str(ai.dt.date.fromisoformat(yesterday)-dec.DAY)
         self.assertEqual((result['first'],result['last']),(before,before))
         self.assertEqual(result['context']['shops'],[self.a])
+
+    def test_fullwidth_calendar_does_not_inherit_page_or_previous_turn(self):
+        day=str(ai.dt.datetime.now(ai.TZ).date()-dec.DAY)
+        old=self.ask('甲店前天利润多少')['context']
+        for sep in ('／','－','．'):
+            date=day.replace('-',sep)
+            for reply in (self.ask(date+'甲店利润多少'),self.ask('那'+date+'利润呢',context=old)):
+                self.assertEqual((reply['first'],reply['last']),(day,day))
+                self.assertTrue(reply['sources'])
+            bad=self.ask('那'+date[:-2]+'32呢',context=old)
+            self.assertEqual(bad['sources'],[])
+            self.assertIn('日期待确认',bad['reason'])
+
+    def test_goods_selector_survives_follow_up(self):
+        result=self.ask('甲店昨天商品 ID:202 的利润')
+        self.assertEqual(result['context']['selector'],'商品id:202')
+        follow=self.ask('那退款呢',context=result['context'])
+        self.assertEqual(follow['context']['selector'],'商品id:202')
+        self.assertIn('商品id:202',self.read[-1][1])
+        changed=self.ask('那SKU:101呢',context=follow['context'])
+        self.assertEqual(changed['context']['selector'],'sku:101')
 
     def test_selection_and_current_permissions_rechecked_every_time(self):
         result=self.ask('乙店昨天利润多少',shops=[self.a])
@@ -217,6 +267,12 @@ class ModelChecks(TestCase):
                 self.assertTrue(ai._slots.acquire(blocking=False))
                 ai._slots.release()
 
+    def test_unclassified_amount_falls_back_without_showing_the_claim(self):
+        self.connect.side_effect=[reply(text='店铺1本期利润是（99999）元[1]。')]
+        result=self.ask()
+        self.assertEqual(result['provider'],'local')
+        self.assertNotIn('99999',result['answer'])
+
     def test_unconfirmed_models_never_relabelled(self):
         for mode,identity in [('standard',None),('standard','wrong'),('standard','deepseek-flash-2026-13-32'),
                               ('deep',None),('deep','gpt-6.3-astra-other'),('deep','gpt-6.3-astra-2026-02-29')]:
@@ -299,6 +355,21 @@ class ModelChecks(TestCase):
             self.assertTrue(done.wait(2))
         self.assertEqual(self.connect.call_count,1)
 
+    def test_supplement_digest_binds_details_selector_and_window(self):
+        def source(text):
+            return next(s for s in self.ask(text)['sources'] if s['title'].endswith('规格排名'))
+        with patch.object(ai,'configured_key',return_value=''):
+            q='昨天主力规格排名'
+            first=source(q)
+            self.assertTrue(first['supplemental'])
+            self.shop['research']['规格排名']=(25,'已成交 888 笔')
+            changed=source(q)
+            self.assertNotEqual(first['evidenceHash'],changed['evidenceHash'])
+            self.assertNotEqual(source('前天主力规格排名')['evidenceHash'],changed['evidenceHash'])
+            self.assertNotEqual(source(q+' SKU:203')['evidenceHash'],changed['evidenceHash'])
+        self.connect.side_effect=[reply(text='查证|规格排名'),reply()]
+        self.assertEqual(source('昨天利润多少')['evidenceHash'],changed['evidenceHash'])
+
     def test_direct_and_tool_sources_resolve_like_flutter(self):
         cards={c['id']:c for c in self.shop['cards']+self.shop['insights']}
         def check(result,tool):
@@ -307,6 +378,8 @@ class ModelChecks(TestCase):
             self.assertEqual((source['shop'],source['detailScene'],source['target']),
                              (self.shop['id'],scene,cards[scene]['target']))
             self.assertEqual(source['query'],cards[scene].get('query',''))
+            self.assertTrue(source['supplemental'])
+            self.assertNotEqual(source['evidenceHash'],dec.evidence_hash(cards[scene],[self.shop['id']]))
         with patch.object(ai,'configured_key',return_value=''):
             for tool in self.shop['research']:
                 check(self.ask('成交及'+tool),tool)

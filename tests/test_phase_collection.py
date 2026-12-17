@@ -45,6 +45,31 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(ledger.verified_days(self.db,1,'bills'))
         self.assertEqual(self.db.execute('select amount from bills').fetchone()[0],302)
 
+    def test_cash_request_crossing_midnight_does_not_close_last_day(self):
+        prior=self.d-dt.timedelta(days=1)
+        next_day=self.d+dt.timedelta(days=1)
+        class Clock(dt.datetime):
+            current=dt.datetime.combine(self.d,dt.time(23,59,59),ledger.TZ)
+            @classmethod
+            def now(cls,tz=None):
+                return cls.current.astimezone(tz)
+        def live(port,mid,start,end,*,detail):
+            if Clock.current.date()==self.d:
+                Clock.current+=dt.timedelta(seconds=2)
+                return {}
+            detail['last']={'createdAt':midnight(next_day)-1}
+            return {'last':[self.day,'',-20,'技术服务费','技术服务费','']}
+        with (patch.object(dt,'datetime',Clock),patch('collect_details.resolve_mall_id'),
+              patch('incremental_collect.read_bills',side_effect=live) as read):
+            ledger.collect_cash(self.root,None,1,0,prior,self.d)
+            self.assertEqual(ledger.closed_bill_reports(self.root,1,next_day),{str(prior)})
+            observed,attempt=self.db.execute("select stamp,attempt from source_days where day=?",(self.day,)).fetchone()
+            self.assertEqual((observed[:10],attempt[:10]),(self.day,str(next_day)))
+            ledger.collect_cash(self.root,None,1,0,prior,next_day)
+            self.assertEqual(read.call_args.args[2:],(self.d,next_day))
+            self.assertEqual(ledger.closed_bill_reports(self.root,1,next_day),{str(prior),self.day})
+            self.assertEqual(tuple(self.db.execute("select day,amount from bills").fetchone()),(self.day,-20))
+
     def test_denied_cooldown_by_store(self):
         ledger.mark(self.root,1,'bills','denied','资金拒绝访问')
         with self.assertRaises(ledger.CashDenied):ledger.allow_cash(self.root,1)

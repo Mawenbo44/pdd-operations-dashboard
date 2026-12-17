@@ -18,7 +18,7 @@ def _pages(c, shop, mid, start, end):
                     dict(orderByCreatedAtDesc=True, startCreatedTime=start, endCreatedTime=end,
                          pageNumber=page, pageSize=50),
                     lambda x: isinstance(x, dict) and isinstance(x.get('list'), list)
-                    and type(x.get('total')) is int)
+                    and type(x.get('total')) is int, mid=mid)
         verify_mall(data, mid)
         if page == 1:
             total = data['total']

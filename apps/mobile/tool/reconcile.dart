@@ -59,12 +59,6 @@ Future<Result> reconcile(
   for (final gap in report.missing) {
     out.defer('第 ${scope.ids.indexOf(gap.id) + 1} 店未覆盖');
   }
-  final start = DateTime.parse('${scope.first}T00:00:00Z');
-  final end = DateTime.parse('${scope.last}T00:00:00Z');
-  final priorFirst = iso(
-    start.subtract(Duration(days: end.difference(start).inDays + 1)),
-  );
-  final priorLast = iso(start.subtract(const Duration(days: 1)));
   for (final shop in report.shops) {
     final number = scope.ids.indexOf(shop.id) + 1;
     final prefix = '第 $number 店';
@@ -77,11 +71,9 @@ Future<Result> reconcile(
       out.defer('$prefix 数据时点不可比或采集中');
       continue;
     }
-    if (web['label'] != shop.label ||
-        shop.priorFirst != priorFirst ||
-        shop.priorLast != priorLast) {
+    if (web['label'] != shop.label) {
       out.different++;
-      out.defer('$prefix 店铺或期间不一致');
+      out.defer('$prefix 店铺不一致');
       continue;
     }
     // Check the v1 base scenes independently of optional insights and money.
@@ -96,7 +88,7 @@ Future<Result> reconcile(
     check(daily.length == rows.length);
     for (final key in fields) {
       final current = dailyTotal(daily, scope.first, scope.last, key);
-      final prior = dailyTotal(daily, priorFirst, priorLast, key);
+      final prior = dailyTotal(daily, scope.priorFirst, scope.priorLast, key);
       out.compare(shop.current[key], current, '$prefix 本期${names[key]}');
       out.compare(shop.prior[key], prior, '$prefix 上期${names[key]}');
       final acc = aggregates[key];

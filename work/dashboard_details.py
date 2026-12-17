@@ -68,6 +68,9 @@ def day_checks(c, tables, daily, promotion, coverage, cache=None):
         else:
             records = (dict(r) for r in c.execute("SELECT * FROM p_ref WHERE mid>0 AND day IS NOT NULL"))
         for item in records:
+            alternate=item.get('conflictRecord')
+            if alternate and alternate['day']:
+                invalid.add((alternate['mid'],alternate['day']))
             if not item['day']:
                 continue
             key = (item['mid'], item['day'])
@@ -139,6 +142,14 @@ def day_checks(c, tables, daily, promotion, coverage, cache=None):
 
 
 def payload(c):
+    import account_manager
+    expected = account_manager.process_mall(binding=True)
+    if expected is not None:
+        import profit_store
+        from shop_backup import verify_store_rows
+        if profit_store.shop(c) != expected:
+            raise ValueError('店铺快照与登记不符')
+        verify_store_rows(c, expected)
     tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     def rows(table):
         return [dict(r) for r in c.execute(f'SELECT * FROM {table} WHERE mall_id>0')] if table in tables else []
@@ -156,7 +167,7 @@ def payload(c):
             raw=json.loads(row['payload'])
         except (ValueError, TypeError):
             raw={}
-        if not isinstance(raw,dict) or raw.get('stateDate',row['state_date'])!=row['state_date']:
+        if not DS.matches_mall(raw,row['mall_id']) or raw.get('stateDate',row['state_date'])!=row['state_date']:
             raw={}
         daily[(row['mall_id'],row['state_date'])]={'mall_id':row['mall_id'],'state_date':row['state_date'],
              'legacy':False,**{key:raw.get(source) for key,source in mapping.items()}}
@@ -222,8 +233,58 @@ def payload(c):
             today_orders.append(dict(mall_id=mid,day=today,orders=orders if verified['orders']['ok'] else None,
                                      income=income if verified['orders']['ok'] else None,
                                      refund=refund if verified['refunds']['ok'] else None))
-    return dict(checks=checks,today_orders=today_orders,quick=quick,shops=list(shops.values()),daily=list(daily.values()),runs=list(latest.values()),
+    result=dict(checks=checks,today_orders=today_orders,quick=quick,shops=list(shops.values()),daily=list(daily.values()),runs=list(latest.values()),
                 snapshot_times=stamps,generated_at=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds'),**data)
+
+    if expected is not None:
+        verify_snapshot(result, expected)
+    return result
+
+
+def verify_snapshot(data, mid):
+    """Never serve a copied multi-store or stale foreign HTML snapshot as a single shop."""
+    if not isinstance(data,dict) or not isinstance(data.get('shops'),list) or len(data['shops']) != 1:
+        raise ValueError('店铺报表缺少唯一身份')
+    for name,rows in data.items():
+        if name == 'generated_at':
+            if not isinstance(rows,str):
+                raise ValueError('报表时间不符')
+        elif name == 'snapshot_times':
+            if not isinstance(rows,dict) or any(str(key)!=str(mid) for key in rows):
+                raise ValueError('报表快照与店铺不符')
+        elif not isinstance(rows,list) or any(not isinstance(r,dict) or str(r.get('mall_id'))!=str(mid)
+                                             for r in rows):
+            raise ValueError('报表明细与店铺不符')
+
+
+def read_single(path, mid):
+    # Old files may contain out-of-date presentation logic. Reuse only the checked JSON.
+    import profit_store
+    if not path.is_file() or path.is_symlink():
+        raise ValueError('请核对店铺报表路径')
+    with closing(profit_store.read_book(path.parent/'pdd.db')) as db:
+        from source_identity import verify_daily_owners
+        db.execute('BEGIN')
+        verify_daily_owners(db,mid)
+        if profit_store.shop(db) != mid:
+            raise ValueError('主账与店铺不符')
+    source=path.read_text(encoding='utf-8-sig')
+    marker='<script id="data" type="application/json">'
+    if source.count(marker)!=1:
+        raise ValueError('无法核对报表快照')
+    data=json.loads(source.split(marker,1)[1].split('</script>',1)[0])
+    verify_snapshot(data, mid)
+    return render(data)
+
+
+def render(data):
+    template=(ROOT/'work/dashboard_details.html').read_text(encoding='utf-8')
+    encoded=json.dumps(data,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
+    if os.getenv('PDD_ACCOUNT_PORT'):
+        from html import escape
+        template=template.replace('127.0.0.1:18764','127.0.0.1:'+os.environ['PDD_ACCOUNT_PORT']).replace('href="/accounts"','href="http://127.0.0.1:18764/accounts"')
+        template=template.replace('<h1>多店经营驾驶舱</h1>','<h1>'+escape(os.environ['PDD_ACCOUNT_LABEL'])+' · 店铺经营看板</h1>')
+    return template.replace('__DASHBOARD_DATA__',encoded)
 
 
 def main():
@@ -232,13 +293,7 @@ def main():
         data=payload(c)
     if not data['shops']:
         raise SystemExit('No verified shop data available')
-    template=(ROOT/'work/dashboard_details.html').read_text(encoding='utf-8')
-    encoded=json.dumps(data,ensure_ascii=False,allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
-    if os.getenv('PDD_ACCOUNT_PORT'):
-        from html import escape
-        template=template.replace('127.0.0.1:18764','127.0.0.1:'+os.environ['PDD_ACCOUNT_PORT']).replace('href="/accounts"','href="http://127.0.0.1:18764/accounts"')
-        template=template.replace('<h1>多店经营驾驶舱</h1>','<h1>'+escape(os.environ['PDD_ACCOUNT_LABEL'])+' · 店铺经营看板</h1>')
-    html=template.replace('__DASHBOARD_DATA__',encoded)
+    html=render(data)
     out=Path(os.environ['PDD_ACCOUNT_DIR'])/'dashboard.html' if os.getenv('PDD_ACCOUNT_DIR') else ROOT/'outputs/live-cockpit.html'
     # A concurrent request should see either the old or the complete new snapshot.
     temp = tempfile.NamedTemporaryFile(dir=out.parent, delete=False, mode='w', encoding='utf-8')

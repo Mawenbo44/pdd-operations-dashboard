@@ -40,6 +40,50 @@ void main() {
     expect(() => Scope([ids.first, ids.first], scope.first, scope.last),
         throwsArgumentError);
   });
+  test('每店上期须为紧邻本期的等长区间，跨年及闰日同样适用', () {
+    final range = Scope(ids.take(2).toList(), '2026-01-01', '2026-01-07');
+    expect(range.priorFirst, '2025-12-25');
+    expect(range.priorLast, '2025-12-31');
+    final leap = Scope([ids.first], '2024-03-01', '2024-03-01');
+    expect(leap.priorFirst, '2024-02-29');
+    expect(leap.priorLast, '2024-02-29');
+    expect(Report(range, demoReport(range)).profitDelta, 83000);
+    for (final (first, last) in [
+      (range.first, range.last),
+      ('2025-12-26', range.priorLast),
+      ('2025-12-24', '2025-12-30'),
+    ]) {
+      final data = demoReport(range);
+      data['shops'][1]['priorFirst'] = first;
+      data['shops'][1]['priorLast'] = last;
+      expect(() => Report(range, data), throwsFormatException);
+    }
+  });
+  test('跨店引用须匹配完整店铺集合，旧版无摘要也不能扩大范围', () async {
+    final all = Scope(ids, scope.first, scope.last);
+    final data = await demoTransport(DeskRequest(Uri(path: '/desk/v1/assistant'), {
+      'shops': scope.ids,
+      'from': scope.first,
+      'to': scope.last,
+      'question': '对比',
+      'mode': 'standard',
+    }));
+    data['context'] = {
+      'shops': scope.ids.reversed.toList(),
+      'from': scope.first,
+      'to': scope.last,
+      'selector': '',
+    };
+    final answer = Answer(all, data);
+    final source = answer.sources.single;
+    expect(answer.resolve(Report(all, demoReport(all)), source), isNull);
+    expect(answer.resolve(Report(scope, demoReport(scope)), source)?.id, 1);
+    data['sources'][0]['evidenceHash'] = 'a' * 64;
+    final latest = Answer(all, data);
+    final changed = demoReport(scope);
+    changed['comparison']['evidenceHash'] = 'b' * 64;
+    expect(latest.resolve(Report(scope, changed), latest.sources.single), isNull);
+  });
   test('引用必须匹配店铺、场景、规格和数据版本，兼容旧响应', () {
     final data = demoReport(scope);
     final shop = data['shops'][0];
@@ -81,6 +125,8 @@ void main() {
     expect(resolve(), isNull);
     source['evidenceHash'] = 'a' * 64;
     expect(resolve()?.id, 25);
+    source['supplemental'] = true;
+    expect(resolve(), isNull);
   });
   test('拒绝超出当前店铺或回答日期的追问范围', () async {
     final data = await demoTransport(DeskRequest(Uri(path: '/desk/v1/assistant'), {
@@ -212,6 +258,12 @@ void main() {
             ]));
           case '/desk/v1/decisions':
             res.write(jsonEncode(demoReport(scope)));
+          case '/desk/v1/action':
+            final body = jsonDecode(await utf8.decoder.bind(req).join());
+            res.statusCode = 400;
+            res.write(jsonEncode({
+              'error': body['revision'] == 0 ? '店铺记录已更新，请刷新后再操作' : '请检查文字和长度',
+            }));
           case final path
               when path == '$detail/refundstages' || path == '$detail/summary':
             probes.add(path);
@@ -244,6 +296,14 @@ void main() {
     expect((await api.load(scope)).all.length, 33);
     expect(await api.capabilities(), (standard: true, deep: false));
     expect((await api.ask(scope, '利润', 'deep')).provider, 'local');
+    for (final revision in [0, 1]) {
+      await expectLater(
+        conn.send(DeskRequest(Uri(path: '/desk/v1/action'), {'revision': revision})),
+        throwsA(isA<DeskError>()
+            .having((e) => e.signedOut, '会话有效', isFalse)
+            .having((e) => e.refreshJournal, '版本冲突才刷新', revision == 0)),
+      );
+    }
     for (final request in [
       DeskRequest(Uri(path: '$detail/marketing'), const {}),
       DeskRequest(Uri.parse('$detail/refundstages?all=1')),

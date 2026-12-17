@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
- let mode='auto',scope='',previous='',context,limit=0,turn=0,caps=null;
+ let mode='auto',scope=null,previous='',context,limit=0,turn=0,caps=null;
  const labels={standard:'常规',deep:'深度'};
  // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
  const viewport=window.visualViewport;
@@ -29,9 +29,22 @@
  }
  status();
  function selectedShops(){
-  const current=state.page==='operator'?$('opPicker')?.value:null;
-  return current?chosen().filter(x=>x.id===current):chosen()
+  if(state.noAccess)return [];
+  if(state.page!=='operator')return chosen();
+  const current=$('opPicker')?.value;
+  return chosen().filter(x=>x.id===current)
  }
+ function selection(shops=selectedShops()){
+  const ids=shops.map(s=>s.id),from=state.lo,to=state.hi;
+  return {ids,from,to,key:JSON.stringify([shops.map(s=>[s.id,s.mall,s.label]),from,to,state.role,state.primary])}
+ }
+ function checkScope(){
+  if(!scope||scope.key===selection().key)return true;
+  scope=null;reset();
+  if(pane.open){pane.close();toast('店铺或日期已变化，请重新打开助手核对范围')}
+  return false
+ }
+ window.DeskAssistant={checkScope};
  // Concentric strokes keep the assistant mark crisp at either drawer width.
  const halo=`<svg class="ask-halo" viewBox="-150 -56 300 112" aria-hidden="true" fill="none">
   <defs>
@@ -64,19 +77,23 @@
   }
  }
  $('askOpen').onclick=async()=>{
-  if(!chosen().length||state.noAccess)return;
   const sel=selectedShops();
-  const id=JSON.stringify([sel.map(x=>x.id),state.lo,state.hi,state.role]);
-  if(scope!==id){reset();scope=id}
+  if(!sel.length)return;
+  const current=selection(sel);
+  if(scope?.key!==current.key)reset();
+  scope=current;
   const account=document.createElement('span');
   account.textContent=account.title=sel.length===1?sel[0].label:sel.length+' 家店铺';
-  $('askScope').replaceChildren(account,' · '+state.lo+(state.lo===state.hi?'':' 至 '+state.hi));
+  $('askScope').replaceChildren(account,' · '+scope.from+(scope.from===scope.to?'':' 至 '+scope.to));
   pane.showModal();fitPanel();if(!touch.matches)input.focus();caps=null;status();
-  try{caps=await request('/desk/v1/assistant');status()}catch{$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
+  try{
+   const result=await request('/desk/v1/assistant');
+   if(current===scope){caps=result;status()}
+  }catch{if(current===scope)$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
  };
  $('askClose').onclick=()=>pane.close();
  $('askClear').onclick=reset;
- window.addEventListener('popstate',()=>{pane.close();reset();scope=''});
+ window.addEventListener('popstate',()=>{pane.close();reset();scope=null});
  $('askOptions').onclick=e=>{
   const b=e.target.closest('[data-mode]');if(!b)return;
   mode=b.dataset.mode;
@@ -88,7 +105,7 @@
  $('askForm').onsubmit=async e=>{
   e.preventDefault();
   const q=input.value.trim();
-  if(!q||send.disabled||state.noAccess)return;
+  if(!q||send.disabled||!pane.open||!scope||!checkScope())return;
   if(touch.matches)input.blur();
   const key=++turn;
   if(!limit||limit>=12){turns.replaceChildren();limit=0}
@@ -97,20 +114,24 @@
   user.className='ask-user';user.textContent=q;
   reply.className='ask-reply';reply.setAttribute('aria-busy','true');reply.textContent='正在核对报表与可用证据…';
   turns.append(user,reply);scroll();
-  const ids=selectedShops().map(x=>x.id);
+  const {ids,from,to}=scope;
   try{
-   const res=await request('/desk/v1/assistant',{shops:ids,from:state.lo,to:state.hi,question:q,mode,previous,context});
-   if(key!==turn)return;
+   const res=await request('/desk/v1/assistant',{shops:ids,from,to,question:q,mode,previous,context});
+   if(key!==turn||!checkScope())return;
    previous=q;context=res.context;
    const source=res.provider==='local'?'本地分析':res.model;
    const depth=res.mode==='deep'?(res.provider==='local'?'深度请求':'深度思考'):'常规';
    reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${depth} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
    res.sources.forEach((r,i)=>{
     const btn=document.createElement('button');btn.type='button';btn.textContent='['+(i+1)+'] '+r.title;
+    const caution='最新关联明细，可能与原补充查询不同';
+    if(r.supplemental)btn.textContent+=' · '+caution;
     btn.onclick=()=>{
      const [page,tab]=r.target.split('.');
-     if(!tabs[page]?.[tab]||r.shop&&!ids.includes(r.shop))return;
-     pane.close();go(page,tab,{ids:r.shop?[r.shop]:(res.context?.shops||ids),lo:res.first,hi:res.last,view:r.query||''})
+     const targets=r.shop?[r.shop]:(res.context?.shops||ids);
+     if(!checkScope()||!tabs[page]?.[tab]||!targets.length||targets.some(id=>!ids.includes(id)))return;
+     pane.close();go(page,tab,{ids:targets,lo:res.first,hi:res.last,view:r.query||''});
+     if(r.supplemental)toast(caution)
     };
     reply.querySelector('.ask-refs').append(btn)
    })

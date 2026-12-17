@@ -9,6 +9,7 @@ from pathlib import Path
 from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
 from profit_store import has_table
 from payment_reconciliation import matches as payment_matches
+from source_identity import matches_mall
 
 def midnight(day):
     return int(dt.datetime.combine(day,dt.time(),TZ).timestamp())
@@ -62,6 +63,7 @@ def refund_records(cache, db):
                     ((closed and old['day'] and closed != old['day']) or
                      (amount is not None and old['cents'] is not None and amount != old['cents']))):
                 old['conflict'] = True
+                old['conflictRecord'] = item
                 continue
             if old['day'] or status != '退款成功':
                 continue
@@ -145,7 +147,7 @@ def _coupon_matches(cache, db, records):
         row = db.execute('select payload from detail_daily where mall_id=? and state_date=?',
                          (mid, day)).fetchone()
         raw = report(row[0]) if row else {}
-        if (raw.get('stateDate', day) != day or
+        if (not matches_mall(raw, mid) or raw.get('stateDate', day) != day or
                 yuan(raw.get('sucRfOrdrAmt1d')) != totals[day] - sum(by_order.values()) or
                 (raw.get('sucRfOrdrCnt1d') is not None and
                  count(raw['sucRfOrdrCnt1d']) != len(order_sets[day]))):
@@ -228,6 +230,7 @@ def summarize(cache, db, *, pending_orders=None):
     from aftercare import no_fulfilment
     care=cache.get('care',{})
     exempt=care.get('exempt',{})
+    pending_cost=set(care.get('pendingCostOrders',()))
     received = Counter()
     live_cases,live_debits=defaultdict(list),defaultdict(list)
     booked, vouchers = defaultdict(Counter), Counter()
@@ -235,6 +238,13 @@ def summarize(cache, db, *, pending_orders=None):
     conflicting_claims = set()
     pending = 0
     records = refund_records(cache, db)
+    for r in records:
+        if r.get('conflictRecord'):
+            # Retain both dates for diagnostics without booking a second claim.
+            for entry in (r,r['conflictRecord']):
+                if entry['day'] in days:
+                    days[entry['day']]['refundGap']=True
+                    conflicting_claims.add(entry['day'])
     confirmed=confirmed_principal(cache,records)
     closed_days=cache.get('closed_bill_days',())
     official=cache.get('case_evidence',{})
@@ -307,11 +317,16 @@ def summarize(cache, db, *, pending_orders=None):
             d['refunds'] += 1
 
     from business_ledger import SALE_CONFLICT,category,is_shipping_compensation
+    from marketing_subsidies import coupon_kind
     for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
         if date not in days:continue  # Older postings still participate in refund matching above.
         d = days[date]
         if cents(amount, signed=True) is None:
             d['unclassified'] = True
+        elif (kind=='优惠券结算' or detail=='退款退优惠券') and not coupon_kind(amount,kind,detail,desc):
+            d['unclassified']=True
+        elif kind=='交易收入' and amount<=0:
+            d['unclassified']=True
         elif kind=='服务消费' and cache.get('service_decisions',{}).get(bid) in ('business','transfer'):
             if cache['service_decisions'][bid]=='business':d['other']-=amount
         elif detail == '退款退优惠券':
@@ -319,8 +334,6 @@ def summarize(cache, db, *, pending_orders=None):
         elif is_shipping_compensation(dict(kind=kind,detail=detail,description=desc)):
             if amount<0:d['other']-=amount
             else:d['unclassified']=True
-        elif kind=='优惠券结算' and category(kind,detail,desc)!='优惠券补贴':
-            d['unclassified']=True
         elif kind in ('交易收入', '优惠券结算'):
             received[sn] += amount
             booked[date][sn] += amount
@@ -412,6 +425,9 @@ def summarize(cache, db, *, pending_orders=None):
         if official and no_fulfilment(exempt,sn,date,amount,qty):
             d.setdefault('exempt',{})[sn]=exempt[sn]
             continue
+        if sn in pending_cost:
+            d['fulfilmentGap']=True
+            continue
         price = costs.resolve(sn,sku,date,qty)
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
@@ -428,10 +444,6 @@ def summarize(cache, db, *, pending_orders=None):
         partial = {day for day, in db.execute("""select day from detail_coverage
                     where mall_id=? and kind='daily' and
                     (status!='complete' or row_count is not 1 or datetime(updated_at,'+8 hours')<datetime(day,'+27 hours'))""", (mid,))}
-    for day,info in cache.get('trade_proof',{}).items():
-        if info['complete']:
-            daily[day]=json.dumps(info['payload'])
-            partial.discard(day)
     # Legacy v1 files published all three sources together. Once any day list
     # exists, the absence of an explicit day is a gap, even for a zero-row day.
     scopes = {key:set(cache.get(key, days)) for key in ('order_days', 'refund_days', 'bill_days')}
@@ -454,6 +466,9 @@ def summarize(cache, db, *, pending_orders=None):
         if d['omit']:
             d['cost'] = None
             gaps.append('SKU 成本或件数待核')
+        if d.get('fulfilmentGap'):
+            d['cost']=None
+            gaps.append('发货前退款履约凭据待核')
         if date not in scopes['refund_days']:
             d['refundGap'] = True
             gaps.append('售后尚未采全')
@@ -498,7 +513,10 @@ def summarize(cache, db, *, pending_orders=None):
         if d['spend'] is None:
             gaps.append('推广消耗待补采')
         closed=(date in closed_days if 'closed_bill_days' in cache else date<snapshot_day)
-        d['bill_ready'] = (date in scopes['bill_days'] and not d['unclassified']
+        if date in cache.get('bill_conflicts',()):
+            d['billConflict']=True
+            gaps.append('增量与资金流水不一致')
+        d['bill_ready'] = (date in scopes['bill_days'] and not d['unclassified'] and not d.get('billConflict')
                            and (closed or date==today==snapshot_day))
         d['receipt_coupon'] = vouchers[date] if d['bill_ready'] else None
         if not d['bill_ready']:
@@ -514,7 +532,16 @@ def summarize(cache, db, *, pending_orders=None):
                 gaps.append('平台净费用待核')
         d['paymentVerified']=False
         if date < today:
-            raw=report(daily.get(date))
+            trade=daily.get(date)
+            raw=report(trade)
+            proof=cache.get('trade_proof',{}).get(date)
+            # An overlay cannot repair an explicitly foreign source snapshot.
+            if not matches_mall(raw,mid):
+                raw,trade={},None
+            elif proof and proof['complete'] and matches_mall(proof['payload'],mid):
+                raw=proof['payload']
+                trade=json.dumps(raw)
+                partial.discard(date)
             payment=cache.get('payment_proof',{}).get(date)
             if payment:
                 d['paymentProof']=payment
@@ -535,7 +562,7 @@ def summarize(cache, db, *, pending_orders=None):
                 order_count=len({r['sn'] for r in claims})
                 if not missing_claims and date not in rejected and date not in cache.get('uncertain_refund_coupons',()):
                     detail=refund_detail(claims,sum(offsets.get(date,{}).values()))
-            gaps.extend(report_gaps(daily.get(date), date, d['orders'], detail, order_count,
+            gaps.extend(report_gaps(trade, date, d['orders'], detail, order_count,
                                     payment_verified=d['paymentVerified']))
             if date in partial and '交易日报待补采' not in gaps:
                 gaps.append('交易日报待补采')
@@ -570,6 +597,7 @@ def financials(db,mid,directory,cache=None,proof=None):
     pending={sn for sn in (augmented or {}).get('pending_refund_orders',()) if sn}
     days=summarize(augmented,db,pending_orders=pending) if augmented else {}
     return dict(days=days,care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
+                billConflictDays=sorted((augmented or {}).get('bill_conflicts',())),
                 saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in (augmented or {}).get('sale_conflicts',{}).items()},
                 rejectedRefundDays=sorted((augmented or {}).get('rejected_refunds',{})),
                 pendingRefundOrders=sorted(pending),

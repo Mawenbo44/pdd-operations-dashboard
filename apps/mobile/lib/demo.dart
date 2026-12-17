@@ -90,8 +90,6 @@ Json _card(int id, String sample,
 Json _shop(Shop s, Scope scope) {
   final a = s.id == demoShops.first.id;
   final week = scope.first != scope.last;
-  final days = week ? 7 : 1;
-  final start = DateTime.parse('${scope.first}T00:00:00Z');
   final current = week
       ? (a ? [512640, 2932600, 3385000] : [330010, 1899050, 2023630])
       : (a ? [76250, 431000, 450300] : [32500, 266500, 303200]);
@@ -143,8 +141,8 @@ Json _shop(Shop s, Scope scope) {
     'stamp': '${scope.last}T23:50:00+08:00',
     'first': scope.first,
     'last': scope.last,
-    'priorFirst': iso(start.subtract(Duration(days: days))),
-    'priorLast': iso(start.subtract(const Duration(days: 1))),
+    'priorFirst': scope.priorFirst,
+    'priorLast': scope.priorLast,
     'totals': {'current': totals(current), 'prior': totals(prior)},
     'cards': cards
   };

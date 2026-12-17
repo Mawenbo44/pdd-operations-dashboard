@@ -26,7 +26,8 @@ class FeeHistory(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name)
+        self.root=Path(temp.name)/('a'*32)
+        self.root.mkdir()
         self.enterContext(patch.object(fees,'DB',self.root/'pdd.db'))
         self.db=db=detail_store.connect(fees.DB)
         self.addCleanup(db.close)
@@ -103,7 +104,7 @@ class FeeHistory(unittest.TestCase):
             return http.server_port
         key='a'*32
         self.enterContext(patch.dict(os.environ,PDD_ACCOUNT_ID=key,PDD_ACCOUNT_DIR=str(self.root)))
-        self.enterContext(patch.object(accounts,'BASE',self.root))
+        self.enterContext(patch.object(accounts,'BASE',self.root.parent))
         self.enterContext(patch.object(serve_dashboard,'PRIMARY',False))
         worker=serve(serve_dashboard.Handler)
         self.enterContext(patch.object(serve_dashboard,'HOST',f'127.0.0.1:{worker}'))

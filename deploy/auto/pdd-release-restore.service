@@ -1,0 +1,23 @@
+[Unit]
+Description=Restore interrupted dashboard files before business units may start
+DefaultDependencies=no
+After=local-fs.target
+RequiresMountsFor=/var/lib/pdd-dashboard /usr/local/lib/pdd-release
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+StateDirectory=pdd-release-control
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/pdd-release/controller.py boot
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/pdd-release/restore_pages.py boot
+TimeoutStartSec=10min
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pdd-dashboard -/var/lib/pdd-auth-pages
+RestrictAddressFamilies=AF_UNIX

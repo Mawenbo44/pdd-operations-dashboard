@@ -1,6 +1,6 @@
 """After-sales decisions. Official records remain immutable, adjustments are append-only."""
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 import datetime as dt
 import hashlib
 import json
@@ -36,13 +36,52 @@ def reviews(folder,mid):
         return {r['ref']:dict(r) for r in c.execute('select * from review where mid=? order by revision',(mid,))}
 
 
+def disputed_refs(db,mid,cases,*,cache=None,sales_db=None):
+    """A case signature alone cannot detect a competing ledger or cache entry."""
+    blocked=set()
+    if db.execute("select 1 from sqlite_master where type='table' and name='import_conflicts'").fetchone():
+        blocked.update(r[0] for r in db.execute("""select distinct item from import_conflicts
+            where mid=? and source='refunds' and resolved is null""",(mid,)))
+    adjustable={r['ref']:r for r in cases if kind(r) in ('退货待核','补寄')}
+    if not adjustable:return blocked
+    quick=(cache or {}).get('refunds',{})
+    for ref,row in adjustable.items():
+        if ref not in quick:continue
+        opened,day,sn,cents,status=quick[ref]
+        # A still-pending snapshot may predate completion. A completed one
+        # has to agree with the official identity and closing facts.
+        if ((opened,sn)!=(row['opened'],row['sn']) or
+                (status in ('退款成功','确认完成补寄') and
+                 (status,day,cents)!=(row['status'],row['day'],row['amount']))):
+            blocked.add(ref)
+    if sales_db is not None and sales_db.execute("pragma table_info(p_ref)").fetchone():
+        refs=list(adjustable)
+        for start in range(0,len(refs),400):
+            batch=refs[start:start+400]
+            marks=','.join('?'*len(batch))
+            posted={ref:(sn,status,day,cents) for ref,sn,status,day,cents in sales_db.execute(
+                f'select ref,sn,status,day,cents from p_ref where mid=? and ref in ({marks})',(mid,*batch))}
+            for ref in batch:
+                row=adjustable[ref]
+                if posted.get(ref)!=(row['sn'],row['status'],row['day'],row['amount']):
+                    blocked.add(ref)
+    return blocked
+
+
 def save(folder,mid,body):
     from business_ledger import connect
+    from incremental_profit import read_cache
     ref=body.get('ref')
     if not isinstance(ref,str) or not ref or len(ref)>100:raise ValueError('售后编号无效')
     with closing(connect(folder,True)) as db:
+        db.execute('begin')
         row=db.execute('select * from cases where mid=? and ref=?',(mid,ref)).fetchone()
         if not row or kind(row) not in ('补寄','退货待核'):raise ValueError('当前售后不能登记调整')
+        path=Path(folder)/'pdd.db'
+        source=closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) if path.exists() else nullcontext()
+        with source as sales_db:
+            if ref in disputed_refs(db,mid,[row],cache=read_cache(Path(folder),mid),sales_db=sales_db):
+                raise ValueError('售后记录冲突，请先核对原始售后')
         source=signature(row)
         if body.get('signature')!=source:
             raise ValueError('原始售后已变化，请刷新后重新核对')
@@ -76,12 +115,13 @@ def save(folder,mid,body):
                   (mid,ref,source,day,recovery,extra,memo.strip(),dt.datetime.now(TZ).isoformat(timespec='seconds')))
 
 
-def policy(cases,parts,matched,decisions,complete,orders,refunds):
+def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=()):
     """Do not infer returned stock or reshipment expenses from a refund amount."""
     by_order=defaultdict(list)
     claims=Counter(r['sn'] for r in cases if r['status']=='退款成功')
     for item in parts:by_order[item['sn']].append(item)
     exempt={}
+    pending_cost=set()
     adjustments={}
     signatures={}
     rows=[]
@@ -98,7 +138,10 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
         message='保留发货成本'
         if mode=='发货前退款':
             line=by_order[sn][0] if len(by_order[sn])==1 else None
-            if (line and sn and line['status']=='未发货，退款成功' and claims[sn]==1
+            stage=(stages or {}).get(ref,{})
+            verified=stage.get('stage')=='未发货' and stage.get('extent')=='全额'
+            if (line and sn and verified and ref not in disputed
+                    and line['status']=='未发货，退款成功' and claims[sn]==1
                     and ('mid' not in r.keys() or ('mid' in line.keys() and line['mid']==r['mid']))
                     and line['day'] in orders and r['opened'] in refunds and day in complete
                     and line['day']<=r['opened']<=day
@@ -111,15 +154,30 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
             else:
                 pending=True
                 message='发货状态或全额扣回待核'
+                if line and sn and line['status']=='未发货，退款成功':
+                    pending_cost.add(sn)
         elif mode in ('补寄','退货待核'):
-            signatures[ref]=signature(r)
-            if decision.get('day') and decision.get('signature')==signatures[ref]:
+            if ref not in disputed:signatures[ref]=signature(r)
+            if ref in disputed:
+                pending=True
+                message='售后记录冲突，调整待核'
+                if decision.get('day') and decision['day']!=day:
+                    original=adjustments.setdefault(day,dict(extra=0,recovery=0,gaps=[]))
+                    if message not in original['gaps']:original['gaps'].append(message)
+                day=decision.get('day') or day
+            elif decision.get('day') and decision.get('signature')==signatures[ref]:
                 recovery,extra,day,memo=(decision[k] for k in ('recovery','extra','day','memo'))
                 message='已确认补寄成本' if mode=='补寄' else '已确认回收与额外成本'
             else:
                 pending=True
                 message='补寄日期与额外成本待核' if mode=='补寄' else '回收价值与额外成本待核'
-                if decision.get('day'):message='售后已变化，请重新核对'
+                if decision.get('day'):
+                    message='售后已变化，请重新核对'
+                    # Both the new case day and any previous accounting day
+                    # need review before either can publish a final result.
+                    if decision['day']!=day:
+                        previous=adjustments.setdefault(decision['day'],dict(extra=0,recovery=0,gaps=[]))
+                        if message not in previous['gaps']:previous['gaps'].append(message)
         if pending or extra is not None:
             effect=adjustments.setdefault(day,dict(extra=0,recovery=0,gaps=[]))
             if pending:
@@ -130,7 +188,8 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds):
         if debit is not None and coupon is None and evidence and '同单退券待分配' in evidence[0]:
             message+='，同单退券待分配'
         rows.append([day,ref,sn,mode,r['status'],debit,coupon,recovery,extra,message,memo,decision.get('revision',0)])
-    return dict(exempt=exempt,adjustments=adjustments,rows=rows,signatures=signatures)
+    return dict(exempt=exempt,pendingCostOrders=sorted(pending_cost),
+                adjustments=adjustments,rows=rows,signatures=signatures)
 
 
 def no_fulfilment(exempt,sn,day,amount,qty):

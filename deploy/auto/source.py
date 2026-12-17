@@ -29,6 +29,7 @@ MAX_TOTAL = 32 * 1024 * 1024
 MAX_FILES = 1024
 MAX_CACHE = 32 * 1024 * 1024
 CACHE_FILE = 'snapshot.pack'
+REGISTERED_FILE = 'registered.pack'
 PRIVATE = {
     'private',
     'secret',
@@ -223,17 +224,18 @@ def _cache_dir(stack, path):
     meta = os.fstat(fd)
     if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
         raise ValueError
-    try:
-        _check_pack(os.stat(CACHE_FILE, dir_fd=fd, follow_symlinks=False))
-    except FileNotFoundError:
-        pass
+    for name in (CACHE_FILE, REGISTERED_FILE):
+        try:
+            _check_pack(os.stat(name, dir_fd=fd, follow_symlinks=False))
+        except FileNotFoundError:
+            pass
     return fd
 
 
-def _snapshot(cache):
+def _snapshot(cache, name):
     with ExitStack() as stack:
         directory = _cache_dir(stack, cache)
-        fd = os.open(CACHE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
                      dir_fd=directory)
         stack.callback(os.close, fd)
         with os.fdopen(fd, 'rb', closefd=False) as stream:
@@ -247,7 +249,7 @@ def _snapshot(cache):
             return pack
 
 
-def _save_snapshot(cache, repo, sha):
+def _save_snapshot(cache, repo, sha, name=CACHE_FILE):
     # Only the tip and its complete tree, without refs, configuration or older history.
     with ExitStack() as stack:
         directory = _cache_dir(stack, cache)
@@ -260,7 +262,7 @@ def _save_snapshot(cache, repo, sha):
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(pack)
-            os.replace(temp, CACHE_FILE, src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             try:
                 os.unlink(temp, dir_fd=directory)
@@ -287,27 +289,29 @@ def _pull(repo, sha, depth):
 def _incremental(cache, repo, sha, previous):
     # The previous revision comes from the release record, never from the cache.
     # Use a disposable repo so an incomplete pack cannot taint a later cold fetch.
-    with tempfile.TemporaryDirectory(dir=repo.parent) as folder:
-        scratch = Path(folder) / 'repo'
-        try:
-            pack = _snapshot(cache)
-            scratch.mkdir()
-            _git(scratch, 'init', '--bare', '--template=')
-            (scratch / 'shallow').write_text(previous + '\n', encoding='ascii')
-            _git(scratch, 'index-pack', '--stdin', '--strict', '--threads=1', data=pack)
-            _git(scratch, 'update-ref', 'refs/heads/previous', previous)
-            if _git(scratch, 'fsck', '--connectivity-only', '--unreachable', previous):
+    for name in (CACHE_FILE, REGISTERED_FILE):
+        with tempfile.TemporaryDirectory(dir=repo.parent) as folder:
+            scratch = Path(folder) / 'repo'
+            try:
+                pack = _snapshot(cache, name)
+                scratch.mkdir()
+                _git(scratch, 'init', '--bare', '--template=')
+                (scratch / 'shallow').write_text(previous + '\n', encoding='ascii')
+                _git(scratch, 'index-pack', '--stdin', '--strict', '--threads=1', data=pack)
+                _git(scratch, 'update-ref', 'refs/heads/previous', previous)
+                if _git(scratch, 'fsck', '--connectivity-only', '--unreachable', previous):
+                    continue
+            except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
+                continue
+            _pull(scratch, sha, 4)
+            try:
+                _git(scratch, 'merge-base', '--is-ancestor', previous, sha)
+            except subprocess.CalledProcessError:
+                # More than three new generations, or unrelated. Verify from scratch.
                 return False
-        except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
-            return False
-        _pull(scratch, sha, 4)
-        try:
-            _git(scratch, 'merge-base', '--is-ancestor', previous, sha)
-        except subprocess.CalledProcessError:
-            # More than three new generations, or unrelated. Verify from scratch.
-            return False
-        scratch.rename(repo)
-        return True
+            scratch.rename(repo)
+            return name
+    return False
 
 
 def _download(repo, sha, previous):
@@ -325,6 +329,10 @@ def _download(repo, sha, previous):
             raise ReleaseError('提交无法快进或依赖、服务配置已变化，需人工核对') from None
     if cache:
         try:
+            # The worker may defer this candidate or roll it back. Keep the
+            # previously registered revision until the worker actually advances.
+            if previous and warm != REGISTERED_FILE:
+                _save_snapshot(cache, repo, previous, REGISTERED_FILE)
             _save_snapshot(cache, repo, sha)
         except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
             pass  # Caching is optional. Publication still uses the verified fresh repo.

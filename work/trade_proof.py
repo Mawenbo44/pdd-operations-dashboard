@@ -6,6 +6,7 @@ import json
 
 from business_ledger import connect,TZ,verified_days
 from trade_display import FIELDS
+from source_identity import matches_mall
 
 
 def resolve(raw,markers,uv,empty_orders,empty_refunds):
@@ -66,6 +67,11 @@ def derive(main,db,mid):
     if any(col[1]=='sold' for col in db.execute('pragma table_info(traffic)')):
         paid.update(d for d, in db.execute("""select distinct day from traffic
             where mid=? and day>=? and day<? and gid<>'' and sold>0""",(mid,lo,hi)))
+    if 'product_payment' in tables:
+        # SKU-independent payment evidence may have refreshed when UV/PV did
+        # not. Even a retained positive observation prevents inferring zero.
+        paid.update(d for d, in db.execute('''select distinct day from product_payment
+            where mid=? and day>=? and day<? and (orders>0 or qty>0 or amount_cent>0)''',(mid,lo,hi)))
     if 'payment_orders' in tables:
         paid.update(d for d, in db.execute(
             "select distinct substr(paid_at,1,10) from payment_orders where mid=? and paid_at is not null",(mid,)))
@@ -90,8 +96,7 @@ def derive(main,db,mid):
         and c.status='partial' and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",(mid,lo,hi)):
         if day not in display or day not in bills:continue
         raw=json.loads(payload)
-        if not isinstance(raw,dict) or raw.get('stateDate')!=day:continue
-        if any(raw.get(k) is not None and str(raw[k])!=str(mid) for k in ('mallId','mall_id')):continue
+        if not matches_mall(raw,mid) or raw.get('stateDate')!=day:continue
         pay=day in orders and covered('orders',day) and day not in sales and day not in paid
         ref=(day in refunds and covered('refunds',day) and None not in successful and day not in successful
              and day not in unknown)

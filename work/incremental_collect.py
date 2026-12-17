@@ -22,16 +22,15 @@ def merchant_pages(cdp, endpoint, params, key, total_key, identity, size, *, mid
     for page in range(1, 1001):
         response = _mms_call(cdp, endpoint, dict(params, pageNumber=page, pageSize=size))
         require(isinstance(response,dict) and response.get('success') is not False,'商家列表未成功返回')
-        value = unwrap(response)
-        if mid is not None:
-            verify_mall(response, mid)
-            verify_mall(value, mid)
+        value = unwrap(response, mid=mid)
         require(isinstance(value, dict) and isinstance(value.get(key), list)
                 and type(value.get(total_key)) is int and value[total_key]>=0, '商家列表不可读')
         if expected is None:
             expected = value[total_key]
         require(value[total_key] == expected, '分页期间记录数变化')
         for item in value[key]:
+            if mid is not None:
+                verify_mall(item, mid)
             pk = str(item[identity] or '').strip()
             require(pk,'列表主键缺失')
             require(pk not in rows, '分页记录重复')
@@ -124,11 +123,14 @@ def read_bills(port, mid, start, end, *, detail=None):
                 require(response.value.ok,'资金中心响应失败')
                 body = response.value.json()
                 require(body.get('success') is True, '账单未成功返回')
+                verify_mall(body, mid)
                 data = body['result']
+                verify_mall(data, mid)
                 if total is None:
                     total = data['total']
                 require(type(total) is int and total == data['total'], '资金笔数变化')
                 for r in data['billList']:
+                    verify_mall(r, mid)
                     day = day_of(r['createdAt']); key = str(r['billId'] or '').strip()
                     require(int(r['mallId']) == mid and key and key not in result and
                             str(start) <= day <= str(end) and type(r['amount']) is int, '账单身份、日期或金额不符')
@@ -310,6 +312,9 @@ def collect(directory, mid, port, cache_dir=None):
             if key=='bill_days':
                 # The historical ledger participates only at read time. An official
                 # statement must never turn a skipped live date into a zero amount.
+                # Keep cross-period evidence, but never reopen a day that has
+                # aged out of the ledger's rolling 90-day verification window.
+                missing.intersection_update(calendar_days(max(first,today-dt.timedelta(days=89)),today))
                 closed=closed_bill_reports(directory,mid,today)
                 covered-=closed
                 missing-=closed
@@ -342,7 +347,12 @@ def collect(directory, mid, port, cache_dir=None):
         if cache.get('promotion_note'):
             errors.append(cache['promotion_note'])
         resolve_mall_id(cdp, [], mid)
-        cache.update(through=str(today),stamp=dt.datetime.now(TZ).isoformat(timespec='seconds'),errors=errors)
+        finished = dt.datetime.now(TZ)
+        if finished.date()>today and str(today) in cache['bill_days']:
+            # A legacy cache can be read without a separate closed-day ledger.
+            cache['bill_days'].remove(str(today))
+            errors.append(f'资金流水 {today} 跨日待复核')
+        cache.update(through=str(today),stamp=finished.isoformat(timespec='seconds'),errors=errors)
         save_cache(destination,cache)
         if destination==directory and str(today) in cache['bill_days']:
             try:

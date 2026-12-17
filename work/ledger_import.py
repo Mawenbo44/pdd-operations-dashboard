@@ -102,6 +102,17 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
         issues.extend(profit_import.sale_conflicts(db, mid, sales, scope, multi))
         if payments:
             issues.extend(payment_evidence.conflicts(db, mid, payment_rows))
+        else:
+            # A report without payment columns cannot store fulfilment times.
+            # Do not let it certify an unshipped refund against its own evidence.
+            for row in singles:
+                if row['订单状态'].strip() != '未发货，退款成功':
+                    continue
+                times = tuple(profit_import.beijing_time(row.get(k)) for k in ('发货时间', '确认收货时间'))
+                if any(times):
+                    sn = row['订单号'].strip()
+                    issues.append(import_conflicts.Conflict(sn, sn, {sales[sn][6]},
+                                  import_conflicts.PAYMENT_CONFLICT, None, times))
         blocked = {issue.sn for issue in issues}
         if not payments:
             # A weaker file cannot settle a previously observed payment change.
@@ -139,4 +150,4 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
         db.executemany("insert or replace into p_loaded values(?,'orders',?,?,?)",
                        [(mid, day, day, n) for day, n in counts.items()])
     if issues:
-        raise ValueError('订单金额或商品行待核，已保留历史并单独保存未冲突订单')
+        raise ValueError('订单金额、商品行或履约时点待核，已保留历史并单独保存未冲突订单')

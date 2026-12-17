@@ -54,6 +54,25 @@ class OfficialFiles(unittest.TestCase):
             with self.assertRaises(ValueError):self.put(*args)
         self.assertEqual(tuple(self.db.execute('select count(*),sum(amount) from bills').fetchone()),(1,-100))
 
+    def test_statement_count_survives_missing_detail_rows(self):
+        row='a,2026-09-14 08:09:10,0,-1.00,退款,-,100|交易退款-订单退款\n'
+        full=(row+row.replace('a,','b,'),'2笔-2.00','0笔0.00','-2.00')
+        self.assertEqual(self.put(*full),(2,0))
+        def evidence():
+            return [tuple(r) for r in self.db.execute("select * from source_days where source='bills'")], [
+                tuple(r) for r in self.db.execute("select * from verified_files where kind='bills'")]
+        old=evidence()
+        for sn,args in [('b',(row,'1笔-1.00','0笔0.00','-1.00')),('a',())]:
+            with self.db:
+                self.db.execute('delete from bills where sn=?',(sn,))
+            with self.assertRaisesRegex(ValueError,'少于历史核验笔数'):
+                self.put(*args)
+            self.assertEqual(evidence(),old)
+            self.assertNotIn(str(self.date),ledger.verified_days(self.db,1,'bills'))
+        self.assertEqual(self.put(*full),(2,0))
+        self.assertEqual(self.put(*full),(0,2))
+        self.assertIn(str(self.date),ledger.verified_days(self.db,1,'bills'))
+
     def test_same_second_preserves_multiplicity(self):
         row='a,2026-09-14 07:00:00,1.00,0,交易收入,-,110|交易收入-订单收入\n'
         data=(row*2,'0笔0.00','2笔2.00','2.00')

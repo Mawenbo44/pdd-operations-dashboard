@@ -9,11 +9,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import source
+if __package__:
+    from . import source
+else:
+    sys.path.insert(0, str(HERE))
+    import source
 
 HOME = Path('/var/lib/pdd-dashboard')
 APP = HOME / 'pdd-dashboard'
@@ -28,6 +32,7 @@ REQUIRED = {
     'outputs/pdd-local.py',
 }
 NO_CHANGE = 10
+RETRY_DELAYS = (15 * 60, 60 * 60)
 
 
 class Refused(Exception):
@@ -119,6 +124,32 @@ def run_check(action):
     )
 
 
+def paused(sha):
+    path = STATE / 'predeploy-failure.json'
+    if not path.exists():
+        return False
+    entry = read(path)
+    if entry['sha'] != sha:
+        return False
+    retry = entry['retry_at']
+    if retry is not None and time.time() >= retry:
+        return False
+    print('停机前保护已生效，暂不重试', sha, entry['phase'], entry['attempt'],
+          retry or '请人工核实后解除')
+    return True
+
+
+def arm(sha):
+    # Reserve the failure record *before* stopping services. Even if the disk
+    # subsequently fills or the worker dies, repeated hints cannot stop them again.
+    path = STATE / 'predeploy-failure.json'
+    last = read(path) if path.exists() else None
+    attempt = last['attempt'] + 1 if last and last['sha'] == sha else 1
+    entry = dict(sha=sha, phase='stopping', attempt=attempt, retry_at=None)
+    save(path, entry)
+    return entry
+
+
 def stage():
     current_file = STATE / 'current.json'
     first = not current_file.exists()
@@ -130,6 +161,8 @@ def stage():
         return NO_CHANGE
     if (STATE / 'failed.json').exists() and read(STATE / 'failed.json') == sha:
         print('该版本已回退，等待新提交或人工复查', sha)
+        return NO_CHANGE
+    if paused(sha):
         return NO_CHANGE
     if not source.verified(sha):
         print('等待 main 的发布检查通过', sha)
@@ -185,7 +218,7 @@ except ImportError:
     return 0
 
 
-def backup():
+def snapshot():
     run_check('backup')
     plan = read(STATE / 'plan.json')
     old = plan['old']
@@ -208,9 +241,33 @@ def backup():
         if previous.exists():
             shutil.rmtree(previous)
         base.rename(previous)
-    sha = plan['new']['sha']
-    if source.latest() != sha or not source.verified(sha):
-        raise Refused('分支或验证状态已变化，取消本轮部署')
+    # Persist the restored tree's new name before the controller records 'writing'.
+    fd = os.open(STATE, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def backup():
+    sha = read(STATE / 'plan.json')['new']['sha']
+    path = STATE / 'predeploy-failure.json'
+    entry = read(path) if path.exists() else arm(sha)
+    if entry['sha'] != sha:
+        raise Refused('停机记录与候选版本不一致')
+    phase = 'backup'
+    try:
+        snapshot()
+        phase = 'confirm'
+        if source.latest() != sha or not source.verified(sha):
+            raise Refused('分支或验证状态已变化，取消本轮部署')
+    except Exception as exc:
+        retry = None
+        if phase == 'confirm' and entry['attempt'] <= len(RETRY_DELAYS):
+            retry = int(time.time()) + RETRY_DELAYS[entry['attempt'] - 1]
+        save(path, dict(entry, phase=phase, reason=type(exc).__name__, retry_at=retry))
+        print('旧程序将恢复，已记录停机后故障', sha, phase, retry or '暂停该版本')
+        raise
 
 
 def switch(undo=False):
@@ -246,6 +303,7 @@ def switch(undo=False):
         print('已恢复上次程序，暂停自动重试', sha)
     else:
         save(now, plan['new'])
+        (STATE / 'predeploy-failure.json').unlink(missing_ok=True)
         print('已更新，等待健康检查', sha)
 
 
@@ -257,6 +315,7 @@ def main(action):
         return stage()
     if action == 'check':
         run_check('check')
+        arm(read(STATE / 'plan.json')['new']['sha'])
     elif action == 'backup':
         backup()
     elif action in ('apply', 'rollback'):

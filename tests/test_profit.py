@@ -378,6 +378,18 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual(data['refunds'][0]['cents'], 2623)
         self.assertEqual(self.db.execute('select cents from p_ref').fetchone()[0], 2623)
 
+    def test_foreign_legacy_daily_cannot_confirm_coupon_or_incremental_profit(self):
+        cache = self.coupon_case()
+        original = json.loads(self.db.execute('select payload from detail_daily').fetchone()[0])
+        cache['trade_proof'] = {self.day: dict(complete=True, payload=original)}
+        with self.db:
+            self.db.execute('update detail_daily set payload=?',
+                            (json.dumps(dict(original, mallId=1, 店铺ID=2)),))
+        self.assertEqual(incremental_profit.refund_coupon_offsets(cache, self.db), {})
+        day = incremental_profit.summarize(cache, self.db)[self.day]
+        self.assertIn('交易日报待补采', day['gaps'])
+        self.assertIsNone(day['profit'])
+
     def test_coupon_must_be_unique_same_order_same_day_and_match_daily(self):
         for case in ('order', 'day', 'duplicate', 'amount', 'daily', 'coverage', 'missing'):
             with self.subTest(case=case):

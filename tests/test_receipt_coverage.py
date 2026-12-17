@@ -51,6 +51,28 @@ class ReceiptCoverage(unittest.TestCase):
         self.rows={k:t['rows'] for k,t in self.report['tables'].items()}
         self.recheck=receivable_check.candidates(self.db,1,self.day(89))
 
+    def test_legacy_daily_owner_mismatch_invalidates_only_affected_day(self):
+        for age,owner in ((4,2),(5,1)):
+            d=self.day(age)
+            raw=dict(stateDate=d,mall_id=1,店铺id=owner,payOrdrAmt=0,payOrdrCnt=0,
+                     sucRfOrdrAmt1d=0,sucRfOrdrCnt1d=0)
+            self.db.execute('insert into detail_daily values(1,?,?)',(d,json.dumps(raw)))
+            self.db.execute("insert into detail_coverage values(1,'daily',?,'complete',1,?)",
+                            (d,self.day(1)))
+        self.close()
+        self.load()
+        availability=self.report['availability']
+        self.assertFalse(availability[self.day(4)]['trade'])
+        self.assertFalse(availability[self.day(4)]['debits'])
+        self.assertTrue(availability[self.day(5)]['trade'])
+
+    def test_receivable_recheck_rejects_conflicting_chinese_owner(self):
+        day=self.day(4)
+        order=dict(pay_status=2,order_status_str='已发货',mallId=1,店铺ID=2,
+                   confirm_time=receivable_check.midnight(dt.date.fromisoformat(day)))
+        with self.assertRaisesRegex(ValueError,'店铺'):
+            receivable_check.verify_record(order,day,mid=1)
+
     def test_failed_posting_retains_raw_amount_without_confirming_a_total(self):
         self.sale()
         self.bill('p',4,940)

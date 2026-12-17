@@ -452,7 +452,9 @@ $('copy').onclick=async()=>{
  try{await navigator.clipboard.writeText(link);if(link===$('link').value)$('copy').textContent='已复制'}
  catch{$('link').select();$('message').textContent='请手动复制选中的链接。'}
 };
-window.addEventListener('storage',e=>{if(e.key==='desk-account-changed'){document.body.replaceChildren();location.replace('/desk')}});
+function retireAccount(){document.body.replaceChildren();location.replace('/desk')}
+window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')retireAccount()});
+try{new BroadcastChannel('desk-account-changed').onmessage=retireAccount}catch{}
 window.addEventListener('pageshow',e=>{if(e.persisted){document.body.replaceChildren();location.reload()}});
 staff(false);
 function load(){
