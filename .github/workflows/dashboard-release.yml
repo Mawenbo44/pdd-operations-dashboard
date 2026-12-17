@@ -1,4 +1,7 @@
 name: Dashboard release checks
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} · {1}', github.event.pull_request.number, github.sha)
+      || format('{0} · {1}', github.event_name, github.sha) }}
 
 on:
   push:
@@ -10,9 +13,34 @@ permissions:
   contents: read
 
 jobs:
+  verify-merge:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      verified: ${{ steps.compare.outputs.verified }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: compare
+        name: Compare the merged tree with the tested PR
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m deploy.ci.reuse
   mobile-contract:
+    needs: verify-merge
+    if: ${{ !cancelled() && needs.verify-merge.outputs.verified != 'true' }}
     uses: ./.github/workflows/mobile-contract.yml
   dashboard-checks:
+    needs: verify-merge
+    if: ${{ !cancelled() && needs.verify-merge.outputs.verified != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
