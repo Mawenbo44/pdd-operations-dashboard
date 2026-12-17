@@ -69,10 +69,36 @@ button.kpi:hover:not(:disabled){background:white;border-color:#83beb3;box-shadow
 .chip.warn{color:#925513;background:#fff3de}.chip.good{color:#07685a;background:#e5f6ef}.chip.loss{color:#ae4033;background:#fcebe6}
 .split{display:grid;grid-template-columns:minmax(0,1.96fr) minmax(300px,1fr);gap:16px}
 .dual{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.plot{position:relative;height:242px;min-width:0;margin-top:9px}
-.plot canvas{width:100%;height:100%;display:block;touch-action:pan-y;outline-offset:2px}
+.plot{position:relative;height:242px;min-width:0;margin:9px 0 6px}
+.plot #chart{display:flex;height:100%;padding:25px 0 31px;color:var(--mut);font-size:11px;overflow:auto hidden;scrollbar-width:thin;scrollbar-color:#c4d3de transparent;overscroll-behavior-inline:contain}
+.plot-scale{flex:none;display:flex;flex-direction:column-reverse;justify-content:space-between;align-items:flex-end;line-height:0;position:sticky;left:0;z-index:1;padding-right:12px;min-width:35px}
+.plot-scale:before{content:"";position:absolute;inset:-25px 0 -31px;background:white;z-index:-1}
+.plot-days{position:relative;display:flex;flex:1}
+.plot-rule{position:absolute;left:0;right:0;border-top:1px dashed var(--line);pointer-events:none}
+.plot-rule.baseline{border-top:1px solid #b1c3ce}
+.plot-day{position:relative;display:flex;flex:1;min-width:0;justify-content:center;cursor:pointer;border-radius:5px}
+.plot-day.selected{background:#0b8a7c0d;box-shadow:inset 0 0 0 1px #007d7214;color:var(--green)}
+.plot-bars{height:100%;width:74%;max-width:calc(36px * var(--series));display:grid;grid-template:100% / repeat(var(--series),minmax(0,1fr));gap:clamp(1px,4%,4px);transform-origin:center calc(100% - var(--baseline))}
+.plot-bar{grid-row:1;position:relative;align-self:end;bottom:var(--baseline);border-radius:3px 3px 0 0;min-height:2px;background:linear-gradient(0deg,#ffffff38,transparent 95%),currentColor}
+.plot-bar.negative{align-self:start;top:calc(100% - var(--baseline));bottom:auto;border-radius:0 0 3px 3px;background:linear-gradient(#ffffff38,transparent 95%),currentColor}
+.plot-bar.zero{bottom:calc(var(--baseline) - 1px);border-radius:1px;background:currentColor}
+.plot-day.selected .plot-bar{background:currentColor}
+.plot-date{position:absolute;top:calc(100% + 9px);left:50%;transform:translateX(-50%);line-height:16px;white-space:nowrap}
+.plot-day:first-of-type .plot-date{left:max(50%,19px)}
+.plot-day:last-of-type .plot-date{left:min(50%,100% - 19px)}
+.plot-peak{position:absolute;top:-24px;transform:translateX(-50%);font-size:12px;font-weight:550;color:var(--green);white-space:nowrap;pointer-events:none}
+.plot-days:has(.selected) .plot-peak{visibility:hidden}
+.plot-empty{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);white-space:nowrap;background:white;padding:6px 10px;color:var(--sub);font-size:13px;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+ html:not(.still) .plot-days:not(.inspected) .plot-bars{animation:columnRise .52s var(--lag) var(--ease) backwards}
+}
+@keyframes columnRise{from{transform:scaleY(0);opacity:.4}}
 .tip{position:absolute;pointer-events:none;padding:11px 14px;border-radius:9px;background:#192e40;color:white;z-index:4;font-size:12px;line-height:1.9;box-shadow:0 6px 24px #142b3d15;white-space:nowrap}
-.legend{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--sub);flex-wrap:wrap}.dotkey{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--green);margin-right:6px}
+.plot .tip{top:8px;width:max-content;line-height:1.7;font-variant-numeric:tabular-nums}
+.plot .tip div{display:flex;align-items:center}
+.plot .tip span{overflow:hidden;text-overflow:ellipsis}
+.plot .tip b{font-weight:550;margin-left:auto;padding-left:14px}
+.legend{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--sub);flex-wrap:wrap}.dotkey{flex:none;width:9px;height:11px;border-radius:2px 2px 1px 1px;display:inline-block;vertical-align:-1px;background:var(--green);margin-right:6px}
 .mix{display:grid;gap:16px;margin-top:20px}.rank label{display:flex;justify-content:space-between;gap:12px;align-items:baseline;font-size:13px;cursor:inherit}.rank label b{font-size:14px;white-space:nowrap}
 .rank{display:block;text-align:left;border:none;background:none;width:100%;padding:0;min-height:0}
 .rank .bar{height:7px;margin-top:8px;background:#f1f4f7;border-radius:10px;overflow:hidden}.bar i{display:block;height:100%;border-radius:inherit;background:var(--green)}

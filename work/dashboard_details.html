@@ -106,11 +106,24 @@ td.num{text-align:right}
 .coverage article{border-top:1px solid var(--line);padding:14px 0;min-width:0;overflow-wrap:anywhere}
 .coverage article b{display:block;margin-bottom:6px}
 .coverage p{margin:4px 0;font-size:13px}
-#chart{overflow-x:auto}
-.chart{width:100%;min-width:600px;height:auto;display:block}
-.chart text{fill:var(--muted);font-size:12px}
-.chart circle{cursor:pointer;fill:var(--jade);transition:r .18s}
-.chart circle:is(:hover,:focus-visible){r:6;fill:#16b29f}
+.report-columns{display:flex;align-items:start;min-width:0}
+.report-columns .empty{flex:1}
+.column-axis{flex:none}
+.column-scroll{min-width:0;overflow-x:auto;scrollbar-width:thin;overscroll-behavior-inline:contain}
+.report-columns svg{display:block;font-size:12px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.column-grid{stroke:var(--line);stroke-dasharray:3 4}
+.column-baseline{stroke:#96acbd;stroke-width:1.25}
+.column-slot[data-day]{cursor:pointer}
+.column-hit{fill:transparent;transition:fill .16s}
+.column-slot:is(:hover,:focus) .column-hit{fill:#007d7210}
+.column-slot:focus-visible{outline:none}
+.column-slot:focus-visible .column-hit{stroke:var(--jade);stroke-width:1.5}
+.column-bar{transform-box:fill-box;transform-origin:center bottom;animation:bar .42s var(--ease)}
+.column-bar.negative{transform-origin:center top}
+.column-value{font-weight:600;fill:var(--ink)}
+.column-zero,.column-missing{font-size:13px;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:4px;fill:var(--jade)}
+.column-missing{fill:#697c91}
+.column-caption{display:flex;justify-content:space-between;align-items:baseline;gap:4px 18px;flex-wrap:wrap;margin-top:8px}
 .pager{margin-top:14px;justify-content:end;font-size:14px}
 footer{border-top:1px solid var(--line);margin-top:24px;padding:16px 0;color:var(--muted);font-size:13px}
 details{white-space:normal;max-width:430px}
@@ -170,8 +183,8 @@ details[open]>:not(summary),.error{animation:rise .22s var(--ease)}
 #ledger-cash-note{margin:7px 0}
 #ledger-cash-origin{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:12px}
 #ledger-cash-origin span{padding-left:10px;border-left:3px solid #5ac4ac}
-.ledger-graph{width:100%;height:clamp(190px,23vh,270px);display:block}
 .ledger-chart-hint{min-height:20px}
+.ledger-card .section-head h2{margin:0}
 .ledger-table{max-height:320px;overflow:auto}
 #ledger table{white-space:normal;min-width:440px}
 #ledger td{overflow-wrap:anywhere}
@@ -268,7 +281,11 @@ SOFTWARE.
  <div class="cash-title"><h2>货款到账（按入账日）</h2><strong id="ledger-cash-total"></strong><a id="ledger-cash-link" hidden>查看分笔回款 →</a></div>
  <p id="ledger-cash-note"></p><div id="ledger-cash-origin"></div>
 </section>
-<section class="ledger-card"><h2>商家实收趋势</h2><canvas id="ledger-chart" class="ledger-graph" role="img" aria-label="所选期间每日商家实收趋势"></canvas><p id="ledger-chart-note" class="ledger-chart-hint"></p></section>
+<section class="ledger-card">
+ <div class="section-head"><h2>商家实收趋势</h2><span class="hint">悬停查看金额，点击柱形查看当天</span></div>
+ <div id="ledger-chart" class="report-columns"></div>
+ <div class="column-caption"><p id="ledger-chart-note" class="ledger-chart-hint"></p><span class="hint">0 表示零元，× 表示缺少数据</span></div>
+</section>
 <section id="ledger-costs" class="ledger-card"><h2>待补成本的 SKU</h2><div class="ledger-table"><table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>成本</th><th></th></tr></thead><tbody id="ledger-rows"></tbody></table></div></section></div>
 <dialog id="ledger-dialog"><form id="ledger-form"><h2>补录 SKU 成本</h2><p id="ledger-item"></p><label>生效日期<input id="ledger-since" type="date" required></label><label>每件综合成本（元）<input id="ledger-price" type="number" min="0" step=".01" required></label><p id="ledger-save-note" role="status"></p><div class="ledger-buttons"><button type="button" id="ledger-cancel">取消</button><button class="primary" id="ledger-save">保存成本</button></div></form></dialog></section><main class="wrap"><h1 class="blue-section-title" id="blue-title" hidden></h1>
 <header><div><div class="eyebrow">MULTI-SHOP / OPERATIONS</div><h1>多店经营驾驶舱</h1><div class="hint">每日交易 · 商品 / SKU · 推广 · 订单</div></div><div><div class="meta" id="generated"></div><a href="/accounts" style="margin-right:12px" id="accounts-link">添加新账号</a><a href="http://127.0.0.1:18764/today" style="margin-right:12px">今日利润快算</a><a href="http://127.0.0.1:18764/profit" style="margin-right:12px">经营利润 / SKU 成本</a><button id="sync-now" type="button">快速更新</button> <button id="sync-full" type="button">全量对账</button> <span id="sync-status" role="status"></span></div></header>
@@ -289,7 +306,11 @@ SOFTWARE.
   <p class="hint">各列分别核验日报和推广的采集记录、订单报表的支付笔数、售后报表的成功退款金额。SKU 成本、平台净费用和其他利润缺口请到账务页核对。</p>
 </details>
 <section class="panel"><div class="section-head"><h2>各店交易对比</h2><span class="hint">日报未齐时不显示合计 · 金额单位为元</span></div><div id="summary" class="scroll"></div></section>
-<section class="panel"><div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看数值，点击日期点可下钻到当天</span></div><div id="chart"></div><div class="hint">仅显示所选店铺均有完整交易日报的日期。缺失日期会断开。</div></section>
+<section class="panel">
+ <div class="section-head"><h2>每日成交趋势</h2><span class="hint">悬停查看金额，点击柱形查看当天</span></div>
+ <div id="chart" class="report-columns"></div>
+ <div class="column-caption"><p id="chart-note" class="hint"></p><span class="hint">0 表示零元，× 表示缺少数据</span></div>
+</section>
 <nav class="tabs" aria-label="明细类别"><button class="tab active" data-tab="daily">每日交易</button><button class="tab" data-tab="goods">商品</button><button class="tab" data-tab="skus">SKU</button><button class="tab" data-tab="promotion">推广 / 创意</button><button class="tab" data-tab="orders">单笔订单</button></nav>
 <section class="panel"><div class="section-head"><h2 id="detail-title"></h2><span id="count" class="hint"></span></div><label id="promo-filter" class="hidden">推广日期 <select id="promo-day" aria-label="推广日期"></select></label><div id="scope" class="notice"></div><label id="goods-filter" class="hidden">商品状态 <select id="sale"><option value="">全部状态</option><option value="1">在售</option><option value="0">下架</option></select></label><div id="details" class="scroll"></div><div class="pager"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
 <section class="panel"><h2>最近一次明细采集</h2><p class="hint">同步失败时页面会保留上次的数据。订单页面采集和手动导入独立记录，官方报表覆盖请看上方逐日核验。商品和 SKU 为最新库存快照。</p><div id="coverage" class="coverage"></div></section>
@@ -404,10 +425,108 @@ function summary(){
   const k=[['店铺',shops.length],...metrics,['已采集订单明细',orderRows.length]];
   $('kpis').innerHTML=k.map(([label,v])=>`<div class="kpi"><b>${esc(v)}</b><span>${label}</span></div>`).join('');
   showChecks(checks,fast);
-  chart(complete);
+  dailyColumns(complete,checks,shops.length);
   renderQuick();
 }
-function chart(rows){const days=new Map();for(const r of rows){if(!days.has(r.state_date))days.set(r.state_date,[]);days.get(r.state_date).push(r);}const all=[...days].sort((a,b)=>a[0].localeCompare(b[0]));if(!all.length){$('chart').innerHTML='<div class="empty">所选日期暂无可核验的交易日报</div>';return;}const points=all.map(([date,r])=>({date,value:total(r,'pay_amt'),shops:r.length}));const min=Date.parse(points[0].date+'T00:00:00Z'),max=Date.parse(points.at(-1).date+'T00:00:00Z');const width=1100,height=230,left=64,right=25,top=16,bottom=34;const values=points.filter(p=>p.value!=null&&p.shops===DATA.shops.filter(chosen).length).map(p=>p.value);const ceiling=Math.max(1,...values)*1.08;const x=p=>left+(Date.parse(p.date+'T00:00:00Z')-min)/Math.max(86400000,max-min)*(width-left-right),y=p=>height-bottom-p.value/ceiling*(height-top-bottom);const selectedCount=DATA.shops.filter(chosen).length;let prev=null,path='';for(const p of points){if(p.value==null||p.shops!==selectedCount){prev=null;continue;}const continuous=prev&&(Date.parse(p.date)-Date.parse(prev.date)===86400000);path+=`${continuous?'L':'M'}${x(p)},${y(p)} `;prev=p;}let svg=`<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日成交金额折线图"><title>每日成交金额；悬停数据点查看各日覆盖</title>`;for(let i=0;i<=4;i++){const v=ceiling*i/4,yy=height-bottom-v/ceiling*(height-top-bottom);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="#e5eaef"/><text x="${left-8}" y="${yy+4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;}svg+=`<path d="${path}" fill="none" stroke="#007d72" stroke-width="2"/>`;for(const [i,p] of points.entries()){if(p.value!=null&&p.shops===selectedCount)svg+=`<circle data-day="${p.date}" cx="${x(p)}" cy="${y(p)}" r="3.5" tabindex="0"><title>${p.date}：¥${money(p.value)}；覆盖 ${p.shops}/${selectedCount} 店</title></circle>`;if(i===0||i===points.length-1||i%Math.max(1,Math.ceil(points.length/6))===0)svg+=`<text x="${x(p)}" y="${height-7}" text-anchor="middle">${p.date.slice(5)}</text>`;}svg+='</svg>';$('chart').innerHTML=svg;}
+// Both the generated report and the live workspace render amounts in integer cents.
+const columnReports=new Map();
+const chartMoney=new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'});
+function dailyColumns(rows,checks,shopCount){
+  const days=new Map();
+  for(const r of rows){
+    if(!days.has(r.state_date))days.set(r.state_date,[]);
+    days.get(r.state_date).push(r);
+  }
+  const points=[],dayMs=86400000,iso=t=>new Date(t).toISOString().slice(0,10);
+  const start=Date.parse(checks.at(-1)?.day),last=Date.parse(checks[0]?.through||checks[0]?.day);
+  let cursor=start;
+  function gap(until){
+    // A date input can span millennia. Collapse only long, wholly absent periods.
+    const length=(until-cursor)/dayMs;
+    if(length>367){
+      points.push({day:iso(cursor),through:iso(until-dayMs),value:null});
+      cursor=until;
+    }
+    for(;cursor<until;cursor+=dayMs)points.push({day:iso(cursor),value:null});
+  }
+  for(const [day,group] of [...days].sort(([a],[b])=>a.localeCompare(b))){
+    gap(Date.parse(day));
+    const covered=new Set(group.filter(r=>r.pay_amt!=null&&String(r.pay_amt).trim()&&
+      Number.isFinite(Number(r.pay_amt))).map(r=>r.mall_id));
+    // Require one verified amount per selected shop before aggregating in report units.
+    const yuan=group.length===shopCount&&covered.size===shopCount?total(group,'pay_amt'):null;
+    const value=yuan===null?null:Math.round(yuan*100);
+    points.push({day,value,detail:'覆盖 '+covered.size+' / '+shopCount+' 店'});
+    cursor=Date.parse(day)+dayMs;
+  }
+  gap(last+dayMs);
+  reportColumns('chart',points,'每日成交金额','仅汇总所选店铺均有完整交易日报的日期','所选日期暂无可核验的交易日报');
+}
+function reportColumns(id,points,title,note,empty){
+  const host=$(id), width=host.clientWidth;
+  const known=points.filter(p=>Number.isSafeInteger(p.value));
+  if(!known.length){
+    columnReports.delete(id);
+    host.innerHTML='<div class="empty">'+esc(empty)+'</div>';
+    $(id+'-note').textContent='';
+    return;
+  }
+  columnReports.set(id,{points,title,note,empty,width});
+  $(id+'-note').textContent=note;
+  if(!width)return; // A hidden view is laid out by ResizeObserver when it opens.
+
+  // Keep zero on a labelled tick, including all-negative and sub-yuan ranges.
+  let low=0,high=0;
+  for(const p of known){low=Math.min(low,p.value);high=Math.max(high,p.value)}
+  const raw=Math.max(1,(high-low)/4),power=10**Math.floor(Math.log10(raw));
+  const step=[1,2,2.5,5,10].map(n=>n*power).find(n=>n>=raw&&Number.isInteger(n));
+  const min=Math.floor(low/step)*step,max=Math.ceil(high/step)*step;
+  const top=24,height=min===max?90:244,bottom=height-34;
+  const y=v=>min===max?bottom:bottom-(v-min)/(max-min)*(bottom-top),zero=y(0);
+  const ticks=[];
+  for(let v=min;v<=max;v+=step){
+    const label=(v<0?'-¥':'¥')+(Math.abs(v)/100).toLocaleString('zh-CN',{maximumFractionDigits:2});
+    ticks.push({value:v,label});
+  }
+  const axis=14+Math.max(...ticks.map(t=>t.label.length))*7.5;
+  const plot=Math.max(width-axis,points.length*16);
+  const slot=plot/points.length,bar=Math.min(54,slot*.64);
+  const tickGap=Math.max(1,Math.ceil(62/slot));
+  const x=i=>(i+.5)*slot;
+  let svg=`<svg class="column-axis" width="${axis}" height="${height}" aria-hidden="true">`;
+  for(const t of ticks)svg+=`<text x="${axis-10}" y="${y(t.value)+4}" text-anchor="end">${t.label}</text>`;
+  svg+=`</svg><div class="column-scroll"><svg class="chart" width="${plot}" height="${height}" role="group" aria-label="${esc(title)}柱形图，左右方向键切换日期，回车查看当天">
+    <defs>
+      <linearGradient id="${id}-gain" x2="0" y2="1"><stop stop-color="#008779"/><stop offset="1" stop-color="#62cbb6"/></linearGradient>
+      <linearGradient id="${id}-loss" x2="0" y2="1"><stop stop-color="#f4a696"/><stop offset="1" stop-color="#cd5746"/></linearGradient>
+    </defs>`;
+  for(const t of ticks)svg+=`<line class="${t.value===0?'column-baseline':'column-grid'}" x1="0" x2="${plot}" y1="${y(t.value)}" y2="${y(t.value)}"/>`;
+  for(const [i,p] of points.entries()){
+    const cx=x(i),valid=Number.isSafeInteger(p.value);
+    const amount=valid?chartMoney.format(p.value/100):'暂无已核数据';
+    const date=p.through?p.day+' 至 '+p.through:p.day;
+    const label=esc([date,amount,p.detail].filter(Boolean).join(' · '));
+    const action=valid?`role="button" data-day="${esc(p.day)}"`:'role="img"';
+    svg+=`<g class="column-slot" ${action} aria-label="${label}" tabindex="${i===0?0:-1}">
+      <title>${label}</title><rect class="column-hit" x="${i*slot+1}" y="2" width="${slot-2}" height="${height-4}" rx="5"/>`;
+    const showValue=valid&&slot>amount.length*8+14;
+    if(!valid||p.value===0){
+      svg+=`<text class="${valid?'column-zero':'column-missing'}" x="${cx}" y="${zero+4}" text-anchor="middle">${valid?'0':'×'}</text>`;
+      if(showValue&&min===max)svg+=`<text class="column-value" x="${cx}" y="${zero-14}" text-anchor="middle">${amount}</text>`;
+    }else{
+      const negative=p.value<0,h=Math.max(2,Math.abs(zero-y(p.value)));
+      svg+=`<rect class="column-bar ${negative?'negative':'positive'}" x="${cx-bar/2}" y="${negative?zero:zero-h}"
+        width="${bar}" height="${h}" rx="${Math.min(4,h/2)}" fill="url(#${id}-${negative?'loss':'gain'})"/>`;
+      if(showValue)svg+=`<text class="column-value" x="${cx}" y="${negative?zero+h+15:zero-h-8}" text-anchor="middle">${amount}</text>`;
+    }
+    if(i===0||i===points.length-1||(i%tickGap===0&&i+tickGap<points.length)){
+      const tx=Math.min(plot-20,Math.max(20,cx));
+      svg+=`<text x="${tx}" y="${height-5}" text-anchor="middle">${p.through?'…':esc(p.day.slice(5))}</text>`;
+    }
+    svg+='</g>';
+  }
+  host.innerHTML=svg+'</svg></div>';
+}
 function filtered(){const search=$('search').value.trim().toLocaleLowerCase();return DATA[tab].filter(r=>chosen(r)&&(tab==='daily'?inDate(r.state_date):tab==='promotion'?inDate(r.date):tab==='orders'?inDate(dateOf(r.order_time)):true)&&(tab!=='goods'||!$('sale').value||String(r.is_onsale)===$('sale').value)&&(!search||cols[tab].some(([key,,type])=>String(type==='shop'?name(r[key]):r[key]??'').toLocaleLowerCase().includes(search))));}
 function promoDatePicker(){
   $('promo-filter').classList.toggle('hidden',tab!=='promotion');
@@ -491,7 +610,48 @@ $('all-dates').onclick=()=>{$('start').value=$('end').value='';page=1;render();}
 for(const id of ['shop','start','end','sale'])$(id).addEventListener('change',()=>{page=1;render();});$('search').addEventListener('input',()=>{page=1;renderDetails();});$('reset').addEventListener('click',reset);
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.tab;page=1;sortKey=tab==='daily'?'state_date':tab==='promotion'?'date':tab==='orders'?'order_time':'goods_id';sortDir=-1;document.querySelectorAll('[data-tab]').forEach(t=>{t.classList.toggle('active',t===b);t.setAttribute('aria-pressed',String(t===b));});renderDetails();}));
 $('details').addEventListener('click',e=>{const b=e.target.closest('[data-sort]');if(!b)return;if(sortKey===b.dataset.sort)sortDir*=-1;else{sortKey=b.dataset.sort;sortDir=1;}page=1;renderDetails();});
-$('chart').addEventListener('click',e=>{const p=e.target.closest('[data-day]');if(p){$('start').value=$('end').value=p.dataset.day;page=1;render();}});$('chart').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const p=e.target.closest('[data-day]');if(p){e.preventDefault();p.dispatchEvent(new MouseEvent('click',{bubbles:true}));}}});
+function connectColumns(id,selectDay){
+  const host=$(id),note=$(id+'-note');
+  function show(e){
+    const slot=e.target.closest('.column-slot');
+    if(slot)note.textContent=slot.getAttribute('aria-label');
+  }
+  function restore(){
+    note.textContent=columnReports.get(id)?.note||'';
+  }
+  host.onpointerover=show;
+  host.addEventListener('focusin',show);
+  host.onpointerleave=e=>{if(e.pointerType!=='touch')restore()};
+  host.addEventListener('focusout',restore);
+  host.onclick=e=>{
+    const target=e.target.closest('[data-day]');
+    if(target)selectDay(target.dataset.day);
+  };
+  host.onkeydown=e=>{
+    const target=e.target.closest('.column-slot');
+    if(!target)return;
+    if(e.key==='Enter'||e.key===' '){
+      e.preventDefault();
+      if(target.dataset.day){
+        selectDay(target.dataset.day);
+        host.querySelector('[data-day]')?.focus({preventScroll:true});
+      }
+    }else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      e.preventDefault();
+      const next=e.key==='ArrowRight'?target.nextElementSibling:target.previousElementSibling;
+      if(next?.classList.contains('column-slot')){
+        target.tabIndex=-1;next.tabIndex=0;next.focus();
+      }
+    }
+  };
+  if(typeof ResizeObserver==='undefined')return;
+  new ResizeObserver(()=>{
+    const report=columnReports.get(id);
+    if(report&&host.clientWidth&&host.clientWidth!==report.width)
+      reportColumns(id,report.points,report.title,report.note,report.empty);
+  }).observe(host);
+}
+connectColumns('chart',day=>{$('start').value=$('end').value=day;page=1;render()});
 $('prev').addEventListener('click',()=>{page--;renderDetails();});$('next').addEventListener('click',()=>{page++;renderDetails();});
 $('export').addEventListener('click',()=>{if($('start').value&&$('end').value&&$('start').value>$('end').value)return;const safe=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const lines=[cols[tab].map(c=>safe(c[1])).join(','),...current.map(r=>cols[tab].map(([key,,type])=>safe(type==='shop'?name(r[key]):r[key])).join(','))];const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`pdd-${tab}-${$('start').value}-${$('end').value}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 function renderQuick(){
@@ -544,7 +704,7 @@ if(location.origin===live){
  const currency=cents=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(cents/100);
  const DAY=86400000, iso=t=>new Date(t).toISOString().slice(0,10);
  const today=beijingToday();
- let db=null,chart=[],missing=[],editing=null;
+ let db=null,missing=[],editing=null;
  const select=el('switch');
  select.add(new Option(shop.label,route[1]));
  const params=new URLSearchParams(location.search);
@@ -592,32 +752,10 @@ if(location.origin===live){
  function syncState(){el('sync').disabled=$('sync-now').disabled;el('note').textContent=$('sync-status').textContent||$('generated').textContent}
  new MutationObserver(syncState).observe($('sync-status'),{childList:true,characterData:true,subtree:true});
  new MutationObserver(syncState).observe($('sync-now'),{attributes:true,attributeFilter:['disabled']});syncState();
- function draw(){
-  const canvas=el('chart'),w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
-  const scale=window.devicePixelRatio||1;canvas.width=w*scale;canvas.height=h*scale;
-  const g=canvas.getContext('2d');g.scale(scale,scale);
-  const x0=74,x1=w-20,y0=12,y1=h-27;
-  const peak=chart.reduce((m,r)=>Math.max(m,r.value??0),100);
-  const step=Math.pow(10,Math.floor(Math.log10(peak/4)));
-  const top=Math.ceil(peak/4/step)*step*4;
-  const x=i=>chart.length<2?(x0+x1)/2:x0+i*(x1-x0)/(chart.length-1);
-  const y=v=>y1-v/top*(y1-y0);
-  g.font='12px system-ui';g.fillStyle='#56697f';g.textAlign='right';
-  for(let i=0;i<=4;i++){const yy=y(top*i/4);g.strokeStyle='#e5eaef';g.beginPath();g.moveTo(x0,yy);g.lineTo(x1,yy);g.stroke();g.fillText('¥'+(top*i/400).toLocaleString('zh-CN'),x0-8,yy+4)}
-  g.textAlign='center';chart.forEach((r,i)=>{if(i===0||i===chart.length-1||i%Math.max(1,Math.ceil(chart.length/(w<500?3:7)))===0)g.fillText(r.day.slice(5).replace('-',String.fromCharCode(47)),x(i),h-5)});
-  const area=g.createLinearGradient(0,y0,0,y1);
-  area.addColorStop(0,'rgba(17,183,157,.24)');area.addColorStop(1,'rgba(17,183,157,0)');
-  for(let i=0;i<chart.length;){
-   if(chart[i].value===null){i++;continue}
-   let end=i;while(end+1<chart.length&&chart[end+1].value!==null)end++;
-   g.beginPath();g.moveTo(x(i),y1);for(let j=i;j<=end;j++)g.lineTo(x(j),y(chart[j].value));g.lineTo(x(end),y1);g.closePath();g.fillStyle=area;g.fill();
-   g.beginPath();for(let j=i;j<=end;j++){const yy=y(chart[j].value);if(j===i)g.moveTo(x(j),yy);else g.lineTo(x(j),yy)}g.lineWidth=2;g.strokeStyle='#007d72';g.stroke();
-   for(let j=i;j<=end;j++){if(chart.length>35&&j!==end)continue;g.beginPath();g.arc(x(j),y(chart[j].value),3.5,0,Math.PI*2);g.fillStyle='#ffffff';g.fill();g.stroke()}i=end+1;
-  }
- }
- new ResizeObserver(draw).observe(el('chart'));
- el('chart').onpointermove=e=>{if(!chart.length)return;const w=el('chart').clientWidth;
-  const i=Math.max(0,Math.min(chart.length-1,Math.round((e.offsetX-74)/Math.max(1,w-94)*(chart.length-1))));const r=chart[i];el('chart-note').textContent=r.day+' · '+(r.value===null?'当日暂无已核数据':currency(r.value))};
+ connectColumns('ledger-chart',day=>{
+  el('from').value=el('to').value=day;
+  el('from').dispatchEvent(new Event('change'));
+ });
  function showReceipts(lo,hi,count){
   const rows=Object.values(db.incremental?.days||{}).filter(r=>r.day>=lo&&r.day<=hi&&r.bill_ready&&Number.isSafeInteger(r.cash));
   const panel=el('receipt-panel'),origin=el('cash-origin'),link=el('cash-link');
@@ -651,11 +789,10 @@ if(location.origin===live){
   const profitLink=new URL('profit',location.href);
   if(valid){profitLink.searchParams.set('from',lo);profitLink.searchParams.set('to',hi)}
   el('profit-link').href=profitLink.href;
-  el('bridge').hidden=true;el('bridge').replaceChildren();chart=[];missing=[];el('rows').replaceChildren();el('break').replaceChildren();el('action').href=el('profit-link').href;el('action').textContent='查看对账';
+  el('bridge').hidden=true;el('bridge').replaceChildren();missing=[];el('rows').replaceChildren();el('break').replaceChildren();el('action').href=el('profit-link').href;el('action').textContent='查看对账';
   el('chart').closest('section').querySelector('h2').textContent='商家实收趋势';
-  if(!valid||!db){el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';el('chart-note').textContent='暂无可展示数据';draw();return}
+  if(!valid||!db){el('total').textContent='待核算';el('reason').textContent=valid?'对账数据暂不可用，请稍后重试':'请选择有效日期范围（最多 367 天）';reportColumns('ledger-chart',[],'','','暂无可展示数据');return}
   const {known,issues,points,profit,incrementDays,manualDays,matched,orderCount,missingDays,unpriced,catalog,at}=ledgerRange(db,lo,hi);
-  chart=points;
   const turnover=known.get('日报成交金额'),orders=known.get('日报成交单数');
   const received=known.get('商家实收'),collected=known.get('已采订单数');
   const mismatch=issues.has('日报与已采订单数不一致');
@@ -719,11 +856,11 @@ if(location.origin===live){
    b.onclick=()=>{editing=sku;el('item').textContent=[r?.name,r?.spec,sku].filter(Boolean).join(' / ');el('since').value=unpriced.get(sku)||hi;el('price').value='';el('save-note').textContent='';el('dialog').showModal();el('price').focus()}}
   if(!missing.length){const cell=el('rows').insertRow().insertCell();cell.colSpan=4;cell.textContent='当前没有待补成本的 SKU'}
   const useTrade=!known.has('商家实收')&&known.has('日报成交金额');
-  if(useTrade)for(const point of chart)point.value=point.trade;
   const title=useTrade?'日报成交金额趋势':'商家实收趋势';
   el('chart').closest('section').querySelector('h2').textContent=title;
-  el('chart').setAttribute('aria-label',title);
-  el('chart-note').textContent=useTrade?'来自交易日报，缺失日期留空':chart.some(r=>r.value!==null)?(incrementDays?'按成交日汇总，含增量估算':'仅统计官方报表覆盖日期'):'所选期间暂无已覆盖的订单报表';draw();
+  const note=useTrade?'来自交易日报':incrementDays?'按成交日汇总，含增量估算':'仅统计官方报表覆盖日期';
+  reportColumns('ledger-chart',useTrade?points.map(p=>({...p,value:p.trade})):points,
+                title,note,'所选期间暂无已覆盖的订单报表');
  }
  async function refreshFinance(){const res=await fetch('/profit/data',{cache:'no-store'});if(!res.ok)throw Error('对账数据读取失败');db=await res.json();showRange()}
  el('from').onchange=el('to').onchange=()=>{

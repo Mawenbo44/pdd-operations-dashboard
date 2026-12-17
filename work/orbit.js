@@ -134,30 +134,29 @@ window.OrbitScene = (() => {
   }
   document.addEventListener('visibilitychange',resume);
 
-  function spark(shop, index) {
-    const start = shift(state.hi, -6);
-    const values = days(start,state.hi).map(d => byShop.get(shop.id)?.map.get(d)?.gmv);
+  function storeColumns(shop, index) {
+    const dates = days(shift(state.hi,-6),state.hi);
+    const values = dates.map(d => byShop.get(shop.id)?.map.get(d)?.gmv);
     const known = values.filter(ok);
     if(!known.length) return '';
-    const low = Math.min(...known), high = Math.max(...known);
-    const y = value => low===high ? 22 : 38-32*(value-low)/(high-low);
-    const id='spark'+index;
-    // Preserve gaps. A missing day has neither a dot nor a line to the next day.
-    let marks = '', run = [];
-    function flush() {
-      if(!run.length) return;
-      const [x0,y0]=run[0], [x1,y1]=run.at(-1);
-      let path=`M${x0} ${y0}`;
-      for(let i=1;i<run.length;i++){
-        const [x,y]=run[i], [u,v]=run[i-1];
-        path+=` C${u+6} ${v} ${x-6} ${y} ${x} ${y}`;
-      }
-      marks+=`<path fill="url(#${id})" d="${path}V44H${x0}Z"/><path fill="none" stroke="currentColor" stroke-width="1.7" d="${path}"/><circle cx="${x1}" cy="${y1}" r="2.3" fill="currentColor"/>`;
-      run=[];
-    }
-    values.forEach((v,i)=>ok(v)?run.push([3+16*i,y(v)]):flush());
-    flush();
-    return `<svg viewBox="0 0 104 44" role="img" aria-label="截至选期末的七天支付趋势，缺日留空"><defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".25"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>${marks}</svg>`;
+    const low = Math.min(0,...known), high = Math.max(0,...known);
+    const scale = 38/(high-low || 1), baseline = 41+low*scale;
+    const id = 'storeFill'+index;
+    const labels = dates.map((day,i)=>day+' '+(ok(values[i])?money(values[i]):'待补齐'));
+    const columns = values.map((value,i)=>{
+      // Keep each date in its own slot. Only a confirmed zero gets a baseline tick.
+      if(!ok(value))return '';
+      const x = 2+15*i, height = Math.max(2,Math.abs(value)*scale);
+      const mark = value===0
+        ? `class="store-zero" x="${x+2}" width="6" y="${baseline-1}" height="2" rx="1"`
+        : `class="store-column" x="${x}" width="10" y="${value>0?baseline-height:baseline}" height="${height}" rx="2" style="--slot:${i};transform-origin:center ${baseline}px"`;
+      return `<rect data-day="${dates[i]}" ${mark}><title>${esc(labels[i])}</title></rect>`;
+    }).join('');
+    return `<svg class="store-columns" viewBox="0 0 104 44" role="img" aria-label="近七天支付金额，${esc(labels.join('，'))}">
+      <title>${esc(labels.join('\n'))}</title>
+      <defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity=".56"/></linearGradient></defs>
+      <g fill="url(#${id})">${columns}</g>
+    </svg>`;
   }
   function ranking() {
     const previous = shift(state.lo,-period().length);
@@ -173,7 +172,7 @@ window.OrbitScene = (() => {
          !ok(value)?'支付数据待补齐':state.hi>=today()?'当日未结':prior===0?'上期为零':'上期待补齐';
       return `<button type="button" class="orbit-shop ${delta<0?'decline':''}" data-focus="${esc(shop.id)}" title="${esc(shop.label)} · ${list.length===1?'查看交易日报':'只看这家店'}">
         <span class="store-name"><i>${esc(Array.from(shop.label||'店')[0])}</i><span>${esc(shop.label)}</span>${icon('right')}</span>
-        <span class="store-total"><span><b>${money(value)}</b><small>${change}</small></span>${spark(shop,i)}</span>
+        <span class="store-total"><span><b>${money(value)}</b><small>${change}</small></span>${storeColumns(shop,i)}</span>
       </button>`;
     }).join('');
     const more = list.length>1?'<button id="nextShops" type="button" title="下一组店铺" aria-label="下一组店铺">'+icon('right')+'</button>':'';

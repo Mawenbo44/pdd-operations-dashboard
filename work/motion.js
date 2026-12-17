@@ -85,14 +85,5 @@ window.DeskMotion = (() => {
       };
     }
   }
-  function plot(canvas){
-    if(reduced()||!canvas.animate)return;
-    const a=canvas.animate([{clipPath:'inset(0 100% 0 0)'},{clipPath:'inset(0)'}],
-       {duration:760,easing:'cubic-bezier(.17,.75,.3,1)'});
-    const reveal=()=>a.finish();
-    const cleanup=()=>canvas.removeEventListener('pointermove',reveal);
-    canvas.addEventListener('pointermove',reveal,{once:true});
-    a.finished.then(cleanup,cleanup);
-  }
-  return {layout,route,cancel,rail,plot};
+  return {layout,route,cancel,rail};
 })();

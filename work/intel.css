@@ -78,17 +78,36 @@
 .oi-page .oi-nochart b {font-size:16px;font-weight:600}
 .oi-page .oi-nochart span {color:var(--oi-muted);font-size:13px}
 .oi-page .oi-graph {margin:14px 0}
-.oi-page .oi-graph output {display:block;font-size:14px;font-weight:600;color:var(--green);text-align:right;white-space:pre-wrap}
-.oi-page .oi-plot {display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:18px;height:clamp(150px,17cqi,225px);margin:21px 9px 34px 0}
-.oi-page .oi-labels {position:relative;min-width:74px;font-size:12px;color:var(--oi-muted)}
-.oi-page .oi-labels span {white-space:nowrap;position:absolute;right:0;transform:translateY(-50%)}
+.oi-page .oi-graph output {display:block;font-size:14px;font-weight:600;color:var(--green);text-align:right;white-space:pre-wrap;overflow-wrap:anywhere}
+.oi-page .oi-graph:has(.oi-focus.oi-negative) output {color:var(--red)}
+.oi-page .oi-plot {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:16px;height:clamp(160px,18cqi,230px);margin:22px 4px 38px 0}
+.oi-page .oi-labels {display:flex;flex-direction:column;justify-content:space-between;align-items:end;font-size:12px;color:var(--oi-muted)}
+.oi-page .oi-labels span {white-space:nowrap;line-height:0}
 .oi-page .oi-drawing {position:relative;touch-action:pan-y;cursor:crosshair;outline-offset:6px}
 .oi-page .oi-drawing:focus-visible {outline:2px solid var(--green)}
-.oi-page .oi-drawing svg {width:100%;height:100%;display:block;overflow:visible;background:linear-gradient(var(--line) 1px,transparent 1px) 0 0 / 100% 50%;box-shadow:0 1px var(--line)}
-.oi-page .oi-drawing line {vector-effect:non-scaling-stroke;stroke:var(--green);stroke-width:2.6;stroke-linecap:round}
-.oi-page .oi-drawing .oi-dot {stroke-width:6}
-.oi-page .oi-focus {display:block;position:absolute;width:12px;height:12px;border-radius:50%;transform:translate(-50%,-50%);border:2px solid white;background:var(--green);box-shadow:0 0 0 5px #00a89524;pointer-events:none}
-.oi-page .oi-axis {position:absolute;display:flex;justify-content:space-between;top:calc(100% + 7px);width:100%;font-size:12px;color:var(--oi-muted)}
+.oi-page .oi-columns {position:absolute;inset:0}
+.oi-page .oi-rule {position:absolute;inset-inline:0;height:1px;background:var(--oi-border)}
+.oi-page .oi-baseline {background:#b5c5cf}
+.oi-page .oi-guide,.oi-page .oi-column {position:absolute;width:min(48px,var(--oi-width));transform:translateX(-50%)}
+.oi-page .oi-guide {inset-block:0;border-radius:4px;background:#e8f6f3}
+.oi-page .oi-column {
+  --oi-color:#22af9d;--oi-fade:#91dacf;
+  min-height:1px;border-radius:4px 4px 0 0;transform-origin:bottom;
+  background:linear-gradient(var(--oi-color),var(--oi-fade));
+}
+.oi-page .oi-negative {
+  --oi-color:#dd7966;--oi-fade:#f7c2b4;
+  border-radius:0 0 4px 4px;transform-origin:top;background:linear-gradient(to top,var(--oi-color),var(--oi-fade));
+}
+.oi-page .oi-column.oi-focus {--oi-color:#00665d;--oi-fade:#13af9c}
+.oi-page .oi-negative.oi-focus {--oi-color:#b34132;--oi-fade:#f29a7e}
+.oi-page .oi-columns:has(.oi-negative.oi-focus) .oi-guide {background:#fff2ed}
+/* An observed zero gets a tick across the baseline. Missing days have no mark. */
+.oi-page .oi-zero {min-height:3px;margin-top:-1px;background:var(--oi-color);border-radius:2px}
+.oi-page .oi-focus::after {content:"";position:absolute;left:50%;bottom:calc(100% + 3px);transform:translateX(-50%);border:4px solid transparent;border-top-color:var(--oi-color)}
+.oi-page .oi-negative.oi-focus::after {top:calc(100% + 3px);bottom:auto;border-color:transparent;border-bottom-color:var(--oi-color)}
+.oi-page .oi-axis {position:absolute;inset-inline:0;top:calc(100% + 10px);font-size:12px;color:var(--oi-muted)}
+.oi-page .oi-axis span {position:absolute;left:clamp(18px,var(--oi-position),100% - 18px);transform:translateX(-50%);white-space:nowrap}
 .oi-page .oi-match {margin-block:15px;padding:13px 15px;border:1px solid var(--oi-border);border-radius:6px}
 .oi-page .oi-match p {font-size:13px;margin-top:4px}
 .oi-page .oi-match small {margin-top:6px}
@@ -165,25 +184,20 @@
   .oi-page .oi-buyer-proof>div {grid-template-columns:57px minmax(0,1fr)}
   .oi-page .oi-segment {width:100%;gap:2px}
   .oi-page .oi-segment button {padding-inline:5px;font-size:12px;flex:1 1 auto}
-  .oi-page .oi-labels {min-width:68px}
+  .oi-page :is(.oi-labels,.oi-axis) {font-size:11px}
+  .oi-page .oi-axis span:not(:first-child,:last-child) {display:none}
   .oi-page .oi-plot {gap:10px}
   .oi-page .oi-events .panel {max-height:none}
 }
 
-/* A plot and its marker always reflect the same observed day, including on touch. */
-.oi-page .oi-drawing .oi-guide{position:absolute;inset-block:0;width:0;border-left:1px dashed #4c928e;pointer-events:none;opacity:0}
-.oi-page .oi-drawing:is(:hover,:focus-visible,:active) .oi-guide{opacity:.72}
-.oi-page .oi-drawing:is(:hover,:focus-visible,:active) .oi-focus{box-shadow:0 0 0 7px #00aa9c24}
 .oi-page .oi-track .oi-latest .oi-stat:first-child b{color:var(--green)}
 .oi-page .oi-segment button[aria-pressed=true]{border-radius:4px}
 .oi-page .oi-choices button:focus-visible{outline-offset:-2px}
 .oi-page .oi-sample summary:focus-visible{outline-offset:-1px}
 .oi-page .oi-table tr:hover td,.oi-page .oi-sample summary:hover{background:var(--op-wash)}
-@keyframes oi-ink{from{clip-path:inset(-12px 100% -12px -12px)}to{clip-path:inset(-12px)}}
+@keyframes oi-column-rise {from{transform:translateX(-50%) scaleY(0)}to{transform:translateX(-50%) scaleY(1)}}
 @media(prefers-reduced-motion:no-preference){
- html:not(.still) .oi-page .oi-drawing svg path{animation:oi-ink .5s var(--op-ease)}
- html:not(.still) .oi-page .oi-guide{transition:opacity .14s}
- html:not(.still) .oi-page .oi-focus{transition:box-shadow .16s}
+ html:not(.still) .oi-page .oi-column:not(.oi-zero) {animation:oi-column-rise .44s var(--op-ease,ease-out) var(--oi-delay) backwards}
  html:not(.still) .oi-page .oi-sample summary::after{transition:transform .21s var(--op-ease)}
  html:not(.still) .oi-page .oi-table td{transition:background-color .16s}
  html:not(.still) .oi-page :is(.oi-latest,.oi-nochart,.oi-validation>.oi-stats){animation:op-reveal .24s var(--op-ease)}

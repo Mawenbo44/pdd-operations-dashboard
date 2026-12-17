@@ -122,23 +122,24 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
 .orbit-shop:nth-child(4n) i{color:#f2e1ff;background:#594177}
 .orbit-shop:hover .store-name{transform:translateY(-2px);color:white}
 .store-name .i{width:14px;color:#a9bfd5;margin-left:auto;transform:rotate(-45deg)}
-.store-total{gap:8px;justify-content:space-between;--tone:#69eac9}
+.store-total{gap:8px;justify-content:space-between;--tone:#69eac9;overflow-wrap:anywhere}
 .decline .store-total{--tone:#ffac90}
-.store-total b{font-size:clamp(18px,1.5vw,34px);font-weight:540;letter-spacing:-.03em;overflow-wrap:anywhere}
+.store-total b{font-size:clamp(18px,1.5vw,34px);font-weight:540;letter-spacing:-.03em}
 .store-total small{display:block;color:var(--tone);font-size:13px}
-.store-total svg{color:var(--tone);width:36%;max-width:138px;min-width:0}
+.store-columns{color:var(--tone);width:36%;max-width:138px;flex:none}
+.store-zero,.store-column:hover{fill:currentColor}
+.store-column{animation:storeRise .54s calc(var(--start,.25s) + var(--slot) * .04s) var(--ease) backwards}
+.orbit-hero.enter .store-columns{--start:.8s}
 #splash{position:fixed;inset:0;z-index:88;pointer-events:none;display:grid;place-items:center;background:radial-gradient(ellipse at center,#142e44,#030914 65%)}
 #splash svg{width:min(92px,20vw);animation:revealMark .62s ease-in-out both}
 .orbit-hero.enter .orbit-camera{animation:approach 1.7s .1s var(--ease) both}
 .orbit-hero.enter .orbit-dock,.orbit-hero.enter .orbit-actions{animation:floatDock .63s .56s var(--ease) backwards}
-.orbit-hero .store-total svg{animation:drawSpark .81s .25s var(--ease) backwards}
-.orbit-hero.enter .store-total svg{animation-delay:.8s}
 .orbit-copy .kpi strong{animation:amountUp .46s .04s var(--ease) backwards}
 .orbit-hero.enter .kpi strong{animation-delay:.32s;animation-duration:.79s}
 @keyframes spaceDrift{to{scale:1.04}}
 @keyframes approach{from{transform:translate(0,20%) scale(.88) rotate(5deg)}to{transform:none}}
 @keyframes amountUp{from{opacity:0;transform:translateY(.24em);clip-path:inset(0 0 100%)}to{opacity:1;transform:none;clip-path:inset(0)}}
-@keyframes drawSpark{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+@keyframes storeRise{from{opacity:0;transform:scaleY(0)}}
 @keyframes revealMark{0%{opacity:.25;transform:scale(.6) rotate(-11deg)}45%{opacity:1;transform:scale(.95)}100%{opacity:0;transform:scale(1.3)}}
 @keyframes floatDock{from{opacity:0;transform:translateY(21px)}to{opacity:1;transform:none}}
 @keyframes pulseLight{from{opacity:.43}to{opacity:1}}
@@ -219,7 +220,10 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
  .store-name i{width:22px;height:22px}
  .store-name .i{width:12px}
  .store-total b{font-size:15px}.store-total small{font-size:11px}
- .store-total svg{width:27%}
+ .store-total{display:grid;grid-template-columns:1fr auto;gap:2px 6px}
+ .store-total>span{display:contents}
+ .store-total b{grid-column:1/-1}
+ .store-columns{width:min(14vw,68px)}
  #view .dock-header h2{font-size:14px}
  .dock-header{gap:8px;padding-bottom:9px}
  .dock-header small{font-size:11px;padding-left:7px}
@@ -233,7 +237,7 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
  .landing #toolbar .picker{flex:1}
  .landing #toolbar #dateBtn{max-width:none}
  .orbit-actions button{font-size:13px}
- .store-total svg,.store-name .i{display:none}
+ .store-name .i{display:none}
 }
 @media(max-width:349px){.landing #header #wordmark{display:none}}
 @media(prefers-reduced-motion:reduce){.orbit-hero *{animation:none!important;transition:none!important}}

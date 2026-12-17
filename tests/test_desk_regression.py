@@ -618,6 +618,80 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(self.posts,[(self.a,'sync')])
         self.assertEqual(self.page.evaluate('window.hungPolls'),3)
 
+    def test_desk_columns_preserve_units_zeros_and_missing_series(self):
+        p = self.page
+        p.emulate_media(reduced_motion='reduce')
+        end = dt.datetime.now(ledger.TZ).date()
+        dates = [str(end - dt.timedelta(days=i)) for i in (5, 4, 3, 2, 1)]
+        self.days = [dict(day=day, income=1234, spend=0, gmv=1200, success=410, adNet=222,
+                          uv=20, pv=50, reportedOrders=3, cash=0, profit=v, profitConfirmed=i!=4)
+                     for i, (day, v) in enumerate(zip(dates, (200, -100, 0, None, 999)))]
+        self.days[1]['income'] = None
+        self.open(f'page=home&shop={self.a}&from={dates[0]}&to={dates[-1]}')
+        slots, tip = p.locator('#chart .plot-day'), p.locator('#tip')
+        self.assertEqual(p.locator('#trend').input_value(), 'gmv,success')
+        p.select_option('#trend', 'income,spend')
+        self.assertEqual(slots.count(), 5)
+        self.assertEqual(slots.nth(1).locator('.plot-bar').count(), 1)
+        self.assertEqual(slots.nth(1).locator('.zero').evaluate('e=>e.style.gridColumnStart'), '2')
+        slots.nth(1).hover()
+        self.assertIn('—', tip.inner_text())
+        self.assertIn('¥0.00', tip.inner_text())
+        for key, labels in [('income,spend', ('¥12.34', '¥0.00')), ('gmv,success', ('¥12.00', '¥4.10')),
+                            ('orders', ('支付单数 3',)), ('uv,pv', ('访客数 UV 20', '浏览量 PV 50')),
+                            ('adNet,spend', ('¥2.22', '¥0.00')), ('cash', ('¥0.00',))]:
+            p.select_option('#trend', key)
+            self.assertEqual(slots.first.locator('.plot-bar').count(), len(labels))
+            for label in labels:
+                self.assertIn(label, slots.first.get_attribute('aria-label'))
+        p.select_option('#trend', 'profit')
+        self.assertEqual(p.locator('.plot-bar').count(), 3)
+        self.assertEqual(slots.nth(2).locator('.zero').count(), 1)
+        pos, neg, zero = p.locator('.plot-bar').evaluate_all(
+            'els=>els.map(e=>{const r=e.getBoundingClientRect();return [r.top,r.bottom,r.height]})')
+        self.assertAlmostEqual(pos[1], neg[0], delta=.1)
+        self.assertAlmostEqual(pos[2], 2 * neg[2], delta=.1)
+        self.assertAlmostEqual(zero[0] + zero[2]/2, neg[0], delta=.1)
+        slots.nth(1).click()
+        self.assertIn('−¥1.00', tip.inner_text())
+        p.locator('#chart').press('End')
+        self.assertIn('—', tip.inner_text())
+        self.assertNotIn('9.99', tip.inner_text())
+        self.assertEqual(self.posts, [])
+
+    def test_desk_columns_many_stores_scroll_and_keyboard_dates(self):
+        p = self.page
+        p.set_viewport_size(dict(width=320, height=750))
+        p.emulate_media(reduced_motion='reduce')
+        today = dt.datetime.now(ledger.TZ).date()
+        dates = [str(today - dt.timedelta(days=i)) for i in reversed(range(90))]
+        self.rows = [dict(id=c*32, label='合成店铺'+c, status='ready') for c in 'abcdefg']
+        self.days = [dict(day=d, income=101) for d in dates]
+        self.open(f'page=compare&from={dates[0]}&to={dates[-1]}')
+        chart = p.locator('#chart')
+        self.assertEqual(chart.locator('.plot-day').count(), 90)
+        self.assertEqual(chart.locator('.plot-bar').count(), 90*6)
+        self.assertTrue(chart.evaluate('e=>e.scrollWidth>e.clientWidth'))
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.assertEqual(chart.locator('.plot-bars').first.evaluate('e=>getComputedStyle(e).animationName'), 'none')
+        for key, day in [('Home', dates[0]), ('End', dates[-1]), ('ArrowLeft', dates[-2])]:
+            chart.press(key)
+            text = p.locator('#tip').inner_text()
+            self.assertIn(day, text)
+            self.assertIn('其余 2 家', text)
+            self.assertIn('¥2.02', text)
+            self.assertTrue(chart.evaluate("""e=>{
+                const slot=e.querySelector('.selected').getBoundingClientRect()
+                return slot.left >= e.querySelector('.plot-scale').getBoundingClientRect().right-1
+                    && slot.right <= e.getBoundingClientRect().right+1
+            }"""))
+        chart.press('Escape')
+        self.assertTrue(p.locator('#tip').is_hidden())
+        p.select_option('#trend', 'gmv')
+        self.assertEqual(chart.locator('.plot-bar').count(), 0)
+        self.assertIn('暂无完整数据', p.locator('.plot-empty').inner_text())
+        self.assertNotRegex(chart.inner_html(), 'NaN|Infinity')
+
     def test_today_estimate_and_unconfirmed_history(self):
         p=self.page
         p.set_viewport_size({'width':390,'height':850})

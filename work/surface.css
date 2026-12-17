@@ -217,8 +217,7 @@ button:active:not(:disabled){scale:.98}
 #chartTotal{display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;margin:5px 0 8px}
 #chartTotal b{font-weight:555;font-size:clamp(26px,3.3vw,54px);letter-spacing:-.05em;line-height:1.16;overflow-wrap:anywhere}
 .period-chart #legend{margin-bottom:7px}
-.period-chart .dotkey{border-radius:0;width:21px;height:3px;vertical-align:middle}
-.period-chart #legend span:nth-child(2) i{mask:repeating-linear-gradient(90deg,black 0 5px,transparent 5px 8px)}
+@media(max-width:650px){.plot-peak{display:none}}
 @media(min-width:1031px){
  .period-chart #legend{justify-content:flex-end;margin-top:-31px}
  .period-chart #chartTotal{max-width:60%}
