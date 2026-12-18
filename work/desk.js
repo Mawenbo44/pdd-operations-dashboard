@@ -1618,8 +1618,9 @@ async function renderPage(){
  const heading=(keys?metrics(keys,a,prev):'')+(state.role==='owner'&&page==='profit'?'<div class="cost-link"><span>按店铺维护 SKU 价格和订单成本</span>'+drill('去成本管理','costs',tab==='costGaps'?'missing':'catalog')+'</div>':'');
  const snapshot=tab==='traffic'?chosen().map(s=>{
   const report=byShop.get(s.id)?.productTraffic;
-  if(!report?.through)return s.label+' 暂无快照';
-  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 件商品，'+report.published+' 条记录披露访客和浏览量'+(report.waiting?'，昨日部分商品数据待补':'')
+  const excluded=report?.adjustments?'，另有 '+report.adjustments+' 个补差价链接不计实物销量':'';
+  if(!report?.through)return s.label+' 暂无实物商品流量快照'+excluded;
+  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 个商品，'+report.published+' 条记录披露访客和浏览量'+excluded+(report.waiting?'，昨日部分商品数据待补':'')
  }).join('。'):'';
  const analysis=analysisTabs.has(tab);
  const panels=analysis?'':['refundTrend','exceptions','refundCash','ordercoupons'].includes(tab)?refundPanels(a):page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;

@@ -1,7 +1,7 @@
 """Shop traffic trends and per-product daily reports from the merchant data center."""
 from contextlib import closing
 import datetime as dt
-import sqlite3
+from pathlib import Path
 import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
@@ -121,11 +121,59 @@ def save(db,mid,gid,items,first,last,*,delayed=False):
     return len(complete)
 
 
+def adjustment_products(db,mid):
+    """A whole product can be excluded only when every sale is a verified monetary unit."""
+    from cost_book import adjustment_sale,adjustment_title
+    from import_conflicts import read
+    if not {'mid','sn','day','sku','goods_id','goods','spec','qty','income'}<={
+            r[1] for r in db.execute('pragma mainshop.table_info(p_sale)')}:return set()
+    if not {'mid','sn','day','sku','gid','spec','qty','received'}<={
+            r[1] for r in db.execute('pragma main.table_info(parts)')}:return set()
+    candidates={str(r[0]) for r in db.execute("""select distinct goods_id from mainshop.p_sale
+        where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,))
+        if str(r[0]).isascii() and str(r[0]).isdigit() and str(r[0]).strip('0')}
+    if not candidates:return set()
+    goods={r[1] for r in db.execute('pragma mainshop.table_info(detail_goods)')}
+    if not {'mall_id','goods_id','goods_name'}<=goods:return set()
+    for gid,name in db.execute('select goods_id,goods_name from mainshop.detail_goods where mall_id=?',(mid,)):
+        if str(gid) in candidates and not adjustment_title(name):candidates.discard(str(gid))
+    conflicts=read(db,mid)['orders']
+    blocked={sn for ids in conflicts.values() for sn in ids}
+    from business_ledger import verified_days
+    now=stamp()
+    closed={d for d,t in verified_days(db,mid,'orders').items() if d<t[:10] and t<=now}
+    sales={}
+    for sn,day,gid,sku,name,spec,qty,income in db.execute("""select sn,day,goods_id,sku,goods,spec,qty,income
+            from mainshop.p_sale where mid=?""",(mid,)):
+        gid=str(gid or '')
+        if gid not in candidates:continue
+        if day not in closed or sn in blocked or not adjustment_sale(sn,sku,gid,name,qty,income) or sn in sales:
+            candidates.discard(gid)
+            if sn in sales:candidates.discard(sales[sn][1])
+            continue
+        sales[sn]=(day,gid,str(sku),str(spec or '').strip(),qty,income)
+    for sn,day,gid,sku,spec,qty,received in db.execute("""select sn,day,gid,sku,spec,qty,received
+            from main.parts where mid=?""",(mid,)):
+        gid=str(gid or '')
+        if gid not in candidates and sn not in sales:continue
+        expected=sales.pop(sn,None)
+        if (not expected or type(qty) is not int or type(received) is not int
+                or expected!=(day,gid,str(sku),str(spec or '').strip(),qty,received)):
+            candidates.discard(gid)
+            if expected:candidates.discard(expected[1])
+    return candidates-{v[1] for v in sales.values()}
+
+
 def catalog(directory,mid):
-    with closing(sqlite3.connect((directory/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
-        return [str(r[0]) for r in db.execute("""select goods_id from detail_goods where mall_id=?
-            union select goods_id from p_sale where mid=? and day>=?""",
-            (mid,mid,str(dt.datetime.now(TZ).date()-dt.timedelta(days=89)))) if str(r[0]).isdigit()]
+    directory=Path(directory)
+    path=(directory/'pdd.db').resolve().as_uri()+'?mode=ro'
+    with closing(connect(directory,True)) as db:
+        db.execute('attach database ? as mainshop',(path,))
+        db.execute('begin')
+        excluded=adjustment_products(db,mid)
+        return sorted({str(r[0]) for r in db.execute("""select goods_id from mainshop.detail_goods where mall_id=?
+            union select goods_id from mainshop.p_sale where mid=? and day>=?""",
+            (mid,mid,str(dt.datetime.now(TZ).date()-dt.timedelta(days=89)))) if str(r[0]).isdigit()}-excluded)
 
 
 def matches_latest(items,last):
@@ -162,7 +210,7 @@ def _mall_rows(cdp,mid,first,last,*,optional):
     return data['rows']
 
 
-def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
+def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,only_products=False):
     from collect_details import resolve_mall_id,post
     now=dt.datetime.now(TZ)
     today=now.date()
@@ -174,7 +222,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
             ready=set(verified_shop_flow(db,mid,today-dt.timedelta(days=89),today-dt.timedelta(days=1)))
         peer_enabled=True
         windows=peer_days=0
-        for offset in (0,30,60):
+        for offset in (() if only_products else (0,30,60)):
             # Never request yesterday's placeholder before the 03:00 publication.
             last=peer_daily.published(now)-dt.timedelta(days=offset)
             first=last-dt.timedelta(days=29)
@@ -225,7 +273,6 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
         if only_peers:return {'windows':windows,'days':peer_days}
         if now.hour<3 or only_shop:return waiting
         ids=catalog(directory,mid)
-        pending=0
         first,last=today-dt.timedelta(days=30),today-dt.timedelta(days=1)
         checked=verified_products(db,mid,last)
         for gid in ids:
@@ -244,11 +291,8 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                     # days. Fill holes only, and keep the latest day pending.
                     overlap=[r for r in items if str(first)<=r['statDate']<str(last)]
                     save(db,mid,gid,overlap,first,last,delayed=True)
-                    pending+=1
                 else:
                     save(db,mid,gid,items,first,last)
-                    if db.execute('select status from product_checks where mid=? and gid=?',(mid,gid)).fetchone()[0]=='partial':
-                        pending+=1
                 time.sleep(.65)
             except Exception:
                 with db:
@@ -257,6 +301,9 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False):
                 mark(directory,mid,'product_traffic','error','商品流量未采全，已保留原始数据。')
                 raise
 
+        # Re-read the saved product days before certifying the catalog. A check
+        # marker by itself cannot prove that all three metrics survived.
+        pending=len(set(ids)-verified_products(db,mid,last))
         if pending:
             mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。')
         else:

@@ -213,6 +213,9 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         adjustments.append([r['day'],r['happened'][11:],r['category'],r['fund'],r['amount'],r['summary']])
     parts=defaultdict(list)
     missing=defaultdict(list)
+    from traffic import adjustment_products
+    adjustments_only=adjustment_products(db,mid)
+    result['adjustmentProducts']=sorted(adjustments_only)
     order_count=Counter();order_lines=Counter();q=Counter();saleqty=Counter()
     for r in rows('parts'):
         parts[r['sn']].append(r)
@@ -634,6 +637,9 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                       '售后商品件数待核' if s in unknown_qty else '按成交日和退款完成日分别汇总'])
         if s in whole_skus:goods[-1][5:]=[None,'含多规格整单退款，金额未分摊到 SKU']
         if d in uncertain:goods[-1][-1]='当日有无法匹配的售后，仅列已匹配记录'
+        if str(gid) in adjustments_only:
+            goods[-1][3:5]=[0,0]
+            goods[-1][-1]='补差价按分计量，不计实物件数。'+goods[-1][-1]
         summary[d,gid].append(goods[-1])
     for (d,gid),lines in summary.items():
         values=[sum(x[i] for x in lines) if all(x[i] is not None for x in lines) else None for i in (3,4,5)]
@@ -643,6 +649,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         products.append([d,gid,*values,'当日有未匹配售后' if d in uncertain else '部分数据待核' if None in values else '已匹配记录汇总'])
         if (d,gid) in cross_products and d not in uncertain:
             products[-1][-1]='含跨商品整单退款，金额未分摊到商品'
+        if str(gid) in adjustments_only:
+            products[-1][-1]='补差价按分计量，不计实物件数。'+products[-1][-1]
     shopflow={}
     product_flow=defaultdict(list)
     from traffic import verified_shop_flow
@@ -658,6 +666,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             else:
                 shopflow[d]=(r['uv'],r['pv'])
         else:
+            if str(gid) in adjustments_only:continue
             sold=saleqty.get((d,gid),0 if complete('orders',d) else None)
             pair=r['published'] and None not in (r['uv'],r['pv']) and 0<=r['uv']<=r['pv']
             actual=r['sold'] if r['published'] and (pair or (r['uv'] is None and r['pv'] is None)) else None

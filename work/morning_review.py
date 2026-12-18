@@ -77,7 +77,14 @@ def run():
                 with closing(DS.connect(folder/'pdd.db')) as db:DS.save_daily(db,mid,rows)
             except Exception:
                 failed=True
-        if trade or shopflow or goods:
+        if goods and not (trade or shopflow):
+            try:
+                resolve_mall_id(cdp,[],mid)
+                traffic.collect(folder,cdp,mid,retry=True,only_products=True)
+            except Exception:
+                ledger.mark(folder,mid,'product_traffic','error','商品流量尚未核实，等待下次复查。')
+                failed=True
+        elif trade or shopflow:
             try:
                 resolve_mall_id(cdp,[],mid)
                 result=traffic.collect(folder,cdp,mid,retry=True,only_shop=not goods)

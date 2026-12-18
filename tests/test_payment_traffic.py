@@ -35,6 +35,92 @@ class PaymentTraffic(unittest.TestCase):
         report=merchant_console.fetch(self.shop.root,1,'测试','decisions',window or (self.a,self.b))
         return next(c for c in report['cards'] if c['id']==8)
 
+    def test_money_only_product_does_not_block_physical_traffic_or_count_as_units(self):
+        import traffic
+        shop=self.shop
+        shop.seed([(1,1),(0,0)])
+        with shop.db,shop.aux:
+            shop.db.execute("update p_sale set goods='补收差价专用商品',qty=120 where mid=1")
+            shop.aux.execute("update parts set qty=120 where mid=1")
+            shop.aux.execute("insert into traffic values(1,?,'1',null,null,null,?)",(self.a,ledger.stamp()))
+            shop.aux.execute("insert into parts(mid,sn,day,gid,sku,qty) values(2,'case-0-0',?,'1','sku',1)",(self.a,))
+            shop.db.execute("insert into detail_goods(mall_id,goods_id,goods_name) values(1,2,'普通商品')")
+        self.flow(self.a,0,'2')
+        self.assertEqual(traffic.catalog(shop.root,1),['2'])
+        report=self.display()
+        self.assertEqual(report['saleTotals'][self.a],(1,120))
+        self.assertEqual(set(self.items),{(self.a,'2')})
+        self.assertEqual(self.items[self.a,'2'][7:9],[0,0])
+        self.assertNotIn('商品支付件数待核',self.daily[self.a][1])
+        for tab in ('products','goods'):
+            item=report['tables'][tab]['rows'][0]
+            self.assertEqual(item[-4],0)
+            self.assertIn('补差价',item[-1])
+        summary=merchant_console.fetch(shop.root,1,'测试','summary')
+        self.assertEqual(summary['productTraffic']['goods'],1)
+        self.assertEqual(summary['productTraffic']['adjustments'],1)
+        self.assertEqual(summary['productTraffic']['lines'],1)
+        self.assertEqual(shop.aux.execute("select count(*) from traffic where gid='1' and sold is null").fetchone()[0],1)
+        self.assertEqual(shop.db.execute("select qty from p_sale where mid=1").fetchone()[0],120)
+
+    def test_supplement_exclusion_requires_unambiguous_product_and_matching_books(self):
+        import traffic
+        shop=self.shop
+        shop.seed([(2,2)])
+        with shop.db,shop.aux:
+            shop.db.execute("update p_sale set goods='补拍差价专用链接',qty=120 where mid=1")
+            shop.aux.execute("update parts set qty=120 where mid=1")
+        def catalog():return traffic.catalog(shop.root,1)
+        self.assertEqual(catalog(),[])
+        for db,change,restore in (
+            (shop.aux,"update source_days set n=1 where source='orders'","update source_days set n=2 where source='orders'"),
+            (shop.aux,"update parts set spec='blue'","update parts set spec='red'"),
+            (shop.db,"update p_sale set goods='实物也可补差价' where sn='case-0-0'",
+                     "update p_sale set goods='补拍差价专用链接'"),
+            (shop.db,"update p_sale set income=119 where sn='case-0-1'","update p_sale set income=120"),
+            (shop.aux,"update parts set qty=121 where sn='case-0-1'","update parts set qty=120"),
+            (shop.aux,"update parts set sku='wrong'","update parts set sku='sku'"),
+            (shop.aux,"update parts set received=119","update parts set received=120"),
+            (shop.db,"insert into detail_goods(mall_id,goods_id,goods_name) values(1,1,'普通商品')",
+                     "delete from detail_goods where mall_id=1 and goods_id=1")):
+            with self.subTest(change=change):
+                with db:db.execute(change)
+                self.assertEqual(catalog(),['1'])
+                with db:db.execute(restore)
+                self.assertEqual(catalog(),[])
+
+    def test_retry_asks_only_for_physical_goods_and_does_not_rewrite_shop_reports(self):
+        import datetime as dt
+        from unittest.mock import patch
+        import traffic
+        shop=self.shop
+        shop.seed([(1,1)])
+        day=str(dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=1))
+        with shop.db,shop.aux:
+            shop.db.execute("update p_sale set goods='补差价专用商品',qty=120 where mid=1")
+            shop.aux.execute("update parts set qty=120 where mid=1")
+            shop.db.execute("insert into detail_goods(mall_id,goods_id,goods_name) values(1,2,'正常商品')")
+            shop.aux.execute("insert into traffic values(1,?,'1',null,null,null,?)",(day,ledger.stamp()))
+            shop.aux.execute("insert into product_checks values(1,'1',?,'partial')",(ledger.stamp(),))
+        self.flow(day,None,uid='',uv=10)
+        def status():
+            return shop.aux.execute("select status from source_state where mid=1 and source='product_traffic'").fetchone()[0]
+        calls=[]
+        def reply(cdp,shop,endpoint,body,validate,*,mid):
+            calls.append(body['goodsId'])
+            return dict(dayGoodsDetailList=[dict(statDate=day,goodsUv=1,goodsPv=2,
+                payOrdrGoodsQty=0 if len(calls)>1 else None)])
+        with (patch('collect_details.post',side_effect=reply),
+              patch('collect_details.resolve_mall_id',return_value=1),patch('traffic.time.sleep'),
+              patch('traffic._mall_rows',side_effect=AssertionError('shop flow cannot be refreshed'))):
+            for expected in ('waiting','ok','ok'):
+                traffic.collect(shop.root,None,1,retry=True,only_products=True)
+                self.assertEqual(status(),expected)
+            self.assertEqual(calls,[2,2])
+            self.assertEqual(shop.aux.execute("select uv from traffic where gid=''").fetchone()[0],10)
+            self.assertIsNone(shop.aux.execute("select sold from traffic where gid='1'").fetchone()[0])
+            self.assertEqual(shop.aux.execute("select sold from traffic where gid='2'").fetchone()[0],0)
+
     def test_83_confirmed_deals_on_a_zero_payment_day_are_not_a_sales_gap(self):
         shop=self.shop
         rows=shop.seed([(83,0),(0,0)],cross=True,save=False)

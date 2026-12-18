@@ -57,6 +57,16 @@ def schema(db):
         memo TEXT,changes TEXT,impact TEXT,undone INTEGER)""")
 
 
+def adjustment_title(title):
+    return bool(re.fullmatch(r'(?:【(?:购买前须联系客服确认|请先联系客服)】)?补(?:收|拍)?差价专用(?:商品|链接)?',
+                             re.sub(r'\s+','',str(title))))
+
+
+def adjustment_sale(sn,sku,gid,title,qty,income):
+    return bool(sn and sku and gid and type(qty) is int and qty>0 and type(income) is int
+                and qty==income and adjustment_title(title))
+
+
 def settings(db,mid):
     import order_bundles
     result={'details':{},'orders':{}}
@@ -73,11 +83,9 @@ def settings(db,mid):
     columns={r[1] for r in db.execute('pragma table_info(p_sale)')}
     if {'mid','sn','sku','day','qty','income','goods','goods_id'}<=columns:
         clock='trade_time' if 'trade_time' in columns else "''"
-        for sn,sku,day,qty,title,gid,when in db.execute(f"""select sn,sku,day,qty,goods,goods_id,{clock}
+        for sn,sku,day,qty,title,gid,when,income in db.execute(f"""select sn,sku,day,qty,goods,goods_id,{clock},income
                 from p_sale where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,)):
-            name=re.sub(r'\s+','',str(title))
-            if (sn and sku and gid and type(qty) is int and re.fullmatch(
-                    r'(?:【(?:购买前须联系客服确认|请先联系客服)】)?补(?:收|拍)?差价专用(?:商品|链接)?',name)):
+            if adjustment_sale(sn,sku,gid,title,qty,income):
                 result.setdefault('supplements',{})[sn]=[str(sku),day,qty,str(gid),str(when or '')]
     return result
 

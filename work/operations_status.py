@@ -120,19 +120,21 @@ def backlog(table,today):
     return summary,dict(fields='成交日 订单号 已过天数 账龄分组 最新订单状态 实收报表¥ 已见回款¥ 待核差额¥ 已退款¥ 退款后参考额¥ 最近复查时间 金额复核 资金核验'.split(),rows=rows)
 
 
-def source_health(folder,mid,summary,now=None):
+def source_health(folder,mid,summary,now=None,*,adjustments=()):
     now=now or dt.datetime.now(TZ)
     stamps=dict(summary['stamps'])
     with closing(connect(folder,True)) as db:
         sources={r['source']:r for r in db.execute('select * from source_state where mid=?',(mid,))}
         if db.execute("select 1 from sqlite_master where name='traffic'").fetchone():
-            current=db.execute("""select min(day),max(day),count(distinct gid),count(*),
+            excluded=set(adjustments)
+            current=[r for r in db.execute("""select gid,min(day),max(day),count(*),
                 sum(case when uv>=0 and pv>=uv and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') then 1 else 0 end)
-                from traffic where mid=? and gid<>'' and day>=? and day<?""",
-                (mid,summary['first'],summary['today'])).fetchone()
-            summary['productTraffic']=dict(first=current[0],through=current[1],goods=current[2],
-                lines=current[3],published=current[4] or 0,waiting=bool('product_traffic' in sources
-                and sources['product_traffic']['status']=='waiting'))
+                from traffic where mid=? and gid<>'' and day>=? and day<? group by gid""",
+                (mid,summary['first'],summary['today'])) if str(r[0]) not in excluded]
+            summary['productTraffic']=dict(first=min((r[1] for r in current),default=None),
+                through=max((r[2] for r in current),default=None),goods=len(current),adjustments=len(excluded),
+                lines=sum(r[3] for r in current),published=sum(r[4] for r in current),
+                waiting=bool('product_traffic' in sources and sources['product_traffic']['status']=='waiting'))
         from traffic import verified_shop_flow
         observed=verified_shop_flow(db,mid,summary['first'],summary['today'])
         stamps['traffic']=max((s for _,s in observed.values()),default=None)
