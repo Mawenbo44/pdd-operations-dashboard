@@ -601,10 +601,11 @@ def enrich(cache,folder,mid,*,sales_db=None):
                                       conflicts=blocked,source_db=sales_db)
         care_cases=list(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)))
         disputes=disputed_refs(db,mid,care_cases,cache=old,sales_db=sales_db)
+        import return_rules
         care=policy(care_cases,
                     parts,matched,reviews(folder,mid),complete,closed_orders,closed_applications,
-                    stages=stages,disputed=disputes,
-                    prior=prior_unshipped(db,sales_db,mid,start,cases,parts))
+                    stages=stages,disputed=disputes,prior=prior_unshipped(db,sales_db,mid,start,cases,parts),
+                    **return_rules.defaults(folder,mid))
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['ref'] not in accrued and r['day'] in complete and r['sn'] not in out['principal_orders']}
         tallies=defaultdict(int)

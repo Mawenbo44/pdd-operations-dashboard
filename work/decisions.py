@@ -123,7 +123,7 @@ def verified_payment(day):
             and day.get('detailOrders')==p['sameDay']+p['priorPaid'])
 
 
-def analyze(info,tables,items,stock,window=None,*,offsets=None):
+def analyze(info,tables,items,stock,window=None,*,offsets=None,supplements=()):
     """One consistent generation, current selection compared with the adjacent equal period."""
     today=dt.date.fromisoformat(info['today'])
     lo,hi=window or parse_window({},today)
@@ -246,14 +246,17 @@ def analyze(info,tables,items,stock,window=None,*,offsets=None):
                     or total(lines,10)!=db[d]['income']):return None
         if any(x[12]=='成交估算' or not x[2] or not x[3] or not x[6] for x in selected):return None
         if total(selected,10)!=value('income',period):return None
-        return selected
+        # Check gross receipts before selecting physical packs for demand and unit comparisons.
+        return [r for r in selected if r[1] not in supplements]
     selected,prior=itemset(current),itemset(previous)
     key=lambda x:(x[2],x[3])
     def label(row):
         return f'{str(row[4])[:18]} · {row[5] or row[3]}'
     if selected is not None:
         if not selected:
-            for num in (4,6,12):few(num,'本期已核成交为 0 笔，没有可比较的订单。')
+            note='本期只有补差价订单，没有可比较的实物商品。' if any(
+                r[1] in supplements and r[0] in current for r in items) else '本期已核成交为 0 笔，没有可比较的订单。'
+            for num in (4,6,12):few(num,note)
         else:
             sku=groups(selected,key)
             missing=[x for x in selected if x[11] is None]

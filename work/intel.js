@@ -260,7 +260,7 @@
     </div>`;
     const ranges=items(c.ranges).map(r=>`<tr><td>${esc(period(r))}</td><td>${num(r.days)}</td><td>${num(r.units)}</td></tr>`).join('');
     const dates=c.first&&c.last?' · '+c.first+' 至 '+c.last:'';
-    return details('本店成交样本 · '+num(c.days,' 个已核日')+dates,body+(ranges?table(['连续区间','已核天数','成交件数'],ranges):''));
+    return details('本店成交样本 · '+num(c.days,' 天成交明细完整')+dates,body+(ranges?table(['连续区间','成交明细完整天数','成交件数'],ranges):''));
   }
   function windowTable(rows,groups=false){
     const content=rows.map(w=>`<tr>

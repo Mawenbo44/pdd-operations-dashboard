@@ -157,8 +157,13 @@ def template(book,mid,selection=None):
             band=group%2
             ref=3+band
             for r in rows:
-                write(i,(r['sku'],r['name'],r['spec'],'','',str(mid),r.get('goods_id',''),r.get('first') or ''),
-                      (ref,ref,ref,5,6,ref,ref,7+band))
+                spec=r['spec']
+                edit=(5,6)
+                if r.get('supplement'):
+                    spec='补差价按分计价，D、E 列留空。请在成本页单独选择成本计法。'+(spec or '')
+                    edit=(ref,ref)
+                write(i,(r['sku'],r['name'],spec,'','',str(mid),r.get('goods_id',''),r.get('first') or ''),
+                      (ref,ref,ref,*edit,ref,ref,7+band))
                 i+=1
         out.append('</sheetData>')
         if products:

@@ -556,6 +556,9 @@ def build(folder,mid,label):
         if report['first']<=r[0]<=report['last']])
     signatures=care.get('signatures',{})
     tables['care']['signatures']={r[1]:signatures[r[1]] for r in tables['care']['rows'] if r[1] in signatures}
+    tables['care']['zeroReturns']=care.get('zeroReturns') is True
+    tables['care']['zeroReships']=care.get('zeroReships') is True
+    tables['care']['defaulted']=sorted(set(care.get('defaulted',())).intersection(tables['care']['signatures']))
     tables['expenses']=expense_table(tables['cash']['rows'],days,inc)
     # expense_table populates the two posting-date totals for this comparison.
     for day in days:
@@ -749,8 +752,8 @@ def item_tables(folder,mid,tables,data):
         paid=(-sum(tx[4] for tx in service) if unique and sn not in pending_compensation and all(type(tx[4]) is int and tx[4]<0
                and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
         pending=paid is None or any('待核' in r[9] or '重新核对' in r[9]
-                or (r[3] in ('退货待核','补寄') and type(r[8]) is not int)
-                or (r[3]=='退货待核' and type(r[7]) is not int) for r in claims)
+                or (r[3] in ('退货待核','退货或取回','补寄') and type(r[8]) is not int)
+                or (r[3] in ('退货待核','退货或取回') and type(r[7]) is not int) for r in claims)
         net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
         reason=(SALE_CONFLICT if sn in disputed else '多商品分摊待核' if not unique else
                 '发货前退款履约凭据待核' if sn in pending_cost else
@@ -763,6 +766,10 @@ def item_tables(folder,mid,tables,data):
                 '缺商品成本' if cost is None else '退券按整单扣一次' if sn in coupons else
                 '含当日补偿预估' if any(flows.get(tx[0],{}).get('provisional') for tx in service) else
                 '已核关联扣账' if claims or service else '无已知退款')
+        if sn in rates.supplements:
+            reason+=' · 补差价按分计量'
+            if cost is not None and not waived and rates.orders.get(sn,{}).get('charge')=='once':
+                reason+='，本 SKU 一次性成本计入此单'
         income=x[8] if unique and sn not in disputed else None
         deduction=offset if offset else (principal+coupon if type(principal) is int and type(coupon) is int else None)
         margin=(income-cost-deduction-net if all(type(v) is int for v in
@@ -772,7 +779,10 @@ def item_tables(folder,mid,tables,data):
             income,cost,x[9],x[10],principal,coupon,net,reason,paid,margin,offset])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
-    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥ 应收冲减¥',orderRows),
+    items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥ 应收冲减¥',orderRows)
+    if rates.supplements:
+        items['supplements']=sorted(r[1] for r in orderRows if r[1] in rates.supplements)
+    return dict(items=items,
                 components=table('成交日 订单号 商品ID SKU 商品名称 规格 件数',components),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
                 catalog=table('商品ID 商品名称',list(names.items())))
@@ -791,7 +801,9 @@ def fingerprint(folder):
             stat=path.stat()
             return stat.st_mtime_ns,stat.st_size
         except FileNotFoundError:return None
-    return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files))
+    return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files),
+            signature(folder/(aftercare.DB+'-wal')),signature(folder.parent/'registry.db'),
+            signature(folder.parent/'registry.db-wal'))
 
 
 def fetch(folder,mid,label,section,window=None,*,question=''):
@@ -824,9 +836,13 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                 stock=decisions.stock_table(folder,mid)
                 if section=='decisions':
                     import operator_analysis
-                    analysis=decisions.analyze(info,tables,extra['items']['rows'],stock['rows'],window,
-                                               offsets=data['verifiedOffsets'])
-                    operator_analysis.extend(analysis,folder,int(mid),info,extra['items']['rows'],stock['rows'],question)
+                    items=extra['items']['rows']
+                    supplements=set(extra['items'].get('supplements',()))
+                    excluded={(r[2],r[3]) for r in items if r[1] in supplements}
+                    goods=[r for r in stock['rows'] if (r[1],r[2]) not in excluded]
+                    analysis=decisions.analyze(info,tables,items,goods,window,
+                                               offsets=data['verifiedOffsets'],supplements=supplements)
+                    operator_analysis.extend(analysis,folder,int(mid),info,items,goods,question,supplements=supplements)
             if fingerprint(folder)!=sig:
                 if attempt<2:time.sleep(.12*(attempt+1))
                 continue

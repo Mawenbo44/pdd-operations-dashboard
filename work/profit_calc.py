@@ -10,10 +10,11 @@ from payment_reconciliation import accounting_matches as payment_matches
 TZ = dt.timezone(dt.timedelta(hours=8))
 ORDER_COST_GAP='多规格订单需补整单实际成本'
 SKU_COST_GAP='SKU 成本或件数待核'
+SUPPLEMENT_COST_GAP='补差价 SKU 成本计法待确认'
 
 
 def cost_gap(reason):
-    return reason in (ORDER_COST_GAP,SKU_COST_GAP) or reason.endswith('件缺成本')
+    return reason in (ORDER_COST_GAP,SKU_COST_GAP,SUPPLEMENT_COST_GAP) or reason.endswith('件缺成本')
 
 
 def cents(value, *, signed=False):
@@ -123,7 +124,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append('商家实收待核')
     from aftercare import no_fulfilment
     cost = missing = unmatched = 0
-    need_total=False
+    need_total=need_supplement=False
     exempt=(inc or {}).get('exempt',{})
     for row in sales:
         if no_fulfilment(exempt,row['sn'],day,row['income'],row['qty']):continue
@@ -142,7 +143,9 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
             unmatched += 1
             continue
         amount = costs.resolve(row['sn'],sku,day,qty)
-        if amount is None:
+        if amount is None and str(sku) in costs.money_skus:
+            need_supplement=True
+        elif amount is None:
             missing += qty
         else:
             cost += amount
@@ -151,7 +154,8 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     if missing:
         gaps.append(f'{missing} 件缺成本')
     if need_total:gaps.append(ORDER_COST_GAP)
-    if need_total or missing or unmatched or not all(orders) or len(orders)!=len(sales):
+    if need_supplement:gaps.append(SUPPLEMENT_COST_GAP)
+    if need_total or need_supplement or missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
     if (inc or {}).get('fulfilmentGap'):
         cost=None

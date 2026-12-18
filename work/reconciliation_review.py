@@ -1,6 +1,6 @@
 """One shop, one source snapshot. Explanations never create balancing entries."""
 from collections import Counter, defaultdict
-from profit_calc import ORDER_COST_GAP
+from profit_calc import ORDER_COST_GAP, SUPPLEMENT_COST_GAP
 from contextlib import closing
 import datetime as dt
 from pathlib import Path
@@ -93,6 +93,7 @@ def details(days,tables,today,products):
     pending={r[1]:r for r in lines('pending')}
     managed={r[0] for r in lines('adproducts') if r[3]=='全店托管' and r[4] is None}
     costs=Counter(r[0] for r in lines('care') if '待核' in r[9] or '重新核对' in r[9])
+    reships=Counter(r[0] for r in lines('care') if r[3]=='补寄' and r[9]=='补寄日期与额外成本待核')
     unknown=defaultdict(list)
     for r in lines('cash'):
         if r[3].startswith(('未分类','服务消费')):unknown[r[0]].append(r)
@@ -195,11 +196,16 @@ def details(days,tables,today,products):
                 '未分商品 '+money(day['unassigned']),'店铺只扣一次。不要按销量摊到单品。')
         elif day.get('adStatus') in ('商品汇总有差异','商品明细待补','推广效果待补'):
             add(d,'推广','缺资料',day['adStatus'],'总额已核','补充分商品推广报表再看归因。')
-        gaps=[g for g in day.get('gaps',[]) if '件缺成本' in g or 'SKU 成本' in g]
+        gaps=[g for g in day.get('gaps',[]) if g!=SUPPLEMENT_COST_GAP and ('件缺成本' in g or 'SKU 成本' in g)]
         if gaps:add(d,'成本','缺资料','、'.join(gaps),'利润待核','按成交日补充有效的 SKU 成本。')
+        if SUPPLEMENT_COST_GAP in day.get('gaps',[]):
+            add(d,'成本','缺资料',SUPPLEMENT_COST_GAP,'利润待核','在成本管理中选择补差价计法。平台件数代表分，不按实物件数计成本。')
         if ORDER_COST_GAP in day.get('gaps',[]):
             add(d,'成本','缺资料',ORDER_COST_GAP,'利润待核','在成本管理的订单成本中填写实际整单总额。')
-        if costs[d]:
+        if reships[d] and reships[d]==costs[d]:
+            add(d,'售后成本','缺资料','补寄日期与额外成本待核。',f'{reships[d]} 笔',
+                '登记补寄日和实际新增的商品、包装与运费，无新增费用填零。')
+        elif costs[d]:
             add(d,'售后成本','缺资料','退货回收价值或售后额外成本未核实。',f'{costs[d]} 笔',
                 '核对退货入库、补寄及运费，避免重复扣款。')
     for (d,reason,state),group in sorted(delays.items()):

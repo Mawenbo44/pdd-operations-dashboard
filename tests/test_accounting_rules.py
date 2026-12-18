@@ -65,6 +65,14 @@ class DailyPolicy(unittest.TestCase):
                          {('collect','payment'),('owner','cost'),('owner','care')})
         self.assertIn('13',row['profitPendingReason'])
 
+    def test_payment_progress_checks_its_own_evidence_even_if_profit_already_has_a_cost_gap(self):
+        row=self.sample()
+        row.update(profit=None,cost=None,gaps=['SKU 成本或件数待核'])
+        self.assertEqual(self.check(row)['paymentBasis'],'discount')
+        row['payment']['paidAmount']+=1
+        self.assertEqual(self.check(row)['paymentBasis'],'unverified')
+        self.assertFalse(row['profitConfirmed'])
+
     def test_balance_only_when_every_non_cost_input_is_proved(self):
         sample=self.sample()
         sample.update(cost=None,profit=None,beforeCost=720,gaps=['2 件缺成本'],missingCostOrders=1)

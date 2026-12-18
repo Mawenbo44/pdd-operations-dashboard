@@ -217,7 +217,7 @@ function metrics(keys,cur,prev){
   const [name,ic,type,page,unit]=measures[k],v=partial?scope.subtotal:cur[k],prior=partial?null:prev[k],fg=palette[i%palette.length];
   const label=partial?'已确认利润小计':missing&&scope.total>1?'区间经营利润':name;
   let change='上期暂无数据',direction='';
-  if(partial)change=`已核 ${scope.verified.length}/${scope.total} ${scope.unit} · ${scope.pending.length} ${scope.unit}待核算`;
+  if(partial)change=`已计入 ${scope.verified.length}/${scope.total} ${scope.unit} · ${scope.pending.length} ${scope.unit}待核算`;
   else if(missing&&scope.costDays)change=scope.missingOrders?fmt(scope.missingOrders)+' 单缺成本 · 查看详情':scope.costDays+' '+scope.unit+'缺成本';
   else if(missing&&scope.onlyReversed)change='仅有退款或费用的日期已核';
   else if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
@@ -471,6 +471,28 @@ function refundTimingPanel(a){
  return panel(title,'<div class="dual">'+details+'</div>'+note('笔数按资金流水统计。本期内完成且扣账的退款不重复计算。'),status)
 }
 // Keep this display-only subtotal separate from whole-period totals, trends and exports.
+function profitReasons(pending){
+ const buckets=new Map();
+ for(const {row} of pending){
+  const stops=row?.accounting?.stops||[];
+  const tags=new Set();
+  for(const {domain,reason} of stops){
+   if(domain==='care'){
+    if(reason?.includes('补寄'))tags.add('补寄日期或成本');
+    if(reason?.includes('回收价值')||reason?.includes('退货'))tags.add('退货收支');
+    if(!/补寄|回收价值|退货/.test(reason||''))tags.add('售后成本')
+   }else{
+    tags.add(({cost:'商品成本',orderCost:'整单成本',ads:'推广费用',payment:'支付数据',
+     deal:'成交明细',cash:'资金流水',refund:'退款凭据',profit:'利润明细'})[domain]||'其他资料')
+   }
+  }
+  if(!tags.size)tags.add(row?'核算资料':'当日报表');
+  const rank=['商品成本','整单成本','退货收支','补寄日期或成本'];
+  const label=[...rank.filter(k=>tags.has(k)),...[...tags].filter(k=>!rank.includes(k)).sort()].join('和');
+  buckets.set(label,1+(buckets.get(label)||0))
+ }
+ return [...buckets].sort((a,b)=>b[1]-a[1])
+}
 function profitScope(){
  const verified=[],pending=[],shops=chosen(),range=period(),now=today();
  let open=0;
@@ -491,8 +513,12 @@ function profitScope(){
  const missingOrders=sum(need.map(x=>x.row.missingCostOrders));
  const onlyReversed=!!pending.length&&verified.length>0&&verified.every(({row:r})=>
   r.cost===0&&Number.isSafeInteger(r.detailOrders)&&r.detailOrders>=0&&(r.detailOrders===0||r.detailOrders===r.exemptOrders));
- return {verified,pending,open,subtotal:Number.isSafeInteger(subtotal)?subtotal:null,
-  costDays:need.length,missingOrders,onlyReversed,total:verified.length+pending.length,unit:shops.length===1?'天':'个店铺日'}
+ const closed=[...verified,...pending];
+ const payments=closed.some(({row})=>row?.accounting?.paymentBasis==='legacy'||row&&!row.accounting?.paymentBasis)
+  ?null:closed.filter(({row})=>row?.available?.paymentProof===true&&
+   ['direct','discount','settlement'].includes(row.accounting?.paymentBasis)).length;
+ return {verified,pending,open,payments,reasons:profitReasons(pending),subtotal:Number.isSafeInteger(subtotal)?subtotal:null,
+  costDays:need.length,missingOrders,onlyReversed,total:verified.length+pending.length,unit:shops.length===1?'天':'条店铺日报'}
 }
 function reviewAction(reason){
  if(/退款|退券|售后|发货|扣回/.test(reason))return ['查看退款','returns','exceptions'];
@@ -520,7 +546,12 @@ function accountingGuide(scope){
 }
 function profitReview(scope){
  const {verified,pending,open,subtotal,total,unit}=scope;
- const title='利润核对 · '+verified.length+' / '+total+' '+unit+'已核';
+ const title='利润核算进度';
+ const paymentText=scope.payments===null?'部分历史报表未区分支付和成交':`支付与成交已核实 ${scope.payments}/${total} ${unit}`;
+ const progress=total?`<div class="profit-progress"><span>${paymentText}</span><span>计入利润 ${verified.length}/${total} ${unit}</span></div>`:'';
+ const grouped=scope.reasons.map(([reason,n])=>`<li>${esc(reason)} ${n} ${unit}</li>`).join('');
+ const explanation=total&&pending.length?note((unit==='天'?'':'每家店每天计一条日报。')+
+   '只有实收、商品成本、退款、推广和其他费用都确认后，才计入利润。未计入的日期不按零利润算。'):'';
  const notes=open?'今天尚未结账，今日数据仅供估算。':'';
  const list=pending.slice().sort((a,b)=>b.day.localeCompare(a.day)).map(({day,shop,row,reasons})=>{
   const actions=new Map();
@@ -564,10 +595,10 @@ function profitReview(scope){
  const needed=scope.costDays?'<div class="cost-link"><span>'+scope.costDays+' '+unit+'共 '+fmt(scope.missingOrders)+
   ' 单缺少商品成本，未按零成本计算。</span>'+action+'</div>':'';
  const context=(why.length?note(why.join('。')+'。'):'')+needed;
- const partial=(list.length||open)&&ok(subtotal)?`<details class="verified-days"><summary>${kind} ${money(subtotal)} · 查看已核明细</summary>`+
+ const partial=(list.length||open)&&ok(subtotal)?`<details class="verified-days"><summary>${kind} ${money(subtotal)} · 查看计入的日期</summary>`+
   verified.map(({day,shop,row})=>`<a href="${esc(href('profit','profits',{ids:[shop.id],lo:day,hi:day}))}#report"><span>${esc(shop.label)} · ${esc(day)}</span><strong>${money(row.profit)}</strong></a>`).join('')+'</details>':'';
- return `<section id="profitReview" class="panel owner-review"><h2>${open&&!total?'今日利润仅供估算':title}</h2>`+context+partial+
-  (list.length?`<h3>待核原因 · ${list.length} ${unit}</h3>`+note(notes+'待核日期不计为零，补齐后再确认整段利润。')+list.slice(0,2).join('')+rest:
+ return `<section id="profitReview" class="panel owner-review"><h2>${open&&!total?'今日利润仅供估算':title}</h2>`+progress+explanation+context+partial+
+  (list.length?`<h3>未计入利润 · ${list.length} ${unit}</h3><ul class="profit-reasons">${grouped}</ul>`+(notes?note(notes):'')+list.slice(0,2).join('')+rest:
    note(notes+'经营利润 = 订单实收 − 商品成本 − 核算退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。'))+accountingGuide(scope)+'</section>'
 }
 
@@ -789,19 +820,22 @@ function purposeForm(item){
 }
 function reviewForm(item){
  const [,day,ref,,mode,,,,recovery,extra]=item.cells,revision=item.revision;
- if(state.role!=='owner'||!['退货待核','补寄'].includes(mode))return;
+ if(state.role!=='owner'||!item.signature||!['退货待核','退货或取回','补寄'].includes(mode))return;
  const replacement=mode==='补寄';
- const note=replacement?'填写实际补寄日和另行发生的商品、快递与包装费用。':'确认退回商品的实际可回收价值，无法回收请填 0。';
+ const auto=replacement?item.zeroReships:item.zeroReturns;
+ const rule=replacement?'补寄新增成本为 0 元':'回收价值和账单外支出均为 0 元';
+ const note=(auto?'未单独登记时，默认'+rule+'。有例外时，':'')+(replacement?
+  '填写实际补寄日和另行发生的商品、快递与包装费用。':'填写退回商品的实际可回收价值和额外费用。');
  const form=document.createElement('form');form.className='review';
  form.innerHTML='<h3>核对售后成本</h3><p>'+note+'只记录未在平台账单中扣过的费用。金额单位为元。</p>'+
   '<label>实际核算日<input type="date" name="day" required></label>'+
   (replacement?'':'<label>回收价值<input type="number" name="recovery" min="0" max="1000000" step="0.01" required></label>')+
   '<label>额外成本<input type="number" name="extra" min="0" max="1000000" step="0.01" required></label>'+
   '<label>核对备注<input name="memo" maxlength="100" placeholder="可选，请勿填写个人信息"></label>'+
-  '<div class="row">'+(ok(extra)?'<button type="button" class="text">撤销登记</button>':'<span></span>')+
+  '<div class="row">'+(ok(extra)&&!item.defaulted&&revision>0?'<button type="button" class="text">撤销登记</button>':'<span></span>')+
   '<button type="submit" class="primary">保存核算</button></div><p role="alert" class="loss"></p>';
  const el=form.elements;
- el.day.value=replacement&&!ok(extra)?'':day;el.day.max=today();
+ el.day.value=replacement&&(!ok(extra)||item.defaulted)?'':day;el.day.max=today();
  if(!replacement&&ok(recovery))el.recovery.value=(recovery/100).toFixed(2);
  if(ok(extra))el.extra.value=(extra/100).toFixed(2);
  el.memo.value=item.cells[11]||'';
@@ -810,13 +844,13 @@ function reviewForm(item){
   try{
    const body={action,ref,revision,signature:item.signature,day:el.day.value,memo:el.memo.value,extra:Math.round(Number(el.extra.value)*100),recovery:replacement?0:Math.round(Number(el.recovery.value)*100)};
    await request('/shop/'+item.shop+'/desk/care',body);
-   $('dialog').close();await load();toast(action==='undo'?'登记已撤销，恢复为待核':'核算已更新，原始账单保持不变')
+   $('dialog').close();await load();toast(action==='undo'?(auto?'已恢复默认金额，'+rule:'登记已撤销，恢复为待核'):'核算已更新，原始账单保持不变')
   }catch(e){form.querySelector('[role=alert]').textContent=e.message}
   finally{for(const b of form.querySelectorAll('button'))b.disabled=false}
  }
  form.onsubmit=e=>{e.preventDefault();post('post')};
  const undo=form.querySelector('[type=button]');
- if(undo)undo.onclick=()=>{if(confirm('撤销这次核算并恢复为待核？'))post('undo')};
+ if(undo)undo.onclick=()=>{if(confirm(auto?'撤销单独登记，恢复默认规则（'+rule+'）？':'撤销这次核算并恢复为待核？'))post('undo')};
  $('details').append(form)
 }
 function downloadCsv(title,output){
@@ -1054,11 +1088,16 @@ const dailyViews={
 const fullSet=new Set(['top','variants','goods','products','orderMargin','costGaps','causes','skuReturns','items','campaigns','adproducts','economics','traffic']);
 function fullRows(d,k,daily){
  const active=d.items.rows.filter(r=>between(r[0])),returns=d.returns.rows;
+ const supplements=new Set(d.items.supplements||[]);
+ function physicalUnits(rows){
+  const goods=rows.filter(r=>!supplements.has(r[1]));
+  return goods.length?add(goods,6):null
+ }
  const success=returns.filter(r=>r[10]==='退款成功'&&r[16]);
  const accrued=r=>Number.isSafeInteger(r[20])&&r[20]>0&&r[14]===null&&r[15]===null?r[20]:0;
  const orderMargin=r=>r.length>19?r[19]:[10,11,14,15,16].every(j=>ok(r[j]))?r[10]-r[14]-r[15]-r[16]-r[11]:null;
  const names=new Map(d.catalog.rows);
- if(k==='items')return {fields:d.items.fields,rows:active};
+ if(k==='items')return {fields:d.items.fields,rows:active.map(r=>supplements.has(r[1])?r.map((value,i)=>i===6?value+' 分':value):r)};
  if(['traffic','goods','products'].includes(k))return {fields:['日期','商品ID','商品名称',...d[k].fields.slice(2).map((label,i)=>k==='traffic'&&i===4?'成交日差异':label)],rows:d[k].rows.filter(r=>between(r[0])).map(r=>[r[0],r[1],names.get(String(r[1])),...r.slice(2)])};
  if(k==='campaigns')return {fields:[...d.campaigns.fields,'归因投产倍'],rows:d.campaigns.rows.filter(r=>between(r[0])).map(r=>[...r,ratio(r[5],r[4])])};
  const group=(rows,key)=>{const m=new Map();for(const r of rows){const id=key(r);if(!m.has(id))m.set(id,[]);m.get(id).push(r)}return m};
@@ -1115,7 +1154,7 @@ function fullRows(d,k,daily){
  }
  const perOrder=group(success,r=>r[2]),costs=active.filter(r=>!ok(r[11]));
  if(k==='costGaps')return {fields:['SKU','商品','规格','涉及件数','订单数','首单日期','最近成交日'],rows:[...group(costs,r=>JSON.stringify([r[2],r[3],r[5],r[3]?'':r[1]]))].map(([_,v])=>{
-  const dates=v.map(r=>r[0]).sort();return [v[0][3]||(v[0][4]?.startsWith('整单 · ')||v[0][5]?.startsWith('整单 · ')?'整单 '+v[0][1]:'待补充'),v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
+  const dates=v.map(r=>r[0]).sort();return [v[0][3]||(v[0][4]?.startsWith('整单 · ')||v[0][5]?.startsWith('整单 · ')?'整单 '+v[0][1]:'待补充'),v[0][4],supplements.has(v[0][1])?'补差价，请选择成本计法':v[0][5],physicalUnits(v),v.length,dates[0],dates.at(-1)]
  }).sort((a,b)=>b[3]-a[3])};
  if(k==='orderMargin')return {fields:['成交日','订单号','商品','订单实收¥','已关联退款扣账¥','退券¥','售后净成本¥','商品成本¥','商品毛利¥','核算说明','其中售后补偿¥','应收冲减¥'],
   rows:active.map(r=>[r[0],r[1],r[4],r[10],r[14],r[15],r[16],r[11],orderMargin(r),r[17],r[18],accrued(r)||null])};
@@ -1126,7 +1165,7 @@ function fullRows(d,k,daily){
   const posted=rows.filter(x=>!accrued(x));
   const charged=add(posted,14),coupon=add(posted,15),extra=add(rows,16),received=add(rows,10),cost=add(rows,11),claims=new Set(refunds.map(x=>x[2])).size;
   const margin=sum(rows.map(orderMargin));
-  result.push([r[2]||r[4]?.startsWith('整单 · ')?r[4]:'商品待核',r[2],...(k==='top'?[]:[r[3],r[5]]),add(rows,6),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,sum(rows.map(accrued)),margin])
+  result.push([r[2]||r[4]?.startsWith('整单 · ')?r[4]:'商品待核',r[2],...(k==='top'?[]:[r[3],r[5]]),physicalUnits(rows),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,sum(rows.map(accrued)),margin])
  }
  return {fields:['商品名称','商品ID',...(k==='top'?[]:['SKU','规格']),'成交件数','订单数','订单实收¥','关联退款单数','退款率%','已核退款扣账¥','退券¥','售后净成本¥','成本¥','应收冲减¥','商品毛利¥'],rows:result.sort((a,b)=>(b.at(-9)??-1)-(a.at(-9)??-1))}
 }
@@ -1134,7 +1173,7 @@ async function tableFor(shop,key){
  const a=byShop.get(shop.id);
  if(!a)throw Error('部分店铺数据未能读取，请刷新后重试');
  const daily=a.days.filter(x=>between(x.day)).map(profitView);
- let f,rows,reviews,signatures,coverage,evidence;
+ let f,rows,reviews,signatures,coverage,evidence,defaulted,zeroReturns,zeroReships;
  if(dailyViews[key]){
   const [labels,keys]=dailyViews[key];f=columns(labels);
   rows=daily.map(d=>{const x={...d,adROI:ratio(d.adRevenue,d.spend),netROI:ratio(d.adNet,d.spend),ctr:ratio(d.clicks,d.views),adStatus:d.adStatus||'待补采',aov:ratio(d.gmv,d.reportedOrders),convert:ratio(d.buyers,d.uv),reason:d.gaps.join('、')||(!ok(d.profit)?'待核算':d.estimated?'含预估':'已核算')};return keys.split(' ').map(k=>k.startsWith('payment.')?x.payment?.[k.slice(8)]:x[k])})
@@ -1182,12 +1221,13 @@ async function tableFor(shop,key){
    const raw=await detail(shop,['charges','refundCash'].includes(key)?'cash':key);
    if(key==='returns'&&(!a.snapshot||a.snapshot!==raw.snapshot))throw Error('售后明细与汇总版本不同，请刷新后再核对。');
    reviews=raw.serviceReviews;signatures=raw.signatures;coverage=raw.coverage;
+   if(key==='care'){defaulted=new Set(raw.defaulted||[]);zeroReturns=raw.zeroReturns===true;zeroReships=raw.zeroReships===true}
    tab={fields:raw.fields,rows:raw.rows.filter(x=>(['history','aging','sources','stock'].includes(key)||between(key==='returns'&&x[10]==='退款成功'?x[16]||x[0]:x[0]))&&(key!=='refundCash'||['订单退款','退款退券','售后补偿','申诉补回'].includes(x[3]))&&(key!=='charges'||!['订单回款','优惠券补贴','订单退款'].includes(x[3])&&x[4]!==0))}
   }
   f=tab.fields.map(k=>k.endsWith('%')?col(k.slice(0,-1),'percent'):k.endsWith('倍')?col(k,'roi'):col(k));rows=tab.rows
  }
  const index=f.findIndex(c=>c.t==='订单号');
- if(key==='care')return {f:f.slice(0,-1),rows:rows.map(cells=>({shop:shop.id,order:cells[index],cells:[shop.label,...cells.slice(0,-1)],revision:cells.at(-1),signature:signatures?.[cells[1]]}))};
+ if(key==='care')return {f:f.slice(0,-1),rows:rows.map(cells=>({shop:shop.id,order:cells[index],cells:[shop.label,...cells.slice(0,-1)],zeroReturns,zeroReships,defaulted:defaulted?.has(cells[1]),revision:cells.at(-1),signature:signatures?.[cells[1]]}))};
  if(key==='causes'){
   f.push(col('本店成功退款笔数占比','percent'),col('上期同原因笔数'),col('高频 SKU'),col('建议核对','text'));
   return {f,evidence,rows:rows.map(cells=>{
@@ -1251,7 +1291,7 @@ function dayBanner(a){
  if(gaps.length){
   const {day,reasons}=gaps[0];
   const headline=gaps.length===1?day.slice(5)+' 利润待核 · '+reasons[0]+(reasons.length>1?'，另有 '+(reasons.length-1)+' 项':''):
-   gaps.length+' '+a.profitScope.unit+'利润待核，展开明细可按日期和店铺核对。';
+   gaps.length+' '+a.profitScope.unit+'尚未计入利润，'+(a.profitScope.reasons.length===1?'涉及'+a.profitScope.reasons[0][0]+'。':'下方已按原因归类。');
   $('info').innerHTML=`<div class="banner">${icon('alert')}<span>${esc(headline)}</span><button class="text" id="seeProfitGaps">查看原因${icon('right')}</button></div>`;
   $('seeProfitGaps').onclick=()=>$('profitReview')?.scrollIntoView({block:'start'})
  }else{

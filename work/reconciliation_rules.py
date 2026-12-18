@@ -199,9 +199,17 @@ def certify(row,today):
             precise=next((s['reason'] for s in stops if s['domain']=='payment'),None)
             if precise:reason=reason.replace('支付与成交凭据待核',precise)
     p=row.get('payment') or {}
-    basis=('discount' if p.get('marketingDiscount') else 'direct') if p.get('verified') else (
-        'settlement' if p.get('settlementVerified') and _paid(row,p) else
-        'legacy' if reason is None else 'unverified')
+    # A different gap (such as costs) may have stopped profit certification
+    # before the payment proof was checked. Do not reuse an upstream flag.
+    a=row.get('available') or {}
+    basis='unverified'
+    if (a.get('paymentProof') and a.get('trade') and a.get('orders') and not a.get('dealConflict')
+            and not row.get('incomeEstimated') and row.get('orders')==row.get('reportedOrders')
+            and all(type(row.get(k)) is int for k in ('gmv','reportedOrders','detailOrders','income'))
+            and _paid(row,p)):
+        basis='settlement' if p.get('settlementVerified') else 'discount' if p.get('marketingDiscount') else 'direct'
+    elif reason is None and not a.get('paymentProof'):
+        basis='legacy'
     state='verified' if reason is None else 'open' if row['day']>=today else 'blocked'
     row.update(profitConfirmed=reason is None,profitPendingReason=reason,
                accounting=dict(state=state,paymentBasis=basis,stops=stops))

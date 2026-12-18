@@ -30,6 +30,21 @@ class OperatingTests(unittest.TestCase):
         result=dec.analyze(self.info,self.tabs,self.items,self.stock)
         return op.extend(result,self.folder,1,self.info,self.items,self.stock,q)
 
+    def test_money_quantities_are_verified_but_never_used_as_pack_sizes(self):
+        for row in self.items:row[6]=row[10]
+        supplements={r[1] for r in self.items}
+        report=dec.analyze(self.info,self.tabs,self.items,[],supplements=supplements)
+        report=op.extend(report,self.folder,1,self.info,self.items,[],supplements=supplements)
+        self.assertEqual(report['totals']['current']['income'],7420000)
+        card=next(r for r in report['cards'] if r['id']==4)
+        self.assertIn('只有补差价订单',card['fact'])
+        self.assertNotIn('receiptBridge',card)
+        days={r['day']:r for r in self.info['days']}
+        self.items[0][10]+=1
+        rows,good=op.proven(self.items,days,supplements)
+        self.assertFalse(rows)
+        self.assertEqual(len(good),13)
+
     def save(self,operation,role='owner',**values):
         body=dict(revision=book.read(self.folder,1)['revision'],op=operation,**values)
         return book.change(self.folder,1,body,lambda:self.info,role,self.today)

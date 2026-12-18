@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
-from profit_calc import ORDER_COST_GAP, SKU_COST_GAP, cost_gap
+from profit_calc import ORDER_COST_GAP, SKU_COST_GAP, SUPPLEMENT_COST_GAP, cost_gap
 from profit_store import has_table
 from payment_reconciliation import accounting_matches as payment_matches
 from source_identity import matches_mall
@@ -434,12 +434,14 @@ def summarize(cache, db, *, pending_orders=None):
                 missing=costs.missing_items(sn,date)
                 if not missing:
                     d['missingOrderTotals']=d.get('missingOrderTotals',0)+1
+                else:d['skuGap']=True
                 for item in missing:
                     if item['sku'] not in d['unpriced']:d['unpriced'].append(item['sku'])
             continue
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
-            d['skuGap']=True
+            if str(sku) in costs.money_skus:d['supplementGap']=True
+            else:d['skuGap']=True
             if sku and price is None and type(qty) is int and qty>0:
                 d['missingCostOrders']+=1
             if sku and price is None and sku not in d['unpriced']:
@@ -477,7 +479,8 @@ def summarize(cache, db, *, pending_orders=None):
         if d['omit']:
             d['cost'] = None
             if d.get('missingOrderTotals'):gaps.append(ORDER_COST_GAP)
-            if d.get('skuGap') or d['unpriced']:gaps.append(SKU_COST_GAP)
+            if d.get('supplementGap'):gaps.append(SUPPLEMENT_COST_GAP)
+            if d.get('skuGap'):gaps.append(SKU_COST_GAP)
         if d.get('fulfilmentGap'):
             d['cost']=None
             gaps.append('发货前退款履约凭据待核')

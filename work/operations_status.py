@@ -272,7 +272,10 @@ def signals(summary,tables,*,offsets=None):
                    (r[3] not in ('退货待核','补寄') or '冲突' in r[9])
                    for r in tables.get('care',{}).get('rows',()))
         owner=summary['carePending']-system
-        if owner>0:add(f'{owner} 笔售后成本待确认','补充退货回收价值、额外费用或补寄开销','returns','care','待核')
+        reships=sum(r[3]=='补寄' and r[9]=='补寄日期与额外成本待核' for r in tables.get('care',{}).get('rows',()))
+        if owner>0:
+            tip='登记补寄日期和实际新增的商品、包装与运费' if owner==reships else '补充退货回收价值、额外费用或补寄开销'
+            add(f'{owner} 笔售后成本待确认',tip,'returns','care','待核')
         if system:add(f'{system} 笔售后等待平台凭据','系统将复查发货、退款与实际扣回记录','returns','care','待核',severity='neutral')
     if summary['missingSku']:
         add(str(summary['missingSku'])+' 条售后未关联 SKU','仅凭商品名或相近金额不自动分配','returns','returns','待核')

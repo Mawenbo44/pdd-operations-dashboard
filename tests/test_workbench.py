@@ -52,6 +52,9 @@ class Operations(unittest.TestCase):
 
     def test_backup_restore_and_scope(self):
         import decision_book as history
+        import return_rules
+        self.store(self.base/'registry.db',"alter table accounts add column workspace text default 'primary';")
+        return_rules.configure(self.folder,123,'primary',enabled=True,revision=0,zero_reships=True)
         history.change(self.folder,123,dict(op='profile',revision=0,state='正常经营',goal='控退款'),None)
         dest=self.root/'snapshots'
         (self.folder/'browser.txt').write_text('not business data')
@@ -62,6 +65,8 @@ class Operations(unittest.TestCase):
         with zipfile.ZipFile(archive) as z:
             self.assertFalse(any('browser' in n for n in z.namelist()))
         self.assertEqual(backup.restore_copy(archive,self.root/'test'),1)
+        self.assertEqual(return_rules.defaults(self.root/'test'/self.key,123),dict(zero_returns=True,zero_reships=True))
+        self.assertFalse(any(return_rules.defaults(self.root/'test'/self.key,456).values()))
         restored=history.read(self.root/'test'/self.key,123)
         self.assertEqual(restored['profile']['goal'],'控退款')
         self.assertEqual(restored['revision'],1)

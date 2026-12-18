@@ -48,11 +48,12 @@ class _Orders:
         facts = ops._Facts(info, tables, today)
         self.sales = {day: defaultdict(Counter) for day in facts.sales}
         self.names, self.orders = defaultdict(dict), Counter()
+        supplements = set(tables.get('items', {}).get('supplements', ()))
         for (day,gid,sku), qty in facts.skus.items():
             if day in self.sales:
                 self.sales[day][gid][sku] += qty
         for row in tables.get('items', {}).get('rows', []):
-            if row[0] in self.sales:
+            if row[0] in self.sales and row[1] not in supplements:
                 self.orders[row[0],str(row[2]),str(row[3])] += 1
                 self.names[row[0]][str(row[2]),str(row[3])] = (
                     str(row[4] or row[2])[:180], str(row[5] or row[3])[:120])

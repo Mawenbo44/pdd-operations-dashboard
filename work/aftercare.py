@@ -152,7 +152,8 @@ def prior_unshipped(db, sales, mid, start, cases, parts):
     return eligible
 
 
-def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=(),prior=()):
+def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=(),prior=(),
+           zero_returns=False,zero_reships=False):
     """Do not infer returned stock or reshipment expenses from a refund amount."""
     by_order=defaultdict(list)
     claims=Counter(r['sn'] for r in cases if r['status']=='退款成功')
@@ -161,6 +162,7 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
     pending_cost=set()
     adjustments={}
     signatures={}
+    defaulted=[]
     rows=[]
     for r in cases:
         mode=kind(r)
@@ -210,6 +212,20 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
             elif decision.get('day') and decision.get('signature')==signatures[ref]:
                 recovery,extra,day,memo=(decision[k] for k in ('recovery','extra','day','memo'))
                 message='已确认补寄成本' if mode=='补寄' else '已确认回收与额外成本'
+            elif (zero_returns is True and mode=='退货待核' and ref and sn and not decision.get('day')
+                  and type(r['amount']) is int and r['amount']>=0):
+                # The owner has specified two off-ledger values. This is not
+                # evidence of a refund debit, a coupon or waived fulfilment.
+                recovery=extra=0
+                defaulted.append(ref)
+                message='按店主规则，回收价值和账单外支出均为 0 元'
+            elif (zero_reships is True and mode=='补寄' and ref and sn and day and not decision.get('day')):
+                # A zero expense has no cash date. Keep the case date for display only.
+                # The original sale amount in the case is not another refund or a cost.
+                recovery=extra=0
+                defaulted.append(ref)
+                message='按店主规则，补寄新增成本为 0 元'
+                if not r['day']:message+='，按申请日展示'
             else:
                 pending=True
                 message='补寄日期与额外成本待核' if mode=='补寄' else '回收价值与额外成本待核'
@@ -229,9 +245,11 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
                 effect['recovery']+=recovery
         if debit is not None and coupon is None and evidence and '同单退券待分配' in evidence[0]:
             message+='，同单退券待分配'
-        rows.append([day,ref,sn,mode,r['status'],debit,coupon,recovery,extra,message,memo,decision.get('revision',0)])
+        label='退货或取回' if mode=='退货待核' and not pending else mode
+        rows.append([day,ref,sn,label,r['status'],debit,coupon,recovery,extra,message,memo,decision.get('revision',0)])
     return dict(exempt=exempt,pendingCostOrders=sorted(pending_cost),
-                adjustments=adjustments,rows=rows,signatures=signatures)
+                adjustments=adjustments,rows=rows,signatures=signatures,
+                zeroReturns=zero_returns is True,zeroReships=zero_reships is True,defaulted=defaulted)
 
 
 def no_fulfilment(exempt,sn,day,amount,qty):

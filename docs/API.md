@@ -113,6 +113,10 @@
 
 ### 成本预览与保存
 
+`GET /shop/{id}/desk/care` 的 `zeroReturns`、`zeroReships` 标明当前工作空间的两条售后规则。`defaulted` 只含本次响应中采用默认值的售后编号。采用默认值无需提交表单，不产生逐笔人工修订。例外仍按原始签名、当前版本和实际日期提交。平台账单金额不随例外改写。请求不能自行指定工作空间或打开默认规则。
+
+补差价 SKU 的 `catalog[].supplement` 给出已识别订单数、实收分数、首次成交日和首笔订单号。用 `op=set`，传递对应 SKU、首次成交日和 `charge`。选项 `none` 对应 `price="0"`，`once` 为整个 SKU 的一次性总成本，`order` 为每单新增费用，金额以元输入。沿用预览、版本、确认和撤销。下载表标明相关行的 D、E 列留空，上传时禁止将其当作普通件价写入。`items.supplements` 可选，提供本店明细中按分计量的订单号，仅用于区分金额单位与实物数量。
+
 1. 读取 `GET /shop/{id}/desk/costs`，取得 `today`、`catalog`、`orders`、`versions`、`log` 和 `revision`。
 2. 向同一路径 POST 预览。示例中的版本、日期和 SKU 都是占位值。`12.34` 表示每件 12.34 元。
 

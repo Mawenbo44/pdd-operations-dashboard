@@ -202,6 +202,17 @@ class ProfitTests(unittest.TestCase):
         self.assertIsNone(result['profit'])
         self.assertIn('退券',str(result['gaps']))
 
+    def test_today_price_adjustment_does_not_multiply_currency_units(self):
+        self.seed_today([])
+        with self.db:
+            self.sale('special',self.today,630,sku='special')
+            self.db.execute("update p_sale set goods='补收差价专用商品',qty=income where sn='special'")
+        snapshot=today_profit.snapshot()
+        self.assertEqual(snapshot['income'],630)
+        self.assertIsNone(snapshot['cost'])
+        self.assertIn('补差价',str(snapshot['gaps']))
+        self.assertNotIn('630 件',str(snapshot['gaps']))
+
     def test_snapshot_honours_original_day_pending_cost_and_covered_deductions(self):
         self.seed_today([])
         with self.db:self.sale('pending',self.today,1000)

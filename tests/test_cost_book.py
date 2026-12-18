@@ -82,6 +82,99 @@ class CostCase(unittest.TestCase):
     def costs(self):
         return [r['cost'] for r in self.read()['orders'][::-1]]
 
+    def supplements(self):
+        with closing(sqlite3.connect(self.path)) as db,db:
+            for i,(sn,n) in enumerate([('a',1700),('b',500),('c',300)]):
+                db.execute("""update p_sale set goods='【购买前须联系客服确认】补收差价专用商品',
+                    qty=?,income=?,spec='',status='已收货',sku=? where mid=1 and sn=?""",
+                    (n,n,'s' if sn!='b' else 't',sn))
+            db.executemany("insert into p_cost(mid,sku,since,cents) values(1,?,?,1500)",
+                           [('s','2024-03-18'),('t','2024-03-19')])
+        return [dict(sku='s',day='2024-03-18',price='15',charge='once'),
+                dict(sku='t',day='2024-03-19',price='15',charge='once')]
+
+    def test_supplement_amount_units_never_multiply_a_one_time_charge(self):
+        rows=self.supplements()
+        self.assertEqual(self.costs(),[None,None,None])
+        book=self.read()
+        self.assertTrue(all(r['supplement'] for r in book['catalog']))
+        self.assertEqual(sum(r['supplement']['income'] for r in book['catalog']),2500)
+        sheet=cost_sheet.template(book,1)
+        exported=list(cost_sheet.xlsx(sheet))[1:]
+        self.assertEqual({line[0] for line in exported},{'s','t'})
+        self.assertTrue(all('D、E 列留空' in line[2] and not line[3] and not line[4] for line in exported))
+        with self.assertRaisesRegex(ValueError,'第 2 行.*补差价'):
+            self.preview('import',rows=cost_sheet.decode(filled(sheet,{'D2':45369,'E2':'15.00'}),1,with_source=True))
+        for op,options in [('set',{}),('import',{}),('adjust',dict(percent='1',target='all'))]:
+            with self.assertRaisesRegex(ValueError,'补差价'):
+                self.preview(op,rows=[dict(sku='s',day='2024-03-18',price='15')],**options)
+        with self.assertRaises(ValueError):self.preview('set',rows=[dict(rows[0],day='2024-03-20')])
+        proposal,impact=self.preview('set',rows=rows)
+        self.assertEqual(impact['filledCost'],3000)
+        self.assertEqual(self.costs(),[None,None,None])
+        cb.handle(self.folder,1,proposal)
+        self.assertEqual(self.costs(),[1500,1500,0])
+        with self.assertRaises(ValueError):cb.handle(self.folder,1,proposal)
+        with self.assertRaises(ValueError):self.preview('set',rows=rows)
+        with self.assertRaises(ValueError):self.preview('order',sn='a',mode='default')
+        self.assertEqual(self.read()['versions']['s']['2024-03-18']['anchor'],'a')
+        self.submit('set',rows=[dict(rows[0],price='10')])
+        self.assertEqual(self.costs(),[1000,1500,0])
+        self.submit('undo',event=self.read()['log'][0]['id'])
+        self.assertEqual(self.costs(),[1500,1500,0])
+        self.submit('undo',event=self.read()['log'][-1]['id'])
+        self.assertEqual(self.costs(),[None,None,None])
+        self.assertEqual(self.read()['versions']['s']['2024-03-18'],dict(unit=1500,fixed=0))
+
+    def test_supplement_in_profit_and_ledger_preserves_the_original_money_units(self):
+        import merchant_console
+        import profit_calc
+        rates=self.supplements()
+        before=profit_store.data(self.folder,1)['reconciliation']
+        self.assertTrue(all(r['cost'] is None and profit_calc.SUPPLEMENT_COST_GAP in r['gaps'] for r in before))
+        self.assertNotIn('1700 件',str(before))
+        self.submit('set',rows=rates)
+        data=profit_store.data(self.folder,1)
+        self.assertEqual(sum(r['cost'] for r in data['reconciliation']),3000)
+        tables={'orders':{'rows':[[r['day'],r['sn'],r['goods_id'],r['sku'],r['qty'],None,None,None,
+                                  r['income'],'已收货','已核对'] for r in data['sales']]}}
+        result=merchant_console.item_tables(self.folder,1,tables,data)['items']
+        self.assertEqual(result['supplements'],['a','b','c'])
+        self.assertEqual(sum(r[6] for r in result['rows']),2500)
+        self.assertEqual(sum(r[11] for r in result['rows']),3000)
+        self.assertEqual(sum('一次性成本' in r[17] for r in result['rows']),2)
+
+    def test_supplement_charge_variants_and_receipt_identity(self):
+        rows=self.supplements()
+        self.submit('set',rows=[dict(rows[0],charge='order'),dict(rows[1],charge='none',price='0')])
+        self.assertEqual(self.costs(),[1500,0,1500])
+        self.submit('set',rows=rows)
+        self.assertEqual(self.costs(),[1500,1500,0])
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("delete from p_cost_order where sn='a'")
+            db.execute("update p_sale set goods='实物商品' where sn='b'")
+        self.assertIsNone(self.costs()[0])
+        self.assertIsNone(self.costs()[1])
+        self.assertIsNone(self.costs()[2])
+
+    def test_supplement_reimport_preserves_once_only_if_anchor_still_matches(self):
+        self.submit('set',rows=self.supplements())
+        with closing(sqlite3.connect(self.path)) as db,db:
+            rates=cb.Rates.from_db(db,1)
+            self.assertIsNone(rates._mixed_cost([dict(sku='s',qty=1)],'2024-03-20'))
+            db.execute("update p_sale set qty=qty+1,income=income+1 where sn='a'")
+        self.assertEqual(self.costs(),[None,1500,None])
+
+    def test_an_ordinary_low_price_or_product_mention_is_not_a_supplement(self):
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("update p_sale set income=qty,goods='手工花材，差价专用链接另拍' where sn='a'")
+            db.execute("update p_sale set goods='补差价专用' where sn='b'")
+        row=dict(sku='s',day='2024-03-18',price='1')
+        self.assertFalse(self.read()['catalog'][0].get('supplement'))
+        with self.assertRaises(ValueError):self.preview('set',rows=[dict(row,charge='once')])
+        self.submit('set',rows=[row])
+        self.assertEqual(self.costs(),[300,300,300])
+
     def test_effective_boundaries_and_unit_and_order_fees(self):
         self.confirmed_statements(self.folder)
         row=dict(sku='s',day='2024-03-18',parts=dict(purchase='1.21',pack='0.50',

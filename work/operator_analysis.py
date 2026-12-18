@@ -86,7 +86,7 @@ def operating(profile,snap,today):
     return False,'已观察到在售商品','复查主力款配送范围、库存和下单路径，再对比相同星期的流量。'
 
 
-def proven(rows,days):
+def proven(rows,days,supplements=()):
     """Exclude entire unverified days, retaining honest subset coverage."""
     grouped=groups(rows,lambda r:r[0])
     result=[]
@@ -99,7 +99,7 @@ def proven(rows,days):
                 any(not r[1] or not r[2] or not r[3] or type(r[6]) is not int or r[6]<=0 or r[12]=='成交估算'
                     for r in subset)):
             continue
-        result.extend(subset)
+        result.extend(r for r in subset if r[1] not in supplements)
         good.add(d)
     return result,good
 
@@ -257,7 +257,7 @@ def payment_card(add,days,n):
         sample=coverage,fact=fact,evidence=evidence)
 
 
-def extend(report,folder,mid,info,items,stock,question=''):
+def extend(report,folder,mid,info,items,stock,question='',*,supplements=()):
     today=date.fromisoformat(info['today'])
     start,end=map(date.fromisoformat,(report['first'],report['last']))
     n=(end-start).days+1
@@ -266,12 +266,12 @@ def extend(report,folder,mid,info,items,stock,question=''):
     current=report['totals']['current']
     prior=report['totals']['prior']
     days={r['day']:r for r in info['days'] if report['first']<=r['day']<=report['last'] and r['day']<info['today']}
-    rows,good=proven(items,days)
+    rows,good=proven(items,days,supplements)
     rows,focus=locate(rows,question)
     report['focus']=focus
     insights=[]
     coverage=f'核实成交 {len(good)}/{n} 天'
-    sample=coverage+f' · {len(rows)} 笔'+(' · '+focus if focus else '')
+    sample=coverage+f' · {len(rows)} 笔'+('实物订单' if supplements else '')+(' · '+focus if focus else '')
     def add(num,basis,action,check,*,status='样本不足',fact='本期缺少可比样本。',evidence='',
             sample=sample,query='',**extra):
         name,path,owner,stop=RULES[num]
@@ -306,7 +306,7 @@ def extend(report,folder,mid,info,items,stock,question=''):
             from decimal import Decimal
             if len(good)==n:
                 future={x['day']:x for x in info['days'] if str(end)<x['day']<=str(until)}
-                valid,later_days=proven(items,future)
+                valid,later_days=proven(items,future,supplements)
                 matched[20]=cohorts.rapid(rows,src,valid,good|later_days)
             matched[21]=cohorts.bundles(rows,src,int(Decimal(saving[0])*100) if len(saving)==1 else None)
         except (sqlite3.Error,ValueError,OSError):
@@ -385,10 +385,12 @@ def extend(report,folder,mid,info,items,stock,question=''):
         report['research']=research(days,good,rows)
     if len(good)==n:
         previous={r['day']:r for r in info['days'] if report['priorFirst']<=r['day']<=report['priorLast']}
-        prior_rows,prior_days=proven(items,previous)
+        prior_rows,prior_days=proven(items,previous,supplements)
         prior_rows,_=locate(prior_rows,question)
         bridge=receipt_bridge(prior_rows,rows) if len(prior_days)==n else None
         if bridge:
+            if supplements:
+                bridge['detail']='仅比较实物商品，不含补差价。'+bridge['detail']
             if question:
                 report['research']['实收变化']=(4,bridge['detail'])
             if not focus:

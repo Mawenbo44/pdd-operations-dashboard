@@ -41,6 +41,21 @@ class OperatorTests(unittest.TestCase):
                 self.tables['adproducts']['rows'].append([d,gid,'test','test',promo])
                 self.tables['traffic']['rows'].append([d,gid,10,15,qty,qty,0,qty,0,'支付日一致'])
 
+    def test_supplements_validate_receipts_without_inflating_demand_or_stock(self):
+        items=self.tables['items']
+        items['supplements']=[]
+        for row in items['rows']:
+            if row[3]=='A':
+                row[6]=row[10]
+                items['supplements'].append(row[1])
+        facts=ops._Facts(dict(days=self.days),self.tables,self.today)
+        self.assertEqual(len(facts.sales),30)
+        self.assertEqual(sum(facts.skus.values()),30)
+        self.assertEqual(set(facts.sales[str(self.start)]),{'2'})
+        self.assertTrue(all(r['sku']!='A' for r in facts.catalog(self.stock)))
+        items['rows'][0][10]+=1
+        self.assertNotIn(str(self.start),ops._Facts(dict(days=self.days),self.tables,self.today).sales)
+
     def result(self, *, today=None, feedback=None, peers=None, exp=None):
         with patch.object(ops, '_read', return_value=(self.stock,dict(days=self.days),self.tables,[])):
             result = ops.analyze(self.folder,1,[exp or self.exp],feedback or [],today or self.today,peers=peers)

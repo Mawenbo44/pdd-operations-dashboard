@@ -1073,10 +1073,10 @@ class DeskBrowser(unittest.TestCase):
         review=p.locator('#profitReview')
         self.assertIn('已确认利润小计',card.inner_text())
         self.assertEqual(card.locator('strong').inner_text(),'¥0.00')
-        self.assertIn('已核 1/2 天',card.inner_text())
+        self.assertIn('已计入 1/2 天',card.inner_text())
         self.assertNotIn('较上期',card.inner_text())
         self.assertIn('今天尚未结账',review.inner_text())
-        self.assertIn('待核原因',review.inner_text())
+        self.assertIn('未计入利润 · 1 天',review.inner_text())
         self.assertIn(blocked[5:],p.locator('#info').inner_text())
         self.assertIn('SKU 成本或件数待核',p.locator('#info').inner_text())
         p.locator('#seeProfitGaps').click()
@@ -1095,6 +1095,36 @@ class DeskBrowser(unittest.TestCase):
         self.open(f'page=profit&tab=profits&shop={self.a}&from={blocked}&to={blocked}')
         self.assertIn('待核算',card.inner_text())
         self.assertNotIn('¥0.00',card.inner_text())
+
+    def test_payment_and_profit_progress_count_overlapping_reasons_only_once(self):
+        import reconciliation_rules
+        import test_accounting_rules
+        p=self.page
+        today=dt.datetime.now(ledger.TZ).date()
+        self.rules=reconciliation_rules.catalog()
+        self.days=[]
+        for i,gaps in enumerate([[],['1 件缺成本'],['补寄日期与额外成本待核'],
+                                 ['1 件缺成本','回收价值与额外成本待核']]):
+            row=dict(test_accounting_rules.DailyPolicy().sample(),day=str(today-dt.timedelta(days=4-i)))
+            if gaps:
+                row.update(profit=None,gaps=gaps)
+                if '1 件缺成本' in gaps:row.update(cost=None,missingCostOrders=1)
+            reconciliation_rules.certify(row,str(today))
+            self.days.append(row)
+        url=f'page=profit&tab=profits&shop={self.a}&from={self.days[0]["day"]}&to={self.days[-1]["day"]}'
+        for w in (1440,360):
+            p.set_viewport_size(dict(width=w,height=820))
+            self.open(url)
+            panel=p.locator('#profitReview')
+            self.assertIn('已计入 1/4 天',p.locator('[data-metric=profit]').first.inner_text())
+            self.assertIn('支付与成交已核实 4/4 天',panel.locator('.profit-progress').inner_text())
+            self.assertIn('计入利润 1/4 天',panel.locator('.profit-progress').inner_text())
+            self.assertEqual(panel.locator('.profit-reasons li').count(),3)
+            for text in ['商品成本 1 天','补寄日期或成本 1 天','商品成本和退货收支 1 天']:
+                self.assertIn(text,panel.locator('.profit-reasons').inner_text())
+            self.assertEqual(panel.locator('.profit-gap').count(),3)
+            self.assertNotIn('个店铺日',panel.inner_text())
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),w)
 
     def test_profit_breakdown_reversals_and_estimates(self):
         p=self.page
@@ -1182,6 +1212,107 @@ class DeskBrowser(unittest.TestCase):
         form.get_by_text('原始售后已变化').wait_for()
         self.assertEqual(len(posted),1)
         self.assertEqual((posted[0]['revision'],posted[0]['signature'],posted[0]['recovery']),(4,'source-v1',101))
+
+    def test_owner_can_override_but_not_undo_implicit_return_defaults(self):
+        import aftercare
+        page=self.page
+        today=str(dt.datetime.now(ledger.TZ).date())
+        case=[today,'ref','A','退货或取回','退款成功',700,0,0,0,'按店主规则，回收价值和账单外支出均为 0 元','',2]
+        posted=[]
+        def care(route):
+            if route.request.method=='POST':
+                posted.append(route.request.post_data_json)
+                return route.fulfill(status=400,json={'error':'合成明细已变'})
+            route.fulfill(json=dict(fields=aftercare.FIELDS,rows=[case],signatures={'ref':'source-v2'},
+                                    defaulted=['ref'],zeroReturns=True))
+        page.route('**/desk/care',care)
+        self.open(f'page=returns&tab=care&shop={self.a}&from={today}&to={today}')
+        page.locator('#body tr[data-row]').first.click()
+        form=page.locator('form.review')
+        self.assertIn('默认',form.inner_text())
+        self.assertFalse(form.get_by_text('撤销登记').count())
+        self.assertEqual(form.locator('[name=recovery]').input_value(),'0.00')
+        form.locator('[name=extra]').fill('1.01')
+        form.locator('[type=submit]').click()
+        form.get_by_text('合成明细已变').wait_for()
+        self.assertEqual((posted[0]['revision'],posted[0]['signature'],posted[0]['recovery'],posted[0]['extra']),
+                         (2,'source-v2',0,101))
+
+    def test_owner_reship_exception_requires_actual_date_and_never_inherits_original_sale(self):
+        import aftercare
+        page=self.page
+        today=str(dt.datetime.now(ledger.TZ).date())
+        case=[today,'r','A','补寄','确认完成补寄',None,None,0,0,'按店主规则，补寄新增成本为 0 元，按申请日展示','',0]
+        posted=[]
+        def care(route):
+            if route.request.method=='POST':
+                posted.append(route.request.post_data_json)
+                return route.fulfill(status=400,json={'error':'原始凭据有更新'})
+            route.fulfill(json=dict(fields=aftercare.FIELDS,rows=[case],signatures={'r':'case-v1'},
+                                    defaulted=['r'],zeroReturns=True,zeroReships=True))
+        page.route('**/desk/care',care)
+        self.open(f'page=returns&tab=care&shop={self.a}&from={today}&to={today}')
+        page.locator('#body tr[data-row]').first.click()
+        form=page.locator('form.review')
+        self.assertIn('默认补寄新增成本为 0 元',form.inner_text())
+        self.assertFalse(form.get_by_text('撤销登记').count())
+        self.assertFalse(form.locator('[name=recovery]').count())
+        self.assertEqual(form.locator('[name=extra]').input_value(),'0.00')
+        self.assertEqual(form.locator('[name=day]').input_value(),'')
+        form.locator('[name=extra]').fill('7.09')
+        form.locator('[type=submit]').click()
+        self.assertFalse(posted)
+        form.locator('[name=day]').fill(today)
+        form.locator('[type=submit]').click()
+        form.get_by_text('原始凭据有更新').wait_for()
+        self.assertEqual(len(posted),1)
+        self.assertEqual((posted[0]['day'],posted[0]['recovery'],posted[0]['extra']),(today,0,709))
+
+    def test_supplement_is_a_single_sku_expense_in_preview_save_and_reopen(self):
+        import test_cost_book
+        import cost_book
+        fixture=test_cost_book.CostCase()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.supplements()
+        page=self.page
+        def book(route):
+            body=route.request.post_data_json if route.request.method=='POST' else None
+            route.fulfill(json=cost_book.handle(fixture.folder,1,body))
+        page.route('**/desk/costs',book)
+        self.open('page=costs&tab=catalog&shop='+self.a)
+        row=page.locator('#cbRows tr:has(input[data-sku="s"])')
+        self.assertIn('按分计价',row.inner_text())
+        self.assertIn('待选计费方式',row.inner_text())
+        page.set_viewport_size(dict(width=390,height=844))
+        row.locator('[data-cb=set]').click()
+        charge=page.locator('#cbEdit select[name=charge]')
+        charge.select_option('once')
+        price=page.locator('#cbEdit input[name=price]')
+        price.fill('15')
+        self.assertIn('一次性总成本',page.locator('#cbEdit').inner_text())
+        page.locator('#cbEdit [type=submit]').click()
+        page.locator('#cbSave').wait_for()
+        preview=page.locator('#cbPreview').inner_text()
+        self.assertIn('已含在 SKU 一次性成本内',preview)
+        self.assertIn('补齐成本 · 2 单',preview)
+        self.assertNotIn('30,000',preview)
+        self.assertEqual(fixture.costs(),[None,None,None])
+        self.assertTrue(page.locator('#dialog').evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
+        page.locator('#cbSave').click()
+        row.get_by_text('SKU 仅一次',exact=False).wait_for()
+        self.assertEqual(fixture.costs(),[1500,None,0])
+        row.locator('[data-cb=set]').click()
+        self.assertEqual(charge.input_value(),'once')
+        self.assertEqual(float(price.input_value()),15)
+        charge.select_option('none')
+        self.assertFalse(price.is_visible())
+        page.keyboard.press('Escape')
+        self.assertEqual(fixture.costs(),[1500,None,0])
+        page.locator('#cbAll').check()
+        page.locator('[data-cb=multi]').click()
+        self.assertIn('补差价商品须单独设置成本',page.locator('#toast').inner_text())
+        self.assertFalse(page.locator('#cbEdit').is_visible())
 
     def test_cost_product_paging_filter_selection_and_shop_switch(self):
         page=self.page

@@ -202,7 +202,7 @@ class ImmersiveWeb(unittest.TestCase):
         self.assertIn('待核算',card)
         self.assertIn('已确认利润小计',card)
         self.assertIn('−¥22.22',card)
-        self.assertIn('1/2 个店铺日',card)
+        self.assertIn('1/2 条店铺日报',card)
         self.fits()
         p.locator('#shop').click()
         p.locator(f'#shopmenu input[value="{self.b}"]').uncheck()

@@ -25,7 +25,8 @@ window.showCosts=async function(nonce){
  const {orders,versions,today:now,log}=book;
  const version=(sku,day=now)=>Object.keys(versions[sku]||{}).filter(d=>d<=day).sort().pop();
  const rates=(sku,day=now)=>versions[sku]?.[version(sku,day)];
- const amount=r=>!r?'未设置':money(r.unit)+'/件'+(r.fixed?' + '+money(r.fixed)+'/单':'');
+ const amount=r=>!r?'未设置':r.charge==='once'?money(r.total)+' / SKU 仅一次':r.charge==='none'?'无新增成本':
+  r.charge==='order'?money(r.fixed)+'/单':money(r.unit)+'/件'+(r.fixed?' + '+money(r.fixed)+'/单':'');
  const spec=(r={})=>[r.name,r.spec].filter(Boolean).join(' · ')||'未命名商品';
  const catalog=book.catalog.map(r=>({...r,since:version(r.sku),rate:rates(r.sku)}));
  const bySku=new Map(catalog.map(r=>[r.sku,r]));
@@ -54,7 +55,7 @@ window.showCosts=async function(nonce){
  }
  const count=orders.filter(r=>r.cost===null).length;
  const nav=Object.entries(tabs.costs).map(([k,t])=>`<button class="${k===tab?'active':''}" data-go="costs" data-tab="${k}">${t}${k==='missing'?' ('+missing.length+')':''}</button>`).join('');
- const priced=catalog.filter(r=>r.rate).length;
+ const priced=catalog.filter(r=>r.rate&&(!r.supplement||r.rate.charge||!r.rate.unit)).length;
  const metricIcon={catalog:'box',missing:'alert',orders:'file',history:'calendar'};
  const metric=(k,t,n,txt)=>`<button data-go="costs" data-tab="${k}" class="cb-metric" ${k===tab?'aria-current="page"':''}>
    <span>${icon(metricIcon[k])}${t}${icon('right')}</span><b>${n}</b>
@@ -63,7 +64,7 @@ window.showCosts=async function(nonce){
  const modes={actual:'整单实际成本',ship:'按发货日',default:'恢复成交日'};
  const button=(op,text,attr='',cls='text')=>`<button type="button" data-cb="${op}" class="${cls}" ${attr}>${text}</button>`;
  const skuLabel=r=>`<b class="cb-product" title="${esc(spec(r))}">${esc(r.name||'未命名商品')}</b><small>${esc(r.spec||'未注明规格')} · ${esc(r.sku)}</small>`;
- const variant=r=>`<b class="cb-product cb-variant" title="${esc(r.spec||'未注明规格')}">${esc(r.spec||'未注明规格')}</b><small>SKU ${esc(r.sku)}</small>`;
+ const variant=r=>`<b class="cb-product cb-variant" title="${esc(r.spec||'未注明规格')}">${esc(r.spec||'未注明规格')}</b><small>SKU ${esc(r.sku)}</small>${r.supplement?'<small>补差价 · 按分计价</small>':''}`;
  const groupLabel=rows=>`<span class="cb-title"><strong>${esc(rows[0].name||'未命名商品')}</strong>
   <span>${rows[0].goods_id?'商品 ID '+esc(rows[0].goods_id)+' · ':''}${rows.length} 个规格</span></span>`;
  const cell=(x,cls='')=>`<td class="left ${cls}">${x}</td>`;
@@ -89,7 +90,7 @@ window.showCosts=async function(nonce){
  const alert=`<p id="cbWarn" class="loss" role="alert"></p>`;
  const exportButton=(scope,label,available)=>button('excel',icon('export')+'<span>'+label+'</span>',
    `data-scope="${scope}" ${available?'':'disabled'}`,'cb-export');
- const instructions='同一商品的规格排在一起。只填黄色的 D 列生效日期和 E 列综合单价（元），两列都留空会跳过该行。';
+ const instructions='同一商品的规格排在一起。只填黄色的 D 列生效日期和 E 列综合单价（元），两列都留空会跳过该行。补差价商品请将两列留空，在对应 SKU 选择计费方式。';
  const upload=`<div class="cb-import">
    <div><h3>${sheet(false)}<span>第一步</span>导出 SKU 到 Excel</h3>
      <p>${instructions}“最早缺成本日”仅供参考，请按实际生效日填写。</p>
@@ -140,14 +141,14 @@ window.showCosts=async function(nonce){
    if(inventory){
     const age=r.since?Math.floor((Date.parse(now)-Date.parse(r.since))/DAY):0;
     const scheduled=Object.keys(versions[r.sku]||{}).some(x=>x>now);
-    return '<tr>'+cell(`<input aria-label="选择 ${esc(r.sku)}" type="checkbox" data-sku="${esc(r.sku)}" ${checked.has(r.sku)?'checked':''}>`)+cell(variant(r))+cell((r.rate?esc(amount(r.rate)):chip('未录入','warn'))+(r.rate?.parts?'<small>分项成本</small>':''))+cell((r.since||'—')+'<small>'+(r.since?(age?'沿用 '+age+' 天':'今日生效'):'')+(scheduled?' · 有后续版本':'')+'</small>')+cell(r.missing?chip(r.missing+' 单 · '+r.qty+' 件','warn')+'<small>最早 '+r.first+'</small>':'—')+cell(button('set',r.rate?'调价':'录入',at)+button('versions','历史',at))+'</tr>'
+    return '<tr>'+cell(`<input aria-label="选择 ${esc(r.sku)}" type="checkbox" data-sku="${esc(r.sku)}" ${checked.has(r.sku)?'checked':''}>`)+cell(variant(r))+cell((r.supplement&&r.missing?chip('待选计费方式','warn'):r.rate?esc(amount(r.rate)):chip('未录入','warn'))+(r.rate?.parts?'<small>分项成本</small>':''))+cell((r.since||'—')+'<small>'+(r.since?(age?'沿用 '+age+' 天':'今日生效'):'')+(scheduled?' · 有后续版本':'')+'</small>')+cell(r.missing?chip(r.missing+' 单 · '+(r.supplement?money(r.qty):r.qty+' 件'),'warn')+'<small>最早 '+r.first+'</small>':'—')+cell(button('set',r.supplement?'补差价成本':r.rate?'调价':'录入',at)+button('versions','历史',at))+'</tr>'
    }
    if(tab==='orders'){
     const over=r.override;
-    const basis=over?('total' in over?'整单实际成本':'发货日 '+over.dispatch):'成交日';
+    const basis=over?.charge==='once'?'本 SKU 一次性成本':over?('total' in over?'整单实际成本':'发货日 '+over.dispatch):r.supplement?'补差价计费':'成交日';
     const items=bundleItems(r);
     const label=items.length?'<b>整单 · '+items.length+' 个 SKU</b>'+bundleLabel(r):bySku.has(r.sku)?skuLabel(bySku.get(r.sku)):'待核';
-    return '<tr>'+cell(esc(r.day)+'<small>'+esc(r.sn)+'</small>')+cell(label)+cell(esc(r.qty??'—'))+cell(money(r.cost))+cell(esc(r.locked||r.costReason||(over&&r.cost==null?'覆盖记录待核':basis)))+cell(r.locked?'—':button('order',items.length?'设置整单成本':'设置成本',at))+'</tr>'
+    return '<tr>'+cell(esc(r.day)+'<small>'+esc(r.sn)+'</small>')+cell(label)+cell(r.supplement?esc(r.qty)+' 分':esc(r.qty??'—'))+cell(money(r.cost))+cell(esc(r.locked||r.costReason||(over&&r.cost==null?'覆盖记录待核':basis)))+cell(r.locked?'—':over?.charge==='once'?button('set','补差价成本',at):button('order',items.length?'设置整单成本':'设置成本',at))+'</tr>'
    }
    return '<tr>'+cell(esc(r.stamp.slice(0,19).replace('T',' ')))+cell(esc(labels[r.kind]||r.kind)+' #'+r.id+(r.undo?' → #'+r.undo:''))+cell(r.changes.length)+cell(r.impact.orders??'—')+cell(`<span class="cb-product" title="${esc(r.memo)}">${esc(r.memo||'—')}</span>`)+cell(button('log','详情',at)+(r.canUndo?button('undo','撤销',at):''))+'</tr>'
   };
@@ -181,7 +182,7 @@ window.showCosts=async function(nonce){
   draw()
  }
  const partNames={purchase:'采购',pack:'包装',freight:'快递',labor:'人工',other:'其他'};
- const explain=r=>!r?'未设置':'unit' in r?amount(r):'total' in r?'整单 '+money(r.total):'发货日 '+r.dispatch;
+ const explain=r=>!r?'未设置':'unit' in r?amount(r):r.charge==='once'?'首笔入账 '+money(r.total)+'（已含在 SKU 一次性成本内）':'total' in r?'整单 '+money(r.total):'发货日 '+r.dispatch;
  const breakdown=r=>r?.parts?`<p class="cb-note">${Object.entries(partNames).map(([k,t])=>t+money(r.parts[k])+(r.once.includes(k)?'/单':'/件')).join(' · ')}</p>`:'';
  function differences(rows,preview=false){
   return rows.map(([key,a,b])=>`<div class="cb-diff"><strong>${esc(key.length===1?'订单 '+key[0]:spec(bySku.get(key[0])||{})+' · '+key[0])}</strong><small>${esc(key[1]||'订单专属成本')}</small><div>${esc(a?explain(a):key.length===1?'按成交日':preview?explain(rates(...key)):'无同日版本')} → <b>${esc(b?explain(b):key.length===1?'按成交日':'移除该版本')}</b></div>${a?.parts?'<small>原分项</small>'+breakdown(a):''}${b?.parts?'<small>新分项</small>'+breakdown(b):''}</div>`).join('')
@@ -233,8 +234,36 @@ window.showCosts=async function(nonce){
   return f
  }
  const initialDay=item=>item.first&&(tab==='missing'||!item.rate)?item.first:now;
+ function editSupplement(item){
+  const info=item.supplement,current=rates(item.sku,info.day);
+  const f=form('补差价成本',`<strong>${esc(item.name)} · SKU ${esc(item.sku)}</strong>
+   <p>共 ${info.orders} 笔，实收 ${money(info.income)}。平台每 1 分钱记 1 件，件数不能当作发货量。</p>
+   <label>成本计法<select name="charge" required><option value="">请选择</option>
+    <option value="none">只收差价，无新增成本</option>
+    <option value="once">整个 SKU 只计一次</option>
+    <option value="order">每笔补差价订单计一次</option></select></label>
+   <label id="cbCharge"><span>新增成本（元）</span>${num('price')}</label>
+   <p id="cbChargeInfo" class="cb-note"></p>`,fields=>{
+    const charge=fields.charge.value;
+    return {op:'set',rows:[{sku:item.sku,day:info.day,charge,price:charge==='none'?'0':fields.price.value}]}
+   });
+  if(current?.charge){
+   f.charge.value=current.charge;
+   f.price.value= current.charge==='once'?yuan(current.total):current.charge==='order'?yuan(current.fixed):''
+  }
+  function refresh(){
+   const mode=f.charge.value;
+   f.price.disabled=$('cbCharge').hidden=!mode||mode==='none';
+   $('cbCharge').querySelector('span').textContent=mode==='once'?'一次性总成本（元）':'每单新增成本（元）';
+   $('cbChargeInfo').textContent=mode==='once'?'只记在 '+info.day+' 的首笔成交，后续补差价订单不重复计费。':
+    mode==='order'?'每笔订单只计一次，与平台标记件数无关。':mode==='none'?'保留原订单成本，补收差价不再增加成本。':'只填写未在原订单中计算过的成本。'
+  }
+  f.charge.onchange=()=>{f.price.value='';refresh()};refresh()
+ }
  function edit(ids,pct=false){
   const item=bySku.get(ids[0]),single=ids.length===1;
+  if(single&&item.supplement&&!pct)return editSupplement(item);
+  if(ids.some(sku=>bySku.get(sku)?.supplement))return toast('补差价商品须单独设置成本，请取消勾选该商品后再批量修改。');
   const initial=single?initialDay(item):now,rate=single?rates(item.sku,initial):null;
   const title=single?esc(spec(item))+'<small>SKU '+esc(item.sku)+'</small>':'已选 '+ids.length+' 项 SKU';
   const head=`<strong>${title}</strong>${dateBox(initial)}<p class="cb-note" id="cbBase"></p>`;
@@ -269,6 +298,10 @@ window.showCosts=async function(nonce){
  }
  function priceList(rows,perSkuDate=false){
   if(!rows.length)return toast('当前没有可维护的商品');
+  if(rows.length===1&&rows[0].supplement)return editSupplement(rows[0]);
+  const skipped=rows.filter(r=>r.supplement).length;
+  rows=rows.filter(r=>!r.supplement);
+  if(!rows.length)return toast('补差价商品请在对应 SKU 点击“补差价成本”。');
   let index=0;
   const products=groups(rows);
   const fields=products.map(group=>groupLabel(group)+group.map(r=>{
@@ -277,7 +310,7 @@ window.showCosts=async function(nonce){
    const price=num('p'+i,'',r.sku+' 综合单价');
    return `<div class="cb-price"><span>${variant(r)}<small>今日 ${esc(amount(r.rate))}</small></span>${date}<label>单价（元/件）${price}</label></div>`
   }).join('')).join('');
-  const text=perSkuDate?'请核实每个规格的生效日期。缺成本的规格可从最早缺成本日补录。':'以下价格自 '+now+' 生效。';
+  const text=(skipped?'已跳过 '+skipped+' 个补差价 SKU，请单独设置成本。':'')+(perSkuDate?'请核实每个规格的生效日期。缺成本的规格可从最早缺成本日补录。':'以下价格自 '+now+' 生效。');
   form(perSkuDate?'按规格录入':'今日调价',`<p>${text}填写每件综合成本（元），留空不变。按单收取快递或包装费时请单独录入分项成本。</p>
    <div class="cb-daily ${perSkuDate?'cb-dated':''}">${fields}</div>`,f=>{
     const edits=products.flat().map((r,i)=>({sku:r.sku,day:perSkuDate?f['day'+i].value:now,price:f['p'+i].value})).filter(x=>x.price!=='');
@@ -287,7 +320,7 @@ window.showCosts=async function(nonce){
  }
  function order(r){
   const mixed=bundleItems(r).length>0;
-  const f=form(mixed?'设置整单成本':'设置订单成本',`<strong>${esc(r.sn)}</strong><p>${mixed?bundleLabel(r):esc(spec(bySku.get(r.sku)))} · ${r.qty} 件<br>成交日 ${r.day}　原合计 ${money(r.cost)}</p>
+  const f=form(mixed?'设置整单成本':'设置订单成本',`<strong>${esc(r.sn)}</strong><p>${mixed?bundleLabel(r):esc(spec(bySku.get(r.sku)))} · ${r.supplement?'补差价 '+money(r.qty):r.qty+' 件'}<br>成交日 ${r.day}　原合计 ${money(r.cost)}</p>
    ${mixed?'<p>默认逐个规格按件计算，同一笔整单运费或包装费只计一次。填写实际总额后整单只扣一次，保留各 SKU 原有单价。</p>':''}
    <label>核算依据<select name="mode"><option value="actual">实际整单总成本</option><option value="ship">按实际发货日</option><option value="default">恢复按成交日</option></select></label>
    <label id="cbActual">整单金额（元）${num('total',yuan(r.override?.total))}</label>

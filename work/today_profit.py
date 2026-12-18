@@ -76,6 +76,7 @@ def snapshot():
                              (mid,)).fetchone()[0]
 
     income = cost = missing = unmatched = unknown = 0
+    supplement_gap=False
     care = finance.get('care', {})
     held = set(care.get('pendingCostOrders', ())).intersection(orders)
     for sn, item in orders.items():
@@ -101,7 +102,8 @@ def snapshot():
         elif not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
         elif (total:=costs.resolve(sn,sku,day,qty)) is None:
-            missing += qty
+            if str(sku) in costs.money_skus:supplement_gap=True
+            else:missing += qty
         else:
             cost += total
 
@@ -116,9 +118,12 @@ def snapshot():
         gaps.append(f'{unmatched} 笔订单的 SKU 或件数待核')
     if missing:
         gaps.append(f'{missing} 件商品待填成本')
+    if supplement_gap:
+        from profit_calc import SUPPLEMENT_COST_GAP
+        gaps.append(SUPPLEMENT_COST_GAP)
     if unknown or duplicates:
         income = None
-    if missing or unmatched or duplicates or held:
+    if missing or supplement_gap or unmatched or duplicates or held:
         cost = None
     refund = known_sum(cents(r['cents']) if r['status'] == '退款成功' else None for r in refunds)
     if refund is None:

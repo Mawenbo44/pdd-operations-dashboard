@@ -62,6 +62,124 @@ class Proof(unittest.TestCase):
         case=dict(case,status='确认完成补寄',kind='补寄',day=None)
         self.assertTrue(self.apply(case=case)['adjustments'][self.day]['gaps'])
 
+    def test_return_defaults_are_not_stock_recovery_or_a_waiver_of_sale_costs(self):
+        case=dict(self.case,kind='退货退款')
+        def read(row=case,decision=None,**kw):
+            return aftercare.policy([row],[self.part],{'r':(940,60)},{'r':decision or {}},
+                                    {self.day},{self.day},{self.day},zero_returns=True,**kw)
+        for name in aftercare.RETURN:
+            r=read(dict(case,kind=name))
+            self.assertEqual(r['defaulted'],['r'])
+            self.assertEqual(r['rows'][0][5:9],[940,60,0,0])
+            self.assertNotIn('待核',r['rows'][0][3]+r['rows'][0][9])
+            self.assertEqual(r['adjustments'],{self.day:{'recovery':0,'extra':0,'gaps':[]}})
+            self.assertFalse(r['exempt'])
+        post=dict(signature=aftercare.signature(case),day='2025-03-29',recovery=330,extra=80,memo='',revision=1)
+        actual=read(decision=post)
+        self.assertFalse(actual['defaulted'])
+        self.assertEqual(actual['adjustments'],{post['day']:{'recovery':330,'extra':80,'gaps':[]}})
+        undo=read(decision=dict(post,day=None,recovery=None,extra=None,revision=2))
+        self.assertEqual(undo['defaulted'],['r'])
+        self.assertEqual(undo['rows'][0][-1],2)
+        for r in (read(disputed={'r'}),read(dict(case,amount=1),decision=post),
+                  read(dict(case,kind='补寄',status='确认完成补寄',day=None))):
+            self.assertTrue(r['adjustments'][self.day]['gaps'])
+            self.assertFalse(r['defaulted'])
+            self.assertEqual(r['rows'][0][7:9],[None,None])
+        for row in (dict(case,kind='退款'),dict(case,status='处理中'),dict(case,day=None)):
+            self.assertFalse(read(row)['defaulted'])
+
+    def test_reship_default_is_independent_auditable_and_never_a_refund(self):
+        case=dict(self.case,kind='补寄',status='确认完成补寄',day=None,amount=9300)
+        def read(row=case,post=None,**kw):
+            return aftercare.policy([row],[self.part],{},{'r':post or {}},set(),set(),set(),
+                                    zero_reships=True,**kw)
+        result=read()
+        self.assertTrue(result['zeroReships'])
+        self.assertFalse(result['zeroReturns'])
+        self.assertEqual(result['defaulted'],['r'])
+        self.assertEqual(result['rows'][0][5:9],[None,None,0,0])
+        self.assertIn('按申请日展示',result['rows'][0][9])
+        self.assertFalse(result['exempt'])
+        self.assertEqual(result['adjustments'],{self.day:dict(extra=0,recovery=0,gaps=[])})
+        post=dict(signature=aftercare.signature(case),day='2025-03-29',recovery=0,extra=327,memo='含运费',revision=1)
+        actual=read(post=post,zero_returns=True)
+        self.assertEqual(actual['adjustments'],{post['day']:dict(extra=327,recovery=0,gaps=[])})
+        self.assertFalse(actual['defaulted'])
+        undo=read(post=dict(post,day=None,revision=2,extra=None,recovery=None))
+        self.assertEqual(undo['defaulted'],['r'])
+        self.assertEqual(undo['rows'][0][-1],2)
+        for conflict in (read(disputed={'r'}),read(dict(case,qty=2),post)):
+            self.assertFalse(conflict['defaulted'])
+            self.assertTrue(conflict['adjustments'][self.day]['gaps'])
+        self.assertFalse(read(dict(case,status='待补寄'))['rows'])
+        self.assertFalse(read(dict(self.case,kind='退货退款'))['defaulted'])
+
+    def test_old_return_policy_upgrade_requires_reship_instruction_and_keeps_other_workspaces(self):
+        import return_rules
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            a,b,c=[root/(ch*32) for ch in 'abc']
+            for f in (a,b,c):f.mkdir()
+            ws='d'*32
+            with closing(sqlite3.connect(root/'registry.db')) as db:
+                with db:
+                    db.execute("create table accounts(id text primary key,mall text,workspace text,status text)")
+                    db.executemany("insert into accounts values(?,?,?,'ready')",[(a.name,'1',ws),(b.name,'1','primary')])
+                    db.execute("create table return_cost_rules(revision integer primary key,workspace text,enabled integer,stamp text)")
+                    db.execute("insert into return_cost_rules values(1,?,1,'old')",(ws,))
+                self.assertEqual(return_rules.defaults(a,1),dict(zero_returns=True,zero_reships=False))
+                self.assertEqual(len(db.execute('pragma table_info(return_cost_rules)').fetchall()),4)
+                for value,rev in [(1,1),(True,0)]:
+                    with self.assertRaises(ValueError):
+                        return_rules.configure(a,1,ws,enabled=True,revision=rev,zero_reships=value)
+                self.assertEqual(len(db.execute('pragma table_info(return_cost_rules)').fetchall()),4)
+                new=return_rules.configure(a,1,ws,enabled=True,revision=1,zero_reships=True)
+                self.assertEqual(return_rules.configure(a,1,ws,enabled=True,revision=new),new)
+                with db:db.execute("insert into accounts values(?,'3',?,'ready')",(c.name,ws))
+                self.assertEqual(return_rules.defaults(c,3),dict(zero_returns=True,zero_reships=True))
+                self.assertEqual(return_rules.defaults(b,1),dict(zero_returns=False,zero_reships=False))
+                self.assertEqual(return_rules.defaults(a,2),dict(zero_returns=False,zero_reships=False))
+                self.assertEqual(db.execute('select zero_reships from return_cost_rules order by revision').fetchall(),[(0,),(1,)])
+                rev=return_rules.configure(a,1,ws,enabled=False,revision=new)
+                self.assertEqual(return_rules.defaults(a,1),dict(zero_returns=False,zero_reships=True))
+                return_rules.configure(a,1,ws,enabled=True,revision=rev,zero_reships=False)
+                self.assertEqual(return_rules.defaults(a,1),dict(zero_returns=True,zero_reships=False))
+
+    def test_return_rule_is_opt_in_by_verified_registration_and_shared_with_future_shops(self):
+        import return_rules
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            a,b,c=[root/(ch*32) for ch in 'abc']
+            for f in (a,b,c):f.mkdir()
+            ws='d'*32
+            self.assertFalse(return_rules.active(a,1))
+            self.assertFalse((root/'registry.db').exists())
+            with closing(sqlite3.connect(root/'registry.db')) as db:
+                with db:
+                    db.execute("create table accounts(id text primary key,mall text,workspace text,status text)")
+                    db.executemany("insert into accounts values(?,?,?,'ready')",[(a.name,'1',ws),(b.name,'1','primary')])
+                self.assertFalse(return_rules.active(a,1))
+                self.assertFalse(db.execute("pragma table_info(return_cost_rules)").fetchone())
+                before=desk.fingerprint(a)
+                for shop,mall,workspace in [(b,1,ws),(a,2,ws),(a,1,'primary'),(c,1,ws)]:
+                    with self.assertRaises(ValueError):return_rules.configure(shop,mall,workspace,enabled=True,revision=0)
+                version=return_rules.configure(a,1,ws,enabled=True,revision=0)
+                self.assertNotEqual(before,desk.fingerprint(a))
+                self.assertTrue(return_rules.active(a,1))
+                self.assertFalse(return_rules.active(a,2))
+                self.assertFalse(return_rules.active(b,1))
+                self.assertFalse(return_rules.active(c,3))
+                with db:db.execute("insert into accounts values(?,'3',?,'ready')",(c.name,ws))
+                self.assertTrue(return_rules.active(c,3))
+                with db:db.execute("update accounts set workspace='primary' where id=?",(c.name,))
+                self.assertFalse(return_rules.active(c,3))
+                with self.assertRaises(ValueError):return_rules.configure(a,1,ws,enabled=False,revision=0)
+                self.assertEqual(return_rules.configure(a,1,ws,enabled=True,revision=version),version)
+                return_rules.configure(a,1,ws,enabled=False,revision=version)
+                self.assertFalse(return_rules.active(a,1))
+                self.assertEqual(db.execute('select enabled from return_cost_rules order by revision').fetchall(),[(1,),(0,)])
+
     def test_unshipped_boundary_order_proves_only_the_matching_refund(self):
         from contextlib import closing
         with closing(sqlite3.connect(':memory:')) as db:

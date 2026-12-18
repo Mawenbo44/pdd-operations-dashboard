@@ -126,11 +126,15 @@ class _Facts:
         days = {d['day']: d for d in info.get('days', []) if d['day'] < str(today)}
         self.sales, self.spend, self.flow = {}, {}, {}
         self.skus, self.titles = Counter(), {}
+        self.nonphysical = set()
+        supplements = set(tables.get('items', {}).get('supplements', ()))
         self.sale_specs = defaultdict(set)
         lines, campaigns = defaultdict(list), defaultdict(list)
         for r in tables.get('items', {}).get('rows', []):
             if r[0] in days:
                 lines[r[0]].append(r)
+                if r[1] in supplements:
+                    self.nonphysical.add((str(r[2]),str(r[3])))
         for r in tables.get('adproducts', {}).get('rows', []):
             campaigns[r[0]].append(r)
         for day, d in days.items():
@@ -144,6 +148,8 @@ class _Facts:
                     and d.get('income') == sum(r[10] for r in rows)):
                 grouped = defaultdict(list)
                 for r in rows:
+                    # Verify every receipt first. Price adjustments are money, not stock demand.
+                    if r[1] in supplements:continue
                     gid, sku = str(r[2]), str(r[3])
                     self.skus[day, gid, sku] += r[6]
                     self.sale_specs[day, gid, sku].add(tables.get('saleSpecs', {}).get(r[1], (r[4], r[5])))
@@ -204,7 +210,7 @@ class _Facts:
         rows = {}
         for checked, gid, sku, title, spec, state, units, unit, group, sold in stock:
             key = (str(gid), str(sku))
-            if not gid or not sku:
+            if not gid or not sku or key in self.nonphysical:
                 continue
             current = _day((checked or '')[:10])
             if current and current > self.today:

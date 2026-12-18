@@ -9,7 +9,7 @@
 | 位置 | 内容 | 归属 |
 | --- | --- | --- |
 | `STATE_DIRECTORY/members.db` | `members`、`invitations` | 登录服务的成员身份、空间、角色和邀请 |
-| `work/accounts/registry.db` | `accounts`、`automatic_labels`、`removed_accounts` | 全局店铺登记、自动命名标记及移除历史 |
+| `work/accounts/registry.db` | `accounts`、`automatic_labels`、`removed_accounts`、`return_cost_rules` | 店铺登记、自动命名标记、移除历史和分工作空间的售后规则 |
 | `work/accounts/{id}/pdd.db` | 原始明细、核算基础表、成本版本、今日快照 | 单店 |
 | 同目录 `collection.db` | 来源覆盖、独立明细、账单、流量和推广证据 | 单店 |
 | 同目录 `aftercare.db`、`jobs.db` | 人工复核和同步历史 | 单店 |
@@ -70,6 +70,9 @@
 仅在本期闭日账单已有对应订单覆盖时选择历史原单。订单存在于可比的边界商品行、付款凭据与销售账本时，优先核对这三者。原始历史文件与已留存信息冲突时禁止覆盖。重导同一文件保持幂等。该表不授予整日销售覆盖，也不向 `parts`、`payment_orders`、`p_sale` 或成本表补入销售。备份与回退按整店两库同一时点处理。旧版可忽略新增表，回退后需重核跨期状态。
 
 ## 手工核实与任务轨迹
+
+- `registry.db` 中的 `return_cost_rules(revision, workspace, enabled, stamp, zero_reships)` 只追加。按已就绪的登记目录、平台店铺号和所属工作空间读取最新版本。`enabled` 表示未另记的退货回收及账外支出归零，`zero_reships` 表示未另记的已完成补寄归零，均默认关闭。读旧库不建表，旧版只有退货规则时补寄仍关闭。获得店主明确指示后由 `return_rules.configure` 在写事务内验证工作空间及上一版本，按需扩列并追加新版本。原值不变则幂等。回退时按当前版本追加旧设置，不删除历史记录。该表随登记库备份，登记库和售后库及其 WAL 的变化均使工作台缓存失效。
+- 一次性补差价成本与普通实物单价分开保存。`p_cost` 基础单价为零，`p_cost_detail` 保存 `charge`，一次性版本另存 `anchor` 和总分数 `total`。同一事务只在首笔 `p_cost_order` 登记一次实际总成本，版本与整单覆盖共享一条 `p_cost_log` 并一起撤销。旧版读取基础单价和整单覆盖也只会扣一次。缺少匹配的首笔凭据时禁止把后续订单按免费处理。
 
 - `aftercare.db` 中 `review` 和 `service_review` 分别记录售后调整和待识别费用用途。按店铺及对应业务编号读取最新修订，保留撤销记录。两项复核都校验原始凭据签名和人工版本。
 - `jobs.db` 中 `job_log` 保留任务和步骤的起止时间、模式与结果。同步状态文件服务于即时展示，历史排查使用执行记录结合逐日覆盖。

@@ -68,6 +68,17 @@ def settings(db,mid):
     if has_table(db,'p_cost_order'):
         result['orders']={str(sn):json.loads(raw) for sn,raw in db.execute(
             'SELECT sn,body FROM p_cost_order WHERE mid=?',(mid,))}
+    # A dedicated one-fen price adjustment is sold in units of money.
+    # Neither a large quantity nor a title substring establishes that on its own.
+    columns={r[1] for r in db.execute('pragma table_info(p_sale)')}
+    if {'mid','sn','sku','day','qty','income','goods','goods_id'}<=columns:
+        clock='trade_time' if 'trade_time' in columns else "''"
+        for sn,sku,day,qty,title,gid,when in db.execute(f"""select sn,sku,day,qty,goods,goods_id,{clock}
+                from p_sale where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,)):
+            name=re.sub(r'\s+','',str(title))
+            if (sn and sku and gid and type(qty) is int and re.fullmatch(
+                    r'(?:【(?:购买前须联系客服确认|请先联系客服)】)?补(?:收|拍)?差价专用(?:商品|链接)?',name)):
+                result.setdefault('supplements',{})[sn]=[str(sku),day,qty,str(gid),str(when or '')]
     return result
 
 
@@ -77,6 +88,8 @@ class Rates:
         self.prices=defaultdict(dict)
         self.orders=dict(options.get('orders',{}))
         self.bundles=options.get('bundles',{})
+        self.supplements=options.get('supplements',{})
+        self.money_skus={x[0] for x in self.supplements.values()}
         for row in prices:
             sku,day=str(row['sku']),row['since']
             detail=options.get('details',{}).get(sku,{}).get(day)
@@ -111,7 +124,7 @@ class Rates:
         once={}
         for i in items:
             _,rate=self.version(i['sku'],day)
-            if not rate or type(rate['unit'])!=int or rate['unit']<0:return None
+            if i['sku'] in self.money_skus or not rate or rate.get('charge') or type(rate['unit'])!=int or rate['unit']<0:return None
             units+=rate['unit']*i['qty']
             for k in rate.get('once',()):
                 charge=rate['parts'][k]
@@ -124,6 +137,9 @@ class Rates:
         if (not sku and not bundle) or not day or type(qty)!=int or qty<=0:
             return None
         override=self.orders.get(str(sn))
+        line=self.supplements.get(sn)
+        special=line and line[:3]==[str(sku),day,qty]
+        if line and not special:return None
         if override:
             if (str(sku),day,qty)!=(override['sku'],override['day'],override['qty']):
                 return None
@@ -131,12 +147,29 @@ class Rates:
             if override.get('composition')!=(order_bundles.identity(bundle) if bundle else None):
                 return None
             if 'total' in override:
+                if override.get('charge')=='once':
+                    rate=self.version(sku,day)[1]
+                    if (not special or not rate or rate.get('charge')!='once'
+                            or rate.get('anchor')!=sn or rate.get('total')!=override['total']):return None
                 return override['total']
             day=override['dispatch']
         if bundle:return self._mixed_cost(bundle['items'],day)
+        if str(sku) in self.money_skus and not special:return None
         _,rate=self.version(sku,day)
         if not rate or type(rate['unit'])!=int or rate['unit']<0:
             return None
+        if rate.get('charge'):
+            if not special or rate['unit'] or rate['charge'] not in ('none','once','order'):return None
+            if rate['charge']=='once':
+                anchor=rate.get('anchor')
+                first=self.orders.get(anchor,{})
+                original=self.supplements.get(anchor)
+                if (sn==anchor or not original or first.get('charge')!='once' or first.get('sku')!=str(sku)
+                        or original[:4]!=[str(sku),first.get('day'),first.get('qty'),line[3]]
+                        or self.version(sku,original[1])[1]!=rate
+                        or first.get('total')!=rate.get('total')):return None
+            return rate['fixed'] if rate['charge']=='order' else 0
+        if special and rate['unit']:return None
         return rate['unit']*qty+rate['fixed']
 
     def get(self,key):
@@ -203,7 +236,7 @@ def persist(db,mid,changes,kind,memo,impact,undo=None):
             else:
                 db.execute("""INSERT INTO p_cost(mid,sku,since,cents) VALUES(?,?,?,?)
                   ON CONFLICT(mid,sku,since) DO UPDATE SET cents=excluded.cents""",(mid,*key,new['unit']))
-                if 'parts' in new:
+                if 'parts' in new or 'charge' in new:
                     db.execute('INSERT INTO p_cost_detail VALUES(?,?,?,?)',(mid,*key,encode(new)))
     db.execute('INSERT INTO p_cost_log(mid,stamp,kind,memo,changes,impact,undone) VALUES(?,?,?,?,?,?,?)',
                (mid,dt.datetime.now(TZ).isoformat(timespec='seconds'),kind,memo,encode(changes),encode(impact),undo))
@@ -232,6 +265,9 @@ def cost_orders(data,rates):
         total=0 if waived else rates.resolve(sn,sku,d,qty)
         if counts[sn]>1 or conflict or sn in pending_cost:total=None
         order=dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
+        if sn in rates.supplements:
+            order['supplement']=True
+            if total is None:order['costReason']='补差价的件数代表分，请单独选择成本计法'
         if bundle:
             order['items']=[{k:i[k] for k in ('goods_id','goods','spec','sku','qty')} for i in bundle['items']]
             order['missingSkus']=[i['sku'] for i in rates.missing_items(sn,d)]
@@ -296,6 +332,15 @@ def product_catalog(data,orders,history=()):
 def build_book(data,rates,log):
     rows=sorted((row for _,row in cost_orders(data,rates)),key=lambda r:(r['day'],r['sn']),reverse=True)
     catalog=product_catalog(data,rows,rates.prices)
+    supplements=defaultdict(list)
+    for r in rows:
+        if r.get('supplement'):supplements[r['sku']].append(r)
+    for item in catalog:
+        matches=supplements.get(item['sku'])
+        if not matches:continue
+        first=min(matches,key=lambda r:(r['day'],rates.supplements[r['sn']][4],r['sn']))
+        item['supplement']=dict(orders=len(matches),income=sum(r['qty'] for r in matches),
+                                day=first['day'],anchor=first['sn'])
     touched=set()
     undone={x['undo'] for x in log if x['undo']}
     for event in log:
@@ -306,10 +351,40 @@ def build_book(data,rates,log):
     return dict(today=data['today'],catalog=catalog,orders=rows,versions=dict(rates.prices),log=log)
 
 
+def supplement_changes(book,rates,row,sku,day):
+    """An explicitly chosen one-time expense is one linked, reversible version and order."""
+    mode=row.get('charge')
+    require(mode in ('once','none','order'),'补差价商品请单独选择成本计法，不能填每件单价')
+    fee=money(row.get('price'))
+    require((mode=='none')==(fee==0),'无新增成本请选零成本，有成本请填写实际金额')
+    item=next(x for x in book['catalog'] if x['sku']==sku)
+    source=item['supplement']
+    require(day==source['day'],'请按该补差价 SKU 首次成交日登记')
+    require(not (set(rates.prices.get(sku,{}))-{day}),'存在其他生效版本，请先核实补差价历史成本')
+    orders=[r for r in book['orders'] if r['sku']==sku or any(p['sku']==sku for p in r.get('items',()))]
+    require(item['goods_id'] and orders and all(r.get('supplement') and not r['locked']
+            and rates.supplements[r['sn']][:4]==[sku,r['day'],r['qty'],item['goods_id']] for r in orders),
+            '补差价商品仍有未匹配或不同计价的订单')
+    existing=rates.get([sku,day])
+    anchor=source['anchor']
+    require(not existing or existing.get('anchor',anchor)==anchor,'首笔补差价订单已变化，不能重复登记')
+    require(all(not r['override'] or (r['sn']==anchor and r['override'].get('charge')=='once'
+            and existing and existing.get('anchor')==anchor) for r in orders),'已有整单成本，不能重复计入补差价')
+    first=next(r for r in orders if r['sn']==anchor)
+    new=dict(unit=0,fixed=fee if mode=='order' else 0,charge=mode)
+    override=None
+    if mode=='once':
+        new.update(anchor=anchor,total=fee)
+        override=dict(sku=sku,qty=first['qty'],day=day,total=fee,charge='once')
+    return [[key,old,value] for key,old,value in (([sku,day],existing,new),([anchor],first['override'],override))
+            if old!=value]
+
+
 def changes_for(payload,book,rates):
     action=payload.get('op')
     require(action in ('set','import','adjust','order','undo'),'未知成本操作')
     known={r['sku']:r.get('goods_id','') for r in book['catalog']}
+    supplements={r['sku'] for r in book['catalog'] if r.get('supplement')}
     changes=[]
     if action=='undo':
         event=next((e for e in book['log'] if e['id']==payload.get('event') and e['canUndo']),None)
@@ -319,6 +394,7 @@ def changes_for(payload,book,rates):
         sn=payload.get('sn')
         order=next((r for r in book['orders'] if r['sn']==sn),None)
         require(order and not order['locked'],'仅可核算已匹配且有正式报表的订单')
+        require((order.get('override') or {}).get('charge')!='once','此单已记一次性成本，请在补差价 SKU 中调整')
         new=dict(sku=order['sku'],qty=order['qty'],day=order['day'])
         if order.get('items'):
             import order_bundles
@@ -352,6 +428,12 @@ def changes_for(payload,book,rates):
             day=valid_date(row.get('day'))
             require((sku,day) not in seen,'同一 SKU 和生效日重复')
             seen.add((sku,day))
+            if sku in supplements:
+                require(action=='set' and 'charge' in row,
+                        '补差价的件数是计价单位。请在对应 SKU 单独选择成本计法，表格留空')
+                changes.extend(supplement_changes(book,rates,row,sku,day))
+                continue
+            require('charge' not in row,'仅限已核实的补差价商品')
             key=[sku,day]
             old=rates.get(key)
             if action=='adjust':
