@@ -68,6 +68,45 @@ def _floor_price(total,fee,goal):
             return receipt
 
 
+def _offer_window(total,fee,goal,price,promo):
+    """Target list price and continuous discount cap, in fen.
+
+    The first feasible receipt can have a later neighbour that fails. Retain
+    the safe interval containing the quoted price, then, if necessary, move
+    the target up until every discount from zero through promo works.
+    """
+    first=_floor_price(total,fee,goal)
+    if first is None:return None,None
+    # ceil(a)+ceil(b) <= ceil(a+b)+1. Above this bound every receipt
+    # qualifies, so even a very large price/discount costs <= 10000 checks.
+    end=_ceil((total+1)*BPS,BPS-fee-goal) if fee and goal else first
+    lowest=first
+    for x in range(min(price if price is not None else first,end-1),first,-1):
+        if x-_ceil(x*fee,BPS)-total<_ceil(x*goal,BPS):
+            lowest=x+1
+            break
+    limit=price-lowest if price is not None and price>=lowest else None
+    if promo is None:return None,limit
+    for x in range(max(first,price or 0)+1,end):
+        if x>lowest+promo:break
+        if x-_ceil(x*fee,BPS)-total<_ceil(x*goal,BPS):
+            lowest=x+1
+    return lowest+promo,limit
+
+
+def covers_offer(p,pricing,single,*,fixed=0):
+    """Check both list prices again on edits, old drafts and approvals."""
+    promo=p.get('promo')
+    if any(type(x) is not int for x in (promo,single,p.get('price'),pricing.get('total'),
+                                        p.get('feeBps'),p.get('targetBps'),fixed)):
+        return False
+    for price in (p['price'],single):
+        if price<=promo:return False
+        _,limit=_offer_window(pricing['total']+fixed,p['feeBps'],p['targetBps'],price,promo)
+        if limit is None or limit<promo:return False
+    return True
+
+
 def _pricing(p,checks):
     missing=[label for k,label in NUMBER.items() if k!='stock' and p[k] is None]
     if missing:checks.append('试算缺少'+'、'.join(missing)+'。未填写的项目按未知处理。')
@@ -82,10 +121,10 @@ def _pricing(p,checks):
     net=None if None in (fee,total) else receipt-fee-total
     margin=None if not receipt or net is None else net*BPS//receipt
     even=_floor_price(total,rate,0)
-    needed=_floor_price(total,rate,goal)
     break_even=None if None in (even,promo) else even+promo
-    target=None if None in (needed,promo) else needed+promo
-    max_promo=None if None in (price,needed) or price<needed else price-needed
+    target,max_promo=_offer_window(total,rate,goal,price,promo)
+    if target is not None and target>_floor_price(total,rate,goal)+promo:
+        checks.append('平台费和目标利润分别向上取整。目标标价与优惠上限已避开不达标的金额，优惠从零起逐分核验。')
     max_ad=None
     if None not in (base,fee,goal) and receipt and rate+goal<BPS:
         available=receipt-fee-base-_ceil(receipt*goal,BPS)

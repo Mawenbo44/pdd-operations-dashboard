@@ -89,7 +89,7 @@ window.OpsLaunch=(()=>{
   return `<section class="panel ln-card">
    <div class="ln-line"><h2>${esc(productName(d))}</h2><small>${when(d.checked)} · 本店方案</small></div>
    <div class="ln-tags">${chip('成本 '+money(d.input.cost)+' / '+d.input.unit)}${chip(goal(d.input))}${chip((market.ownCount??own.length)+' 条本店记录')}${chip((market.buyerCount??samples.length)+' 条买家端样本')}</div>
-   <div class="ln-decision"><b>均衡方案初判 · ${esc(d.decision)}</b><p>${esc(market.note)}</p></div>
+   <div class="ln-decision">${d.historicalPricing?'<b>历史方案沿用旧定价规则，优惠与推广金额仅供回看。请用原参数重新生成后再决策。</b>':`<b>均衡方案初判 · ${esc(d.decision)}</b>`}<p>${esc(market.note)}</p></div>
    ${fold('查看测算依据与市场样本',`<div class="ln-metrics">${pricing.map(([label,k])=>metric(label,k==='feeBps'?rate(d.input[k]):money(d.input[k]))).join('')}</div>
     <h3>外部价格参考 · 展示 ${samples.length} 条</h3>${peerRows||emptyNote('未取得适合的市场样本。')}
     <h3>本店相似规格 · 展示 ${own.length} 条</h3>${ownRows||emptyNote('缺少本店同类成交样本。')}
@@ -100,7 +100,7 @@ window.OpsLaunch=(()=>{
  }
  function unitInfo(s){
   const rates=[['采购支出',money(s.purchase)],['运费',money(s.shipping)],['包装',money(s.pack)],['平台费率',rate(s.feeBps)],
-   ['推广费',money(s.ad)],['商家优惠',money(s.promo)],['售后预留',money(s.risk)],['商家优惠上限',money(s.maxPromo)],
+   ['单笔推广试算',money(s.ad)],['商家优惠',money(s.promo)],['售后预留',money(s.risk)],['商家优惠上限',money(s.maxPromo)],
    ['建议单买价',money(s.singlePrice)],['目标标价',money(s.target)]];
   return fold('定价明细与风险试算',`<div class="ln-metrics">${rates.map(row=>metric(...row)).join('')}</div>${bullets(s.stress)}`)
  }
@@ -124,7 +124,7 @@ window.OpsLaunch=(()=>{
       <span>${esc(p.summary)}</span><small>${list(p.skus).length} 个规格 · 日预算 ${money(p.daily)}</small></button>`).join('')}
     </div>
     <div id="lnSpecs"></div>
-    <p class="ln-caption">投产比下限按目标利润下可承受的最高推广费测算。“—”表示数据待核或不适用。</p>
+    <p class="ln-caption">优惠上限指从零到该金额的每一分钱都能满足目标利润。日预算限制总消耗，单笔推广上限按目标利润计算。“—”表示数据待核或不适用。</p>
     ${writable()?`<div class="ln-line ln-last">
      <label class="ln-check"><input name="ai" type="checkbox">AI 优化文案排列</label>
      <button class="primary" id="lnApprove">确认方案，制作商品</button>

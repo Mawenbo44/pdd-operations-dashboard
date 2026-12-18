@@ -251,7 +251,7 @@ function daily() {
     $('days').textContent = $('gap').textContent = '';
     return;
   }
-  let sum = 0, missing = 0, estimates = 0, manualOnly = 0, rows = [];
+  let sum = 0, missing = 0, estimates = 0, rows = [];
   for (let i=span; i>=0; i--) {
     const day = shift(lo,i), r = summaries.get(day);
     const inc = D.incremental.days[day];
@@ -259,9 +259,9 @@ function daily() {
     else {
       sum += r.profit;
       if (r.estimated) estimates++;
-      if (r.fee_source==='manual' && r.other==null) manualOnly++;
     }
-    const notes = r ? [...r.gaps] : ['无记录，请全量对账'];
+    const notes = r ? [...r.gaps] : ['尚无当日记录'];
+    if (r?.balanceBeforeOther!=null) notes.push('未计其他经营净扣款的余额 ¥'+money(r.balanceBeforeOther)+'，不计入利润');
     if (r?.basis) notes.push('明细核验 · '+r.basis);
     if (r?.estimated) notes.push('增量估算');
     if (r?.refund_coupon) notes.push('退券 ¥'+money(r.refund_coupon)+' 已计入其他扣款，成功退款仅列实际退款');
@@ -289,8 +289,7 @@ function daily() {
     D.incremental.error,
     D.incremental.stamp ? '增量数据截至 '+D.incremental.stamp.replace('T',' ').slice(0,19) : '',
     missing ? missing+' 天资料不全或对账有差异，补齐后再汇总。' : '',
-    estimates ? estimates+' 天使用增量估算。' : '',
-    manualOnly ? manualOnly+' 天仅登记了平台净费，未计入其他经营净扣款。' : ''
+    estimates ? estimates+' 天使用增量估算。' : ''
   ].filter(Boolean).join(' · ');
   $('days').innerHTML = table(['日期','商家实收','SKU 成本','成功退款','推广消耗','平台净费','其他扣款','经营利润','核对结果'],rows);
   $('days').querySelectorAll('tbody tr').forEach((row,i)=>{

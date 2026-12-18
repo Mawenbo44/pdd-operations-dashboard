@@ -236,7 +236,8 @@ async function read(){
     ['成交实收估算','income'],['货款入账（含券）','cash'],['成功退款','refund'],['商品推广消耗','spend'],
     ['SKU 综合成本','cost'],[d.fee_source==='manual'?'平台净费（手填）':'净技术服务费（账单）','fee'],
     ['其他经营净扣款','other'],['其中申诉补回（已冲抵）','appeal']
-  ] : [['预计商家实收','income'],['今日成功退款','refund'],['今日商品推广消耗','spend'],['扣退款和推广后余额（未扣成本及平台费）','before'],['SKU 综合成本','cost'],['平台净费用','fee']];
+  ] : [['预计商家实收','income'],['已采成功退款','refund'],['今日商品推广消耗','spend'],
+    ['仅扣已采退款和推广后的余额','before'],['SKU 综合成本','cost'],['平台净费（手填）','fee'],['其他经营净扣款','other']];
   if(d.incremental && d.omit && d.before_cost!=null && d.gaps.length===1)
     labels.push(['扣商品成本前余额','before_cost']);
   for(const [i,[label,key]] of labels.entries()) {

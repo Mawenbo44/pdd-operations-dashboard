@@ -194,8 +194,10 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
             else:
                 pending=True
                 message='发货状态或全额扣回待核'
-                if line and sn and line['status']=='未发货，退款成功':
-                    pending_cost.add(sn)
+                # A missing, ambiguous or contradictory dispatch record cannot
+                # prove either a normal fulfilment or a waived cost. Carry the
+                # hold back to the order, including sales outside this window.
+                if sn:pending_cost.add(sn)
         elif mode in ('补寄','退货待核'):
             if ref not in disputed:signatures[ref]=signature(r)
             if ref in disputed:

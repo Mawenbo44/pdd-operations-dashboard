@@ -33,6 +33,7 @@ class CostExchange(unittest.TestCase):
         self.folder=reg.base/reg.original
         self.folder.mkdir(exist_ok=True)
         shutil.copyfile(data.path,self.folder/'pdd.db')
+        data.confirmed_statements(self.folder)
         self.root='/shop/'+reg.original+'/desk/'
         self.other=reg.other
         token=patch.object(web.gateway_identity,'credential',return_value='a'*64)

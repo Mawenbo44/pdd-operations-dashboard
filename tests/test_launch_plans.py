@@ -97,6 +97,45 @@ class LaunchPlans(unittest.TestCase):
         self.info['days'][0]['income']+=1
         self.assertIsNone(self.fixture()['market']['own'][0]['units'])
 
+    def test_price_and_discount_remain_safe_at_every_cent_including_single_orders(self):
+        p=dict(self.full,cost=118,goal=500,goalType='rate',shipping=0,pack=0,ad=0,feeBps=60,specs=[4])
+        for ref,promo,price,target,limit in [(500,0,500,500,0),(501,0,502,502,0),(502,0,502,502,0),
+                                             (504,1,504,503,2),(502,2,504,504,2),(514,2,514,504,12)]:
+            with self.subTest(ref=ref,promo=promo):
+                self.stock[0][7:9]=[501,ref]
+                sku=self.balanced(self.fixture(dict(p,promo=promo)))
+                self.assertEqual((sku['price'],sku['target'],sku['maxPromo']),(price,target,limit))
+                manual=lp.product.build(dict(sku['productInput'],name='白砂糖'))['pricing']
+                self.assertEqual((manual['target'],manual['maxPromo']),(target,limit))
+                for value in (price,sku['singlePrice']):
+                    for discount in range(limit+1):
+                        receipt=value-discount
+                        self.assertGreaterEqual(receipt-(receipt*60+9999)//10000-472,
+                                                (receipt*500+9999)//10000)
+                self.assertGreater(sku['singlePrice'],price)
+
+    def test_unlisted_product_family_requires_product_identity_and_compatible_pack(self):
+        for name,different in [('花瓶','花瓶清洁刷'),('生姜','生姜洗发水'),('滤芯A12','滤芯A13')]:
+            with self.subTest(name=name):
+                self.stock=[ [self.prev,str(i),str(i),title,spec,'在售',5,1000,price,1]
+                     for i,(title,spec,price) in enumerate([(name,'4斤',1400),(different,'4斤',6000),
+                           (name,'4斤混装',5500),(name+'5斤','4斤',7000),(name,'4斤特级',8400)],1)]
+                result=self.fixture(dict(self.full,name=name,specs=[4]))
+                self.assertEqual(self.balanced(result)['reference'],1400)
+                self.assertEqual(result['market']['ownCount'],1)
+                self.assertIn('品名',str(result['market']['gaps']))
+
+    def test_unlisted_buyer_samples_do_not_leak_into_the_median(self):
+        with patch.object(lp.buyer_samples,'read',return_value=dict(state='ok',rows=[
+                dict(key=str(i),sku=sku,title=title,checked=ledger.stamp(),source='样本',price=price,
+                     listPrice=price,salesText='',url='',conditions='')
+                for i,(title,sku,price) in enumerate([
+                    ('花瓶','4斤',600),('花瓶清洁刷','4斤',1200),('花瓶','4斤特级',3000),
+                    ('小花瓶','4斤',1400),('花瓶5斤','4斤',1300)],100)])):
+            result=self.fixture(dict(self.full,name='花瓶',specs=[4]))
+        self.assertEqual(result['market']['buyerCount'],1)
+        self.assertEqual(self.balanced(result)['buyerPrice'],600)
+
     def test_stale_offsale_and_zero_inventory_excluded_from_selling_price(self):
         for i,v in [(0,'2000-01-01'),(5,'未在售'),(6,0),(8,None)]:
             prev=self.stock[0][i]
@@ -175,6 +214,23 @@ class LaunchPlans(unittest.TestCase):
         raised=self.fixture(dict(self.full,ad=1000,daily=900))
         self.assertEqual(raised['plans'][1]['daily'],0)
         self.assertTrue(self.balanced(raised)['review'])
+
+    def test_tight_daily_budget_does_not_reprice_an_order(self):
+        self._verified_campaign()
+        self.stock[0][8]=2400
+        base=self.fixture(self.full)['plans'][1]['skus'][0]
+        for budget,limit,orders in [(1,0,0),(429,0,0),(430,430,1),(860,860,2),(820,820,1),
+                                    (2580,2580,6),(3000,2580,6)]:
+            with self.subTest(budget=budget):
+                result=self.fixture(dict(self.full,daily=budget))
+                plan=result['plans'][1]
+                for k in ['price','ad','net','maxAd','target','maxPromo','roi']:
+                    self.assertEqual(plan['skus'][0][k],base[k])
+                self.assertEqual((plan['daily'],plan['sampleOrders'],plan['budgetOrders']),(limit,6,orders))
+                self.assertIn(f'{orders} 单',plan['summary'])
+                if not orders:self.assertIn('预算',result['decision'])
+        manual=self.fixture(dict(self.full,ad=375,daily=370))['plans'][1]
+        self.assertEqual((manual['skus'][0]['ad'],manual['daily'],manual['budgetOrders']),(375,0,0))
 
     def test_changed_spec_cannot_lend_sales_to_current_advice(self):
         self._verified_campaign()

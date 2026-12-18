@@ -453,6 +453,17 @@ class Publish(unittest.TestCase):
         self.assertEqual(result['fingerprint'], publish.preview(MALL, draft(ad=10), IMAGE)['fingerprint'])
         self.assertNotEqual(result['fingerprint'], publish.preview(MALL, draft(stock=14), IMAGE)['fingerprint'])
 
+    def test_positive_net_does_not_waive_target_margin_for_individual_prices(self):
+        self.save()
+        for group,single,promo in [(500,501,0),(501,502,1),(502,504,2)]:
+            p=draft(cost=236,shipping=0,pack=0,feeBps=60,price=group,promo=promo)
+            p['singlePrice']=single
+            self.assertEqual(p['pricing']['net'],25)
+            preview=publish.preview(MALL,p,IMAGE)
+            self.assertIn('目标利润',str(preview['blockers']))
+            self.assertFalse(preview['ready'])
+        self.http.assert_not_called()
+
     def test_bad_product_cannot_be_approved(self):
         self.save()
         for product in [draft(ad=None), draft(cost=990), draft(stock=1), draft(brand=''), draft(units=1),

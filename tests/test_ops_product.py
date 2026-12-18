@@ -39,6 +39,40 @@ class Pricing(unittest.TestCase):
             self.assertTrue(holds(proposal))
             self.assertFalse(any(holds(n) for n in range(proposal)))
 
+    def test_discount_range_cannot_cross_an_isolated_bad_receipt(self):
+        def quote(price,promo=0):
+            return ops.build(product(cost=472,units=1,shipping=0,pack=0,ad=0,risk=0,feeBps=60,
+                                     targetBps=500,price=price,promo=promo))
+        for price,goal,limit in [(499,500,None),(500,500,0),(501,502,None),(502,502,0),(510,502,8)]:
+            with self.subTest(price=price):
+                stats=quote(price)['pricing']
+                self.assertEqual((stats['target'],stats['maxPromo']),(goal,limit))
+        bad=quote(502,1)
+        self.assertIn('取整',str(bad['checks']))
+        self.assertEqual(bad['pricing']['target'],503)
+        self.assertEqual(quote(504,2)['pricing']['maxPromo'],2)
+        self.assertEqual(quote(501,1)['pricing']['net'],25)
+        self.assertIsNone(quote(501,1)['pricing']['maxPromo'])
+
+    def test_caps_against_whole_fen_oracle_including_nearly_100_percent(self):
+        for total,fee,goal in [(0,1,1),(0,0,0),(3,4970,5000),(472,60,500),(16,7600,950),
+                               (1,4999,5000),(7,0,9998),(499,560,0),(5,9000,950)]:
+            def ok(x,*,f=fee,g=goal,c=total):
+                return (x>0 or not g) and (x-c-(x*f+9999)//10000)*10000>=x*g
+            first=ops._floor_price(total,fee,goal)
+            for price in (first-1,first,first+1,first+10,first+378,first+10020):
+                if price<0:continue
+                expected=next((x+1 for x in range(price,first-1,-1) if not ok(x)),first)
+                for promo in (0,1,9,1000):
+                    target,cap=ops._offer_window(total,fee,goal,price,promo)
+                    self.assertEqual(cap,price-expected if expected<=price else None)
+                    self.assertTrue(all(ok(x) for x in range(target-promo,target+1)))
+                    if cap is not None and promo<=cap:
+                        self.assertEqual(target,price-cap+promo)
+        # The scan depends only on the rounding interval, never on money size.
+        self.assertEqual(ops._offer_window(472,60,500,ops.MAX_FEN,ops.MAX_FEN-502),
+                         (ops.MAX_FEN,ops.MAX_FEN-502))
+
     def test_null_and_zero_are_distinct(self):
         p=ops.build(dict(name='测试品'))['pricing']
         self.assertTrue(all(v is None for v in p.values()))

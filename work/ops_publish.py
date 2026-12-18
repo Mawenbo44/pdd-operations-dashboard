@@ -211,6 +211,8 @@ def _one(mid, product, image, cfg, message, *, variant=False, thumb=None):
             blockers.append('请补全定价、优惠和全部费用并重新试算')
         elif pricing['net'] < 0:
             blockers.append('当前试算单笔亏损，请先调整定价或成本')
+        elif not ops_product.covers_offer(p,pricing,price):
+            blockers.append('拼单价或单买价在当前优惠范围内未达到目标利润，请重新试算')
         if not quantity:
             blockers.append('可售库存须满足至少一单')
         if cfg and all(ids.values()):

@@ -59,6 +59,9 @@ def _attach(folder,mid,runs,key):
 
 def page(folder,mid,data,analysis,runs,key):
     _attach(folder,mid,runs,key)
+    for r in runs:
+        if r.get('priceVersion')!=launch_plans.PRICE_VERSION:
+            r['historicalPricing']=True
     # Preserve inputs and historical identities. Show improved coverage after
     # late reconciliations without silently shifting the 30-day observation window.
     refresh_replays(folder,mid,runs)
@@ -136,8 +139,8 @@ def _plan(db,mid,data,folder,body,now,ref):
     r.update(id=ref,checked=now,state='planned',demo=demo,facts=facts)
     related={v['goodsId'] for v in r['market']['own']}
     media=launch_media.library(folder,mid)
-    r['photoKeys']=[p['key'] for p in media if p['goodsId'] in related or (
-        r['market'].get('family') and r['market']['family'] in p['title'])]
+    _,_,matches=launch_plans._matcher(r['input'])
+    r['photoKeys']=[p['key'] for p in media if p['goodsId'] in related or matches(p['title'])]
     if demo:r['gaps'].insert(0,'成本、目标和各项费用为演练参数，不写入账本，禁止真实发布或创建推广任务。')
     r['replay']=_replay(folder,mid,r)
     lessons=[]
@@ -229,14 +232,14 @@ def _draft(db,mid,data,r,body,now,ref):
         m=child['pricing']
         if not s['ready'] or m['net'] is None or not m['receipt']:
             blocks.append('费用未齐或售价缺失')
-        elif m['net']<(r['input']['goal'] if r['input']['goalType']=='amount' else
-                       product._ceil(m['receipt']*r['input']['goal'],10000)):
-            blocks.append(s['sku']+' 未达到本次目标利润')
         sid=row.get('specId') or ''
         require(isinstance(sid,str) and re.fullmatch(r'(?:[1-9][0-9]{0,17})?',sid),'规格编号格式错误')
         thumb=row.get('image') or ''
         require(not thumb or publish._image(thumb),'请使用拼多多图片空间地址')
         single=product._int(row.get('singlePrice',s['singlePrice']),'单买价')
+        fixed=r['input']['goal'] if r['input']['goalType']=='amount' else 0
+        if m['net'] is not None and not product.covers_offer(raw,m,single,fixed=fixed):
+            blocks.append(s['sku']+' 的拼单价或单买价在优惠范围内未达到本次目标利润')
         variants.append(dict(input=child['input'],pricing=m,groupPrice=raw['price'],singlePrice=single,
                              specId=sid,image=thumb))
     base=variants[0]
@@ -263,7 +266,7 @@ def _draft(db,mid,data,r,body,now,ref):
 
 
 def validate_draft(db,mid,draft):
-    """Recheck quantities at request and confirmation, including saved older plans."""
+    """Recheck quantities and all offer prices, including saved older plans."""
     runs=load(db,mid,draft['launchId'])
     require(runs and not runs[0]['demo'] and runs[0].get('draftId')==draft['id'],
             '请重新核实正式方案和草稿')
@@ -276,6 +279,12 @@ def validate_draft(db,mid,draft):
         require(all(raw[k]==expected[k] for k in ('name','sku','cost','units')) and
                 sku['purchase']==launch_plans._purchase(run['input']['unit'],sku['units'],run['input']['cost'])
                 ==raw['cost']*raw['units'],'采购量或成本与方案不符，请重新生成')
+        goal=run['input']['goal']
+        fixed=goal if run['input']['goalType']=='amount' else 0
+        require(all(raw[k]==expected[k] for k in ('promo','feeBps','shipping','risk','pack','ad')) and
+                raw['targetBps']==goal-fixed and raw['price']==row.get('groupPrice') and
+                product.covers_offer(raw,product.build(raw)['pricing'],row.get('singlePrice'),fixed=fixed),
+                '售价、优惠或费用不符合本次目标利润，请重新试算')
 
 
 def validate_trial(db,mid,data,task):

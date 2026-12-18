@@ -76,6 +76,8 @@ def snapshot():
                              (mid,)).fetchone()[0]
 
     income = cost = missing = unmatched = unknown = 0
+    care = finance.get('care', {})
+    held = set(care.get('pendingCostOrders', ())).intersection(orders)
     for sn, item in orders.items():
         if sn in exact:
             sku = item['sku']
@@ -88,7 +90,9 @@ def snapshot():
         else:
             income += amount
         qty = item.get('qty')
-        if sn in exact and no_fulfilment(finance.get('care',{}).get('exempt',{}),sn,day,amount,qty):
+        if sn in held:
+            continue
+        if sn in exact and no_fulfilment(care.get('exempt',{}),sn,day,amount,qty):
             continue
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
@@ -99,7 +103,9 @@ def snapshot():
 
     gaps = []
     if duplicates:
-        gaps.append('订单号缺失或重复，请重新对账')
+        gaps.append('订单号缺失或重复，等待正式订单明细')
+    if held:
+        gaps.append('发货前退款履约凭据待核')
     if unknown:
         gaps.append(f'{unknown} 笔订单缺少实收金额')
     if unmatched:
@@ -108,13 +114,13 @@ def snapshot():
         gaps.append(f'{missing} 件商品待填成本')
     if unknown or duplicates:
         income = None
-    if missing or unmatched or duplicates:
+    if missing or unmatched or duplicates or held:
         cost = None
     refund = known_sum(cents(r['cents']) if r['status'] == '退款成功' else None for r in refunds)
     if refund is None:
         gaps.append('退款金额或状态待核')
     if pending:
-        gaps.append(f'{pending} 笔成功退款待确认完成日，请全量对账')
+        gaps.append(f'{pending} 笔成功退款缺少完成日')
         refund = None
     spend = cents(row['spend'])
     if spend is None:
@@ -122,8 +128,11 @@ def snapshot():
     if fee is None:
         gaps.append('今日平台净费用待填')
     before = income - refund - spend if None not in (income, refund, spend) else None
-    profit = None if gaps else before - cost - fee
+    # A manual technical fee cannot establish coupon reversals, penalties,
+    # subsidies or after-sales adjustments. Only the full flow can net them.
+    gaps.append('今日资金与售后明细尚未齐全，退券等其他经营净扣款未知，暂不计算利润')
     return dict(day=day, time=stamp.strftime('%H:%M:%S'), orders=len(orders), exact=len(exact),
                 income=income, spend=spend, refund=refund, refunds=len(refunds), cost=cost, fee=fee,
                 missing=missing, unmatched=unmatched, unknown=unknown, pending_refunds=pending,
-                before=before, profit=profit, gaps=gaps)
+                before=before, before_cost=None, other=None, profit=None, incremental=False,
+                error=finance.get('error',''), gaps=gaps)

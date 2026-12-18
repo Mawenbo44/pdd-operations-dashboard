@@ -84,6 +84,28 @@ class TestLaunch(unittest.TestCase):
         with self.assertRaises(ops.Invalid):
             self.call('request',id=d['id'])
 
+    def test_price_holes_in_single_or_coupon_range_block_stale_drafts(self):
+        raw=dict(self.raw,cost=472,goalType='rate',goal=500,feeBps=60,
+                 shipping=0,pack=0,risk=0,ad=0,specs=[1])
+        for promo,group,single in ((0,500,501),(1,501,504),(2,502,505)):
+            with self.subTest(promo=promo):
+                p=self.call('plan',input=dict(raw,promo=promo),demo=False)
+                r=self.call('selectPlan',id=p['id'],plan='balanced',units=[1])
+                d=self.call('launchDraft',id=r['id'],verified=True,variants=[
+                    dict(units=1,stock=20,price=group,singlePrice=single)])
+                self.assertIn('目标利润',str(d['launchBlocks']))
+                run=dict(r,draftId=d['id'])
+                with patch.object(launch,'load',return_value=[run]):
+                    with self.assertRaises(ops.Invalid):
+                        launch.validate_draft(None,1,dict(d,launchBlocks=[]))
+
+    def test_matching_photo_requires_more_than_an_unlisted_substring(self):
+        photos=[dict(title='花瓶清洁刷',key='unrelated',goodsId='1'),
+                dict(title='花瓶',key='same',goodsId='2')]
+        with patch.object(launch.launch_media,'library',return_value=photos):
+            p=self.call('plan',input=dict(self.raw,name='花瓶'))
+        self.assertEqual(p['photoKeys'],['same'])
+
     def test_weight_is_fixed_and_fractional_units_keep_whole_pack_stock(self):
         for name,cost,quantity,purchase in [
                 ('白砂糖5斤',200,2.5,500), ('白砂糖250克',201,0.25,51),

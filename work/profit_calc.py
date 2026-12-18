@@ -210,9 +210,14 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     if fee is None:
         gaps.append('平台净费用待填')
 
-    profit = None if gaps else income - cost - refund - spend - fee - (other or 0)
+    # A manual platform fee never substitutes for missing statement coverage.
+    balance = None if gaps else income - cost - refund - spend - fee
+    if other is None and (not inc or inc.get('bill_ready')):
+        gaps.append('缺少资金明细，其他经营净扣款未知')
+    profit = None if gaps else balance - other
     return dict(day=day, income=income, cost=cost, refund=refund, spend=spend, orders=len(orders),
                 paymentVerified=explained,paymentProof=payment,
+                balanceBeforeOther=balance if other is None else None,
                 fee=fee, fee_source=fee_source, spend_source=inc.get("spend_source") if inc else None, other=other, profit=profit, estimated=False,
                 refund_coupon=coupon,appeal=(inc or {}).get('appeal'),recovery=(inc or {}).get('recovery'),extra=(inc or {}).get('extra'),
                 gaps=list(dict.fromkeys(gaps)))
@@ -269,6 +274,8 @@ def reconcile(data, today=None):
         if day in flow.get('rejectedRefundDays',()):
             row.update(refund=None,profit=None)
             row['gaps'].append('售后复采记录冲突，退款待核')
+        if len(row['gaps'])>1:
+            row['balanceBeforeOther']=None
     # An undated success cannot be charged to a guessed day. Settled history
     # checks the independently reported daily refund amount before computing.
     selected = dict(incremental)

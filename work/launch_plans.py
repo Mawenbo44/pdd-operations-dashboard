@@ -18,6 +18,7 @@ from decisions import cash
 BPS = product.BPS
 UNITS = {'斤':500, '公斤':1000, '件':1}
 SIZE_VERSION = 2
+PRICE_VERSION = 2
 LABELS = dict(shipping='运费', pack='包装费', risk='售后及其他预留', feeBps='平台费率', promo='商家优惠')
 # Different test sizes and fractions of available headroom are planning constraints, never forecasts.
 MODES = (
@@ -131,17 +132,54 @@ def _latest_feedback(memory,known,today):
     return {gid:r['verdict'] for gid,r in latest.items()}
 
 
+def _plain_name(text):
+    """Remove explicit sizes, retaining model digits, colours and qualifiers."""
+    # Preserve a space between a model number and a following weight
+    # until the latter has been identified (e.g. "A12 500g").
+    import unicodedata
+    value=unicodedata.normalize('NFKC',str(text or '')).lower()
+    for size in (evidence.WEIGHT,evidence.COUNT):
+        value=size.sub('',value)
+    return evidence._text(re.sub(r'\(\s*\)|【\s*】|\[\s*\]','',value))
+
+
+def _same_unlisted(name,title,spec,unit):
+    # A contained noun ("花瓶" in "花瓶清洁刷") is not product identity.
+    # Do not generalize model numbers, pack types, gifts or arbitrary SKU text.
+    if not name or _plain_name(title)!=name:return False
+    if not spec:return True
+    variant=_plain_name(spec)
+    if variant not in ('','装',name):return False
+    title_sig=evidence._signature(title,'')
+    spec_sig=evidence._signature('',spec)
+    if title_sig['ambiguous'] or spec_sig['ambiguous']:return False
+    if (title_sig['grams'] or title_sig['count']) and (spec_sig['grams'] or spec_sig['count']):
+        qty=_qty(spec_sig,unit)
+        if qty is None or qty!=_qty(title_sig,unit):return False
+    return True
+
+
+def _matcher(p):
+    """Use the same identity rules for retail, buyer samples and photos."""
+    sig=evidence._signature(p['name'],'')
+    known_family=sig['family'] in competition.FAMILIES
+    family=sig['family'] if known_family else _plain_name(p['name'])
+    def related(title,spec=''):
+        if known_family:
+            return (competition.related(evidence._text(title),family)
+                    and sig['attrs']<=evidence._signature(title,spec)['attrs'])
+        return _same_unlisted(family,title,spec,p['unit'])
+    return family,known_family,related
+
+
 def _observations(folder,mid,today,p,memory):
     stock,info,tables,gaps=evidence._read(folder,mid)
     facts=evidence._Facts(info,tables,today)
-    sig=evidence._signature(p['name'],'')
-    family=sig['family'] or evidence._text(p['name'])
-    def related(title):
-        if family in competition.FAMILIES:
-            return competition.related(evidence._text(title),family)
-        return family in evidence._text(title)
+    family,known_family,related=_matcher(p)
+    if not known_family:
+        gaps.append('该品类没有预设同类词。只采用去除明确数量后品名一致、规格相容的样本，未确认同款的价格不参与中位价。')
     explicit=_fixed_quantity(p)
-    own=[v for v in facts.catalog(stock) if related(v['title'])]
+    own=[v for v in facts.catalog(stock) if related(v['title'],v['spec'])]
     if any(v['specConflict'] for v in own):
         gaps.append('部分历史成交规格缺失或与当前目录不同，未计入当前规格销量和付费推荐。')
     known={r['goodsId'] for r in own}
@@ -194,7 +232,7 @@ def _observations(folder,mid,today,p,memory):
         if r['skuUnits'] is not None:
             obs['sold']+=r['skuUnits']
             obs['seen']=True
-        if not active or not sig['attrs']<=here['attrs']:
+        if not active:
             continue
         if r['priceBasis']=='拼团展示价' and evidence._number(price) and price:
             obs['own'].append(price)
@@ -210,7 +248,7 @@ def _observations(folder,mid,today,p,memory):
     distinct=set()
     for row in buyer['rows']:
         key=(row['key'],row['sku'])
-        if row['key'] in known or key in distinct or not related(row['title']):
+        if row['key'] in known or key in distinct or not related(row['title'],row['sku']):
             continue
         distinct.add(key)
         here=evidence._signature(row['title'],row['sku'])
@@ -364,21 +402,29 @@ def _suggest(p,mode,n,obs,rates):
                 receipt=reference-promo
                 room=receipt-ceil(receipt*fee,BPS)-base-fixed-ceil(receipt*form['targetBps'],BPS)
             form['ad']=max(room,0)*mode[3]//100
-            if p['daily'] is not None:
-                form['ad']=min(p['daily'],form['ad'])
-            bits.append(f"单笔推广建议 {cash(form['ad'])}，按参考价可用余量的 {mode[3]}% 以内试算")
+            if p['daily']==0:
+                form['ad']=0
+                bits.append('日预算设置为零，按自然成交试算')
+            else:
+                bits.append(f"单笔推广建议 {cash(form['ad'])}，按参考价可用余量的 {mode[3]}% 以内试算")
         total=base+form['ad']
         target=_floor(total,p)+promo
         even=product._floor_price(total,fee,0)+promo
         price=max(reference or 0,target)
         if mode[0]=='steady':
-            price=max(price,_floor(total+raised,p)+promo)
+            reserve,_=product._offer_window(total+raised+fixed,fee,form['targetBps'],price,promo)
+            price=max(price,reserve)
             bits.append('报价留出每采购单位 0.10 元的涨价空间')
         elif mode[0]=='test' and own:
             price=max(target,min(obs['own']))
             bits.append('在目标利润允许时用较低的本店同量价格测款')
         elif not reference:
             bits.append('缺少有效参考价，按目标利润反推底价，不代表市场接受度')
+        first=target
+        target,_=product._offer_window(total+fixed,fee,form['targetBps'],price,promo)
+        price=max(price,target)
+        if target>first:
+            bits.append('平台费和目标利润分别向上取整，已避开逐分优惠时不达标的实收金额')
         if reference and target>reference:
             bits.append('目标价高于参考价 '+cash(target-reference)+'，先核实包装和成本，暂缓投放')
         if peer and target>peer:
@@ -386,12 +432,6 @@ def _suggest(p,mode,n,obs,rates):
         receipt=price-promo
         net=receipt-ceil(receipt*fee,BPS)-total
         required=fixed+ceil(receipt*form['targetBps'],BPS)
-        # Independent rounding can create isolated one-fen holes just above a feasible floor.
-        if net<required:
-            price=product._floor_price(total+fixed+1,fee,form['targetBps'])+promo
-            receipt=price-promo
-            net=receipt-ceil(receipt*fee,BPS)-total
-            required=fixed+ceil(receipt*form['targetBps'],BPS)
         limit=form['ad']+net-required
         discount=price-(target-promo)
         roi=ceil(receipt*100,limit)/100 if limit else None
@@ -399,15 +439,18 @@ def _suggest(p,mode,n,obs,rates):
             # Stress-test a displayed price, never treat another account's coupon as our receipt.
             receipt_at_peer=peer-promo
             at_peer=receipt_at_peer-ceil(receipt_at_peer*fee,BPS)-total
+            peer_goal=fixed+ceil(receipt_at_peer*form['targetBps'],BPS)
             delta=peer-target
             bits.append('仅作同价试算。按本店的费用和优惠，以样本价作拼单标价，单笔结余 '+
                         cash(at_peer)+'，目标标价'+('低于' if delta>0 else '高于' if delta<0 else '等于')+
                         '样本价'+(cash(abs(delta)) if delta else ''))
-            if delta<0:
-                bits.append('达到目标前需每单再省 '+cash(max(0,fixed+ceil(receipt_at_peer*form['targetBps'],BPS)-at_peer))+
+            if at_peer<peer_goal:
+                bits.append('达到目标前需每单再省 '+cash(peer_goal-at_peer)+
                             '，先核对运费与推广，不直接降价')
-            elif at_peer>=required:
+            elif delta>=0:
                 bits.append('优先核对包装和优惠门槛，验证实际转化后再追加推广')
+            else:
+                bits.append('样本价按当前优惠能达标，变更优惠后需重算')
         stress=[
             f"每{p['unit']}采购涨 ¥0.10 后结余 {cash(net-raised)}",
             '运费增加 ¥1 后结余 '+cash(net-100),
@@ -417,6 +460,10 @@ def _suggest(p,mode,n,obs,rates):
         price=max(reference or 0,floor)
         bits.append('仅采购与目标利润要求的最低收入 '+cash(floor)+'，其他费用待补，不能据此上架')
     single=max(price+1,_median(obs['single']) or ceil(price*105,100))
+    if discount is not None:
+        # A higher single-order quote can land in a different rounding gap.
+        single_floor,_=product._offer_window(total+fixed,fee,form['targetBps'],single,discount)
+        single=max(single,single_floor)
     if price>product.MAX_FEN or single>product.MAX_FEN:
         raise ValueError('售价超出范围，请调整进货成本、目标或费率')
     form['price']=price
@@ -451,20 +498,26 @@ def _plan(mode,p,offers,rates):
     selected=skus[0]
     ad=selected['ad']
     daily=0 if ad==0 else None
+    affordable=None
     if selected['ready']:
-        daily=ad*sample
-        if p['daily'] is not None:
-            daily=min(daily,p['daily'])
-        if selected['review'] or daily<ad:
-            daily=0
+        daily=min(ad*sample,product.MAX_FEN)
+        if p['daily'] is not None:daily=min(daily,p['daily'])
+        if selected['review'] or daily<ad:daily=0
+        if ad>0 and not selected['review']:
+            affordable=daily//ad
+            if not affordable:
+                summary+=f"日预算 {cash(p['daily'])} 低于单笔推广试算 {cash(ad)}，可覆盖 0 单，暂不投放。"
+        elif p['daily']==0:
+            summary+='日预算为零，暂不投放。'
     if daily:
-        daily=min(daily,product.MAX_FEN)
-        summary+=f'首日仅观察首款，按 {sample} 单的推广费试算日上限，服从更低的店铺预算。'
+        summary+=(f'首日计划观察首款 {sample} 单，按每单 {cash(ad)} 试算，'
+                  f'日上限 {cash(daily)} 可覆盖 {affordable} 单，实际成交量未知。')
         stop=(f"当日消耗达 {cash(daily)} 停止追加。核清归因后单笔推广超 {cash(selected['maxAd'])} "
               '或出现亏损时暂停并复盘，不用全店投产比代替。')
     else:
         stop='暂不付费推广。先核对同规格售价、履约费用和售后预留，验证自然成交后再定预算。'
-    return dict(id=key,name=name,summary=summary,daily=daily,stop=stop,skus=skus)
+    return dict(id=key,name=name,summary=summary,daily=daily,sampleOrders=sample,
+                budgetOrders=affordable,stop=stop,skus=skus)
 
 
 def build(folder,mid,raw,memory=None):
@@ -494,7 +547,9 @@ def build(folder,mid,raw,memory=None):
         decision='暂缓投放。先核实同规格成交、实际成本、售后与商品推广归因，并验证扣除推广后仍有结余。'
     elif first['review']:
         decision='暂缓投放。先验证同规格零售价与目标售价的差距，复核成本后再测试。'
+    elif plans[1]['budgetOrders']==0 or p['daily']==0:
+        decision='日预算不足以覆盖一单推广试算，暂不投放。先观察自然成交。'
     else:
         decision=f"优先小测 {first['sku']}，按单笔结余 {cash(first['net'])} 试算，观察实际退款与推广支出后再放量。"
     return dict(input=p,market=market,decision=decision,plans=plans,gaps=gaps,asOf=str(today),
-                sizeVersion=SIZE_VERSION)
+                sizeVersion=SIZE_VERSION,priceVersion=PRICE_VERSION)

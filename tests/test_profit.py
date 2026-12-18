@@ -54,7 +54,25 @@ class ProfitTests(unittest.TestCase):
     def result(self):
         return next(r for r in profit_store.data()['reconciliation'] if r['day'] == self.day)
 
+    def zero_other(self):
+        # Fee overrides cover only fees. Provide separate evidence for other charges.
+        self.cache(sales={},refunds={},bills={'refund':[self.day,'a',-125,'退款','','']})
+
+    def test_manual_fee_does_not_confirm_absent_other_deductions(self):
+        data=profit_store.data()
+        for row in (data['selected'][self.day],self.result()):
+            self.assertIsNone(row['profit'])
+            self.assertIsNone(row['other'])
+            self.assertEqual(row['balanceBeforeOther'],300)
+            self.assertIn('其他经营净扣款',str(row['gaps']))
+        self.zero_other()
+        self.assertEqual(self.result()['other'],0)
+        self.assertEqual(self.result()['profit'],300)
+        self.cache()
+        self.assertEqual(self.result()['profit'],280)
+
     def test_settled_profit_cost_versions_and_negative_fee(self):
+        self.zero_other()
         self.assertEqual(self.result()['profit'], 300)
         profit_store.save(dict(kind='cost', sku='sku', day='2024-03-19', cost='5.45'))
         self.assertEqual(self.result()['cost'], 400)
@@ -65,6 +83,7 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual(self.result()['profit'], 498)
 
     def test_blank_amount_distinct_from_zero(self):
+        self.zero_other()
         with self.db:
             self.db.execute('update p_sale set income=NULL')
         self.assertIsNone(self.result()['profit'])
@@ -77,6 +96,7 @@ class ProfitTests(unittest.TestCase):
                 profit_store.save(dict(kind='cost', day=self.day, sku='sku', cost=value))
 
     def test_mismatch_is_never_final_profit(self):
+        self.zero_other()
         for field, value in [('payOrdrCnt', 2), ('sucRfOrdrCnt1d', 2),
                              ('sucRfOrdrAmt1d', 1.26), ('payOrdrAmt', None)]:
             with self.subTest(field=field):
@@ -91,6 +111,7 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual((data['pending_refunds'], data['pending_amount']), (1, 125))
 
     def test_empty_ad_list_requires_explicit_coverage(self):
+        self.zero_other()
         with self.db:
             self.db.execute('delete from detail_promotion')
         self.assertIsNone(self.result()['spend'])
@@ -103,6 +124,7 @@ class ProfitTests(unittest.TestCase):
         self.assertIsNone(self.result()['profit'])
 
     def test_same_day_snapshots_are_not_settled(self):
+        self.zero_other()
         with self.db:
             self.db.execute("update detail_coverage set updated_at='2024-03-18T15:59:59+00:00'")
         self.assertIsNone(self.result()['profit'])
@@ -117,6 +139,7 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual(self.result()['profit'], 300)
 
     def test_each_missing_input_blocks_final_profit(self):
+        self.zero_other()
         for sql in ("update p_ref set cents=NULL", "delete from p_loaded where kind='orders'",
                     "delete from p_loaded where kind='refunds'", 'delete from p_fee', 'delete from p_cost',
                     'update p_sale set qty=0', "update p_sale set sku=''",
@@ -133,11 +156,16 @@ class ProfitTests(unittest.TestCase):
                     data[key] = profit_store.query(self.db, f'select * from {table}')
                 data['daily'] = profit_store.query(self.db, 'select state_date day,payload from detail_daily')
                 data['promo'] = profit_store.query(self.db, 'select date day,spend_yuan from detail_promotion')
+                if sql=='delete from p_fee':
+                    # This snapshot was read outside the open transaction. Remove
+                    # its cached manual fee as well to simulate no fee evidence.
+                    data['incremental']['days'][self.day]['fee']=None
                 self.db.execute('rollback to test_state')
                 self.db.execute('release test_state')
                 self.assertIsNone(reconcile(data)['reconciliation'][0]['profit'])
 
     def test_other_shop_excluded_and_mixed_identity_rejected(self):
+        self.zero_other()
         with self.db:
             self.sale('a', self.day, 999999, mid=2)
             self.db.execute("insert into p_ref values(2,'return','a','退款成功',?,200,'退款')",(self.day,))
@@ -169,7 +197,25 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual((result['orders'], result['exact']), (3, 2))
         self.assertEqual(result['income'], 2500)
         self.assertEqual(result['cost'], 1000)
-        self.assertEqual(result['profit'], 1350)
+        self.assertEqual(result['before'],2400)
+        self.assertIsNone(result['other'])
+        self.assertIsNone(result['profit'])
+        self.assertIn('退券',str(result['gaps']))
+
+    def test_snapshot_honours_original_day_pending_cost_and_covered_deductions(self):
+        self.seed_today([])
+        with self.db:self.sale('pending',self.today,1000)
+        with patch.object(today_profit,'financials',return_value={
+                'days':{},'care':{'pendingCostOrders':['pending']}}):
+            snapshot=today_profit.snapshot()
+        self.assertIsNone(snapshot['cost'])
+        self.assertIsNone(snapshot['profit'])
+        self.assertIn('履约',str(snapshot['gaps']))
+        self.cache(self.today,sales={},refunds={},ads={self.today:100},ad_days=[self.today],
+                   bills={'penalty':[self.today,'pending',-17,'扣款','其他扣款','延迟发货']})
+        confirmed=today_profit.snapshot()
+        self.assertTrue(confirmed['incremental'])
+        self.assertEqual((confirmed['other'],confirmed['profit']),(17,433))
 
     def test_today_unresolved_refunds_and_amounts(self):
         self.assertNotIn('time', today_profit.snapshot())

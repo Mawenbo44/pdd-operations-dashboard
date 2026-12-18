@@ -31,7 +31,23 @@ class Proof(unittest.TestCase):
                         dict(part=dict(self.part,qty=3)),dict(part=dict(self.part,status='已收货，退款成功'))]:
             result=self.apply(**options)
             self.assertFalse(result['exempt'])
+            self.assertEqual(result['pendingCostOrders'],['a'])
             self.assertTrue(result['adjustments'][self.day]['gaps'])
+
+    def test_unshipped_refund_and_conflicting_dispatch_hold_both_business_dates(self):
+        sold='2025-03-26'
+        for status in ['待发货','已发货','已收货，退款成功','',None]:
+            line=dict(self.part,status=status,day=sold)
+            for lines in ([line],[line,line],[]):
+                with self.subTest(status=status,parts=len(lines)):
+                    result=aftercare.policy([self.case],lines,{'r':(940,60)}, {},
+                        {self.day},{sold},{self.day},stages={'r':dict(stage='未发货',extent='全额')})
+                    self.assertEqual(result['pendingCostOrders'],['a'])
+                    self.assertFalse(result['exempt'])
+                    self.assertTrue(result['adjustments'][self.day]['gaps'])
+        ordinary=self.apply(case=dict(self.case,kind='退款'),part=dict(self.part,status='已发货'))
+        self.assertEqual(ordinary['pendingCostOrders'],[])
+        self.assertEqual(self.apply()['pendingCostOrders'],[])
 
     def test_retained_cost_recovery_and_replacement(self):
         case=dict(self.case,kind='退货退款')

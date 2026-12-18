@@ -58,6 +58,14 @@ class CostCase(unittest.TestCase):
                 db.executemany("INSERT INTO p_loaded VALUES(1,?,'2024-03-18','2024-03-20',3)",
                                [('orders',),('refunds',)])
 
+    @staticmethod
+    def confirmed_statements(folder):
+        import incremental_profit
+        days=['2024-03-18','2024-03-19','2024-03-20']
+        incremental_profit.save_cache(folder,dict(mid=1,since=days[0],through=days[-1],
+            stamp='2024-03-21T08:00:00+08:00',ads={},sales={},refunds={},bills={},
+            order_days=days,refund_days=days,bill_days=days))
+
     def read(self):
         return cb.handle(self.folder,1)
 
@@ -75,6 +83,7 @@ class CostCase(unittest.TestCase):
         return [r['cost'] for r in self.read()['orders'][::-1]]
 
     def test_effective_boundaries_and_unit_and_order_fees(self):
+        self.confirmed_statements(self.folder)
         row=dict(sku='s',day='2024-03-18',parts=dict(purchase='1.21',pack='0.50',
                  freight='2.00',labor='0.1',other='0'),once=['pack','freight'])
         body,impact=self.preview('set',rows=[row])
@@ -213,6 +222,7 @@ class CostCase(unittest.TestCase):
             self.assertEqual(sheet.find('{*}autoFilter').get('ref'),'A1:H4')
 
     def test_export_selected_skus_and_import_one_product(self):
+        self.confirmed_statements(self.folder)
         self.products()
         book=self.read()
         def export(**overrides):
