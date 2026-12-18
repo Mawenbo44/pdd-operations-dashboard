@@ -312,7 +312,7 @@ details p{margin-top:7px;font-size:14px}
 </svg>
 </form>
 <div id="notice" role="alert"></div>
-<div id="success" role="status"></div><section class="card" id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。若官方提示二维码失效，请在窗口内刷新。</p>
+<div id="success" role="status"></div><section class="card" id="window" hidden><h2>拼多多商家登录</h2><p id="guide">用另一台手机打开拼多多商家版 App，扫描下方二维码。</p>
 <div class="tools" id="tools"><button id="zoom" type="button">查看完整页面</button><span id="timer"></span></div>
 <div id="viewer" class="zoom"><iframe title="拼多多商家登录窗口" id="screen"></iframe></div>
 <button id="again" type="button" hidden>重新打开登录窗口</button></section>
@@ -376,7 +376,7 @@ async function refresh(){
   $('window').hidden=!row||row.status==='ready';
   document.body.classList.toggle('in-session',!$('window').hidden);
   $('again').hidden=!retry;$('viewer').hidden=$('tools').hidden=!view;
-  $('guide').textContent=view?.scanOnly?'使用拼多多商家版 App 扫描下方二维码。当前窗口仅用于扫码，若已过期，请在本次登录结束后重新打开。':view?'用拼多多商家版 App 扫码。如二维码已失效，可点官方页面中的刷新。若未看到二维码，可切换完整页面选择扫码登录。':retry?'本次登录已结束。点下方按钮可重新打开官方页面。':row?.message||'';
+  $('guide').textContent=view?.scanOnly?'请用拼多多商家版 App 扫码。下方为只读画面，无需点击。检测到二维码失效后会自动尝试刷新。若一直未更新，窗口结束后可点「重新打开登录窗口」。':view?'用拼多多商家版 App 扫码。如二维码已失效，可点官方页面中的刷新。若未看到二维码，可切换完整页面选择扫码登录。':retry?'本次登录已结束。点下方按钮可重新打开官方页面。':row?.message||'';
   if(view&&!$('viewer').dataset.started){$('viewer').dataset.started='1';layout()}
   if(!view)delete $('viewer').dataset.started;
   $('timer').textContent=view?'登录窗口最长开放约 10 分钟':'';

@@ -266,9 +266,63 @@ def _get_cookie(port, name="PASS_ID"):
         return None
 
 
+# Only the dedicated, read-only web login may refresh an expired QR code.
+# Recheck the URL in the page because the merchant can finish login between
+# listing the tabs and evaluating the script. Never click by screen position.
+_REFRESH_EXPIRED_QR = r"""(() => {
+    if (location.origin !== 'https://mms.pinduoduo.com' ||
+        !/^\/login\/?$/.test(location.pathname) || window !== window.top) return false;
+    const text = el => el.innerText?.replace(/\s+/g, '');
+    const candidates = [...document.querySelectorAll('button,a,span,div,p,[role="button"]')]
+        .filter(el => el.textContent.replace(/\s+/g, '') === '点击刷新' &&
+                      text(el) === '点击刷新' && el.getClientRects().length);
+    const buttons = candidates.filter(el => !candidates.some(other => other !== el && el.contains(other)));
+    if (buttons.length !== 1) return false;
+    const button = buttons[0];
+    if (button.closest('[disabled],[inert],[aria-disabled="true"]')) return false;
+    const r = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!hit || !button.contains(hit)) return false;
+    let card = button.parentElement;
+    while (card && card !== document.body) {
+        if (text(card) === '二维码已失效点击刷新') {
+            button.click();
+            return true;
+        }
+        card = card.parentElement;
+    }
+    return false;
+})()"""
+
+
+def _refresh_expired_qr(pages):
+    tabs = [p for p in pages if p.get('type') == 'page']
+    if len(tabs) != 1 or tabs[0].get('url', '').split('?', 1)[0].split('#', 1)[0] not in (
+            MMS_LOGIN, MMS_LOGIN + '/'):
+        return False
+    try:
+        ws = _ws_connect(tabs[0]['webSocketDebuggerUrl'], timeout=2)
+        try:
+            ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate',
+                                'params': {'expression': _REFRESH_EXPIRED_QR, 'returnByValue': True}}))
+            for _ in range(8):
+                reply = json.loads(ws.recv())
+                if reply.get('id') == 1:
+                    return reply['result']['result'].get('value') is True
+        finally:
+            ws.close()
+    except Exception:
+        # A tab closing during login must not interrupt normal login detection.
+        pass
+    return False
+
+
 def detect_mall_id(port, timeout_s=300):
     """轮询直到该端口出现已登录 mms 页，返回其 mall_id（从页面 URL/DOM 拿不到时返回 None）。"""
     deadline = time.time() + timeout_s
+    refreshes = 0
+    next_check = 0
+    scan_only = os.environ.get('PDD_WEB_SCAN_ONLY') == '1'
     while time.time() < deadline:
         pages = probe(port) or []
         target = None
@@ -277,6 +331,11 @@ def detect_mall_id(port, timeout_s=300):
                     and "/login" not in t.get("url", ""):
                 target = t
                 break
+        if not target and scan_only and refreshes < 5 and time.monotonic() >= next_check:
+            refreshed = _refresh_expired_qr(pages)
+            next_check = time.monotonic() + (45 if refreshed else 4)
+            if refreshed:
+                refreshes += 1
         if target:
             try:
                 ws = _ws_connect(target["webSocketDebuggerUrl"])

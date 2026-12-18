@@ -45,6 +45,7 @@ def login(row,env):
         # Merchant workspaces only receive a QR display.
         mode=[] if row.get('workspace')=='primary' else [
             '-AcceptKeyEvents=0','-AcceptPointerEvents=0','-AcceptCutText=0','-SendCutText=0']
+        login_env['PDD_WEB_SCAN_ONLY']='1' if mode else '0'
         x=child(['Xtigervnc',display,*mode,'-geometry','1280x880','-depth','24','-nolisten','tcp','-auth',str(auth),'-rfbport','-1','-rfbunixpath',str(rfb),'-rfbunixmode','0600','-SecurityTypes','None'],login_env)
         for _ in range(60):
             if x.poll() is not None: raise ValueError('登录窗口启动失败，请重试')
