@@ -5,7 +5,9 @@ import http.client
 import json
 import os
 import re
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http_limits import BoundedHTTPServer, BodyError, read_body, read_json
+import gateway_identity
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -114,6 +116,11 @@ def overview(day,rows=None):
 
 
 class Gateway(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","same-origin")
+        super().end_headers()
+
     def send(self, status, body, kind="text/html; charset=utf-8"):
         if isinstance(body,str):
             body = body.encode()
@@ -130,19 +137,40 @@ class Gateway(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError):pass
 
     def dispatch(self):
-        path = urlsplit(self.path).path
-        # Only the loopback service handles system jobs. Nginx always sends the
-        # public marker and replaces workspace and role with auth_request results.
-        public = 'X-Pdd-Gateway' in self.headers
-        workspace = self.headers.get('X-Pdd-Workspace','' if public else 'primary')
-        role = self.headers.get('X-Pdd-Role','' if public else 'owner')
-        if not re.fullmatch('primary|[a-f0-9]{32}',workspace) or role not in ('owner','operator','viewer'):
+        try:
+            path = urlsplit(self.path).path
+            # The release controller hashes two static assets without business access.
+            if (self.command=='GET' and self.path in ('/desk','/desk/app.js')
+                    and not any(k.lower().startswith('x-pdd-') for k in self.headers)):
+                return Gateway.static_entry(self,path)
+            actor = gateway_identity.identity(self.headers,self.command,path)
+        except (ValueError,OSError):
+            actor = None
+        if not actor:
             return self.send_error(403)
+        try:
+            if self.command=='POST':
+                with accounts.writing():
+                    return Gateway.route(self,path,*actor)
+            return Gateway.route(self,path,*actor)
+        except accounts.MaintenanceBusy as exc:
+            return self.send(503,json.dumps({'error':str(exc)}),'application/json')
+        except BodyError as exc:
+            return self.send(exc.status,json.dumps({'error':str(exc)}),'application/json')
+
+    def static_entry(self,path):
+        asset,mime={'/desk':('desk.html','text/html'),'/desk/app.css':('desk.css','text/css'),
+                    '/desk/app.js':('desk.js','application/javascript')}[path]
+        return self.send(200,Path(__file__).with_name(asset).read_bytes(),mime+'; charset=utf-8')
+
+    def route(self,path,source,workspace,role):
+        public = source=='public'
+        scheduled = source=='schedule'
         if path=='/me' and self.command=='GET':
             return self.send(200,json.dumps(dict(role=role,primary=workspace=='primary')),'application/json')
         if path.startswith('/_binding/'):
             key=path.removeprefix('/_binding/')
-            if (not public and self.command=='GET' and role=='owner' and
+            if (source=='binding' and self.command=='GET' and role=='owner' and
                     re.fullmatch('[a-f0-9]{32}',key) and accounts.belongs(key,workspace,binding=True)):
                 return self.send(204,'')
             return self.send_error(403)
@@ -162,9 +190,7 @@ class Gateway(BaseHTTPRequestHandler):
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
         if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
             if path in ('/','/accounts'):path='/desk'
-            asset,mime={'/desk':('desk.html','text/html'),'/desk/app.css':('desk.css','text/css'),
-                        '/desk/app.js':('desk.js','application/javascript')}[path]
-            return self.send(200,Path(__file__).with_name(asset).read_bytes(),mime+'; charset=utf-8')
+            return Gateway.static_entry(self,path)
         if self.command=="GET" and path=="/accounts/overview":
             try:
                 day=datetime.date.fromisoformat(parse_qs(urlsplit(self.path).query)['day'][0])
@@ -187,7 +213,6 @@ class Gateway(BaseHTTPRequestHandler):
                     self.send_header('Content-Type',launch_media.kind(payload))
                     self.send_header('Content-Length',str(len(payload)))
                     self.send_header('Cache-Control','private,no-store')
-                    self.send_header('X-Content-Type-Options','nosniff')
                     self.send_header('Cross-Origin-Resource-Policy','same-origin')
                     self.end_headers()
                     try:self.wfile.write(payload)
@@ -197,13 +222,12 @@ class Gateway(BaseHTTPRequestHandler):
                         and self.headers.get('Origin')==ORIGIN and self.headers.get('X-Dashboard')=='sync'
                         and self.headers.get('X-Confirm-Upload')=='yes' and self.headers.get_content_type()=='image/jpeg'
                         and set(q)=={'shop','mall','run'}):
-                    n=int(self.headers.get('Content-Length','0'))
-                    if not 20<=n<=1048576:return self.send_error(413)
-                    payload=self.rfile.read(n)
-                    if len(payload)!=n:raise ValueError()
+                    payload=read_body(self,1048576)
+                    if len(payload)<20:return self.send_error(413)
                     link=launch_media.upload(accounts.BASE,workspace,q['shop'][0],q['mall'][0],q['run'][0],payload)
                     return self.send(200,json.dumps(dict(url=link)),'application/json')
                 return self.send_error(403)
+            except BodyError:raise
             except ops_publish.ImageNotSent:
                 return self.send(400,json.dumps(dict(notSent=True,error='本张图片未上传，请核对店铺授权后重试。')),'application/json')
             except (ValueError,TypeError,LookupError):
@@ -220,13 +244,12 @@ class Gateway(BaseHTTPRequestHandler):
                                                 q.get('view',['all'])[0])
                 elif (self.command=='POST' and role!='viewer' and self.headers.get('Origin')==ORIGIN
                       and self.headers.get('X-Dashboard')=='sync' and self.headers.get_content_type()=='application/json'):
-                    length=int(self.headers.get('Content-Length','0'))
-                    if not 0<length<=65536:return self.send_error(413)
-                    body=json.loads(self.rfile.read(length))
+                    body=read_json(self,65536)
                     if not isinstance(body,dict):raise ValueError()
                     result=ops_center.perform(accounts.BASE,workspace,role,body)
                 else:return self.send_error(403)
                 return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),mime)
+            except BodyError:raise
             except PermissionError:return self.send_error(403)
             except (KeyError,IndexError,ValueError,TypeError,RecursionError,OverflowError) as exc:
                 msg=str(exc) if isinstance(exc,ops_center.Invalid) else '请核对操作参数或稍后重试'
@@ -239,9 +262,7 @@ class Gateway(BaseHTTPRequestHandler):
                 return self.send_error(403)
             try:
                 import decision_book
-                length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=8192:return self.send_error(413)
-                body=json.loads(self.rfile.read(length))
+                body=read_json(self,8192)
                 if not isinstance(body,dict):return self.send_error(400)
                 key=body.get('shop')
                 if (not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key)
@@ -256,6 +277,7 @@ class Gateway(BaseHTTPRequestHandler):
                     result=decision_book.change(folder,mid,body,
                         lambda:merchant_console.fetch(folder,mid,row['label'],'summary'),role)
                 return self.send(200,json.dumps(result),'application/json')
+            except BodyError:raise
             except (ValueError,TypeError,KeyError,OverflowError,RecursionError) as exc:
                 msg=str(exc) if type(exc)==ValueError and str(exc).startswith(('请','前','店铺','尚','输入','数值','当前')) else '请核对表单内容'
                 return self.send(400,json.dumps(dict(error=msg)),'application/json')
@@ -267,11 +289,10 @@ class Gateway(BaseHTTPRequestHandler):
             if self.command!='POST' or self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync':
                 return self.send_error(403)
             try:
-                n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=16384:return self.send_error(413)
-                body=json.loads(self.rfile.read(n))
+                body=read_json(self,16384)
                 result=shop_assistant.respond(accounts.BASE,workspace,body,merchant_console.fetch)
                 return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8')
+            except BodyError:raise
             except LookupError:return self.send_error(404)
             except (TypeError,ValueError,RecursionError):
                 return self.send(400,json.dumps({'error':'请核对店铺、日期和问题内容（最多 500 字）'}),'application/json')
@@ -310,9 +331,7 @@ class Gateway(BaseHTTPRequestHandler):
             if self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Dashboard")!="sync":
                 return self.send_error(403)
             try:
-                size=int(self.headers.get("Content-Length","0"))
-                if not 0<size<2048: raise ValueError("请求大小无效")
-                body=json.loads(self.rfile.read(size))
+                body=read_json(self,2047)
                 if not isinstance(body,dict): raise ValueError("请求无效")
                 key=body.get("id")
                 if key is not None and not re.fullmatch("[0-9a-f]{32}",str(key)): raise ValueError("账号无效")
@@ -327,6 +346,7 @@ class Gateway(BaseHTTPRequestHandler):
                     if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("登录窗口正在使用，请稍后重试")
                     key=accounts.add(body.get("label"),key,worker=web_binding.worker,workspace=workspace)
                 return self.send(202,json.dumps({"id":key}),"application/json")
+            except BodyError:raise
             except (ValueError,TypeError) as err:
                 return self.send(400,json.dumps({"error":str(err)}),"application/json")
         if self.command == "GET" and path in ("/accounts/legacy","/accounts/manage"):
@@ -337,16 +357,16 @@ class Gateway(BaseHTTPRequestHandler):
         key, endpoint = match.groups()
         post = self.command == "POST"
         if endpoint=='/operations/review':
-            if (not post or public or role!='owner' or self.headers.get('X-Pdd-Schedule')!='1'
+            if (not post or not scheduled
                 or self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync'):
                 return self.send_error(403)
             try:
+                read_body(self,0,allow_empty=True)
                 import ops_center
                 count=ops_center.scheduled(accounts.BASE,accounts.get(key)['workspace'],key)
                 return self.send(200,json.dumps(dict(updated=count)),'application/json')
+            except BodyError:raise
             except (ValueError,LookupError,OSError,sqlite3.Error):return self.send_error(503)
-        scheduled = (not public and self.headers.get('X-Pdd-Schedule')=='1'
-                     and endpoint in ('/status','/sync/full','/sync/repair','/sync/review'))
         if not scheduled and not accounts.belongs(key,workspace):
             return self.send_error(404)
         if post and (role=='viewer' or (endpoint=='/profit/save' and role!='owner')):
@@ -359,9 +379,7 @@ class Gateway(BaseHTTPRequestHandler):
                 import cost_book,cost_sheet
                 payload=None
                 if post:
-                    length=int(self.headers.get('Content-Length','0'))
-                    if not 0<length<=1000000:raise ValueError('文件过大，请分批导入')
-                    payload=json.loads(self.rfile.read(length))
+                    payload=read_json(self,1000000)
                     if not isinstance(payload,dict):raise ValueError('请检查提交内容')
                 folder=accounts.BASE/key
                 with accounts.account_operation(folder):
@@ -375,6 +393,7 @@ class Gateway(BaseHTTPRequestHandler):
                         return self.send(200,cost_sheet.template(result,mid),
                             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json')
+            except BodyError:raise
             except (ValueError,TypeError,KeyError,OverflowError) as err:
                 msg=str(err) if type(err)==ValueError else '请检查成本表、日期与金额'
                 return self.send(400,json.dumps({'error':msg}),'application/json')
@@ -386,9 +405,7 @@ class Gateway(BaseHTTPRequestHandler):
             try:
                 import aftercare
                 import service_expenses
-                n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=4096:return self.send_error(413)
-                body=json.loads(self.rfile.read(n))
+                body=read_json(self,4096)
                 if not isinstance(body,dict):return self.send_error(400)
                 with accounts.account_operation(accounts.BASE/key):
                     row=accounts.get(key)
@@ -396,6 +413,7 @@ class Gateway(BaseHTTPRequestHandler):
                     api=service_expenses if endpoint=='/desk/purpose' else aftercare
                     api.save(accounts.BASE/key,int(row['mall']),body)
                 return self.send(200,'{}','application/json')
+            except BodyError:raise
             except (ValueError,TypeError) as err:
                 return self.send(400,json.dumps({'error':str(err)}),'application/json')
             except (OSError,sqlite3.Error):
@@ -416,7 +434,7 @@ class Gateway(BaseHTTPRequestHandler):
         if not post and endpoint in ('/checks','/checks/data'):
             try:
                 row=accounts.get(key)
-                if row['status']!='ready' or not row['mall']:
+                if row['workspace']!=workspace or row['status']!='ready' or not row['mall']:
                     return self.send_error(404)
                 if endpoint=='/checks':
                     return self.send(200,protect_shop_page(Path(__file__).with_name('checks.html').read_text(encoding='utf8')))
@@ -429,20 +447,20 @@ class Gateway(BaseHTTPRequestHandler):
         if post and (self.headers.get("Origin") != ORIGIN or self.headers.get("X-Dashboard") != "sync"):
             return self.send_error(403)
         try:
-            count = int(self.headers.get("Content-Length","0"))
-            if not 0 <= count <= 8192:
-                return self.send_error(413)
-            body=self.rfile.read(count) if post else None
             if post and endpoint=='/profit/save':
-                obj=json.loads(body)
+                obj=read_json(self,8191)
+                body=json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode('utf8')
                 if not isinstance(obj,dict):return self.send_error(400)
                 if obj.get('kind')=='cost':
                     return self.send(400,json.dumps({'error':'请到新版财务管理 → 成本管理预览并保存'}),'application/json')
+            else:
+                body=read_body(self,8192,allow_empty=True) if post else None
             account_url = urlsplit(accounts.open_account(key))
             port = account_url.port
             conn = http.client.HTTPConnection("127.0.0.1",port,timeout=30)
             try:
                 headers = {"Origin": f"http://127.0.0.1:{port}", "X-Dashboard":"sync","Content-Type":"application/json"}
+                headers.update(gateway_identity.worker_headers(key))
                 if public and post and endpoint=='/profit/save':
                     # Membership enforces a single owner per workspace.
                     headers['X-Pdd-Fee-Owner']=workspace
@@ -460,19 +478,21 @@ class Gateway(BaseHTTPRequestHandler):
                 self.send(response.status,body,kind)
             finally:
                 conn.close()
+        except BodyError:raise
         except ValueError:
             self.send_error(400)
         except (OSError,http.client.HTTPException):
             self.send_error(502)
     do_GET = dispatch
 
-    def do_POST(self):
-        try:
-            with accounts.writing():
-                self.dispatch()
-        except accounts.MaintenanceBusy as exc:
-            self.send(503,json.dumps({'error':str(exc)}),'application/json')
+    do_POST = dispatch
 
 if __name__ == "__main__":
+    # A partial installation must fail before changing any per-shop state.
+    keys = {gateway_identity.credential(k) for k in ('proxy','schedule','binding','worker')}
+    if len(keys)!=4 or os.environ.get('PDD_MANAGED_DESKTOP')!='1':
+        raise SystemExit('需要先安装独立的内部服务凭据和托管网关配置')
+    del keys
     accounts.init()
-    ThreadingHTTPServer(("127.0.0.1",18767),Gateway).serve_forever()
+    with BoundedHTTPServer(("127.0.0.1",18767),Gateway) as server:
+        server.serve_until_stopped()

@@ -5,7 +5,9 @@ import os
 import re
 import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from http.client import HTTPConnection, HTTPException
+from contextlib import closing
+from gateway_identity import credential
 import account_manager
 
 ORIGIN = os.environ.get('PDD_WEB_ORIGIN','https://pdd.aitianhui.cn')
@@ -14,11 +16,20 @@ ORIGIN = os.environ.get('PDD_WEB_ORIGIN','https://pdd.aitianhui.cn')
 def request(key, path):
     if not re.fullmatch('[a-f0-9]{32}',key):
         raise ValueError('无效的店铺编号')
-    req = Request('http://127.0.0.1:18767/shop/'+key+path,
-                  headers={'Origin':ORIGIN,'X-Dashboard':'sync','X-Pdd-Schedule':'1'},
-                  method='GET' if path=='/status' else 'POST')
-    with urlopen(req, timeout=40) as response:
-        return json.load(response)
+    if path not in ('/status','/sync/full','/sync/repair','/sync/review','/operations/review'):
+        raise ValueError('无效的调度请求')
+    headers={'Origin':ORIGIN,'X-Dashboard':'sync','X-Pdd-Schedule':'1',
+             'X-Pdd-Job-Token':credential('schedule')}
+    # Never send a service credential through proxy variables or follow redirects.
+    try:
+        with closing(HTTPConnection('127.0.0.1',18767,timeout=40)) as client:
+            client.request('GET' if path=='/status' else 'POST','/shop/'+key+path,headers=headers)
+            with client.getresponse() as response:
+                if response.status not in (200,202):
+                    raise HTTPError(path,response.status,'调度请求未完成',{},None)
+                return json.load(response)
+    except HTTPException as exc:
+        raise OSError('本机调度服务响应异常') from exc
 
 
 def read_status(key):

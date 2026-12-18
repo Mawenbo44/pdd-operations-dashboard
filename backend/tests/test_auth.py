@@ -5,10 +5,9 @@ from pathlib import Path
 import secrets
 import shutil
 import sqlite3
-import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -157,6 +156,16 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.client.get(TEAM, headers=owner).status_code, 401)
         self.assertEqual(self.client.get(SHOPS, headers=operator).status_code, 401)
 
+    def test_reactivation_does_not_revive_owner_or_team_session(self):
+        staff = self.signin()
+        owner = self.signin(self.owner['username'])
+        self.members.disable(PRIMARY, self.owner["id"])
+        with self.members.db(True) as db:
+            db.execute("UPDATE members SET active=1 WHERE id=?", (self.owner["id"],))
+        for headers in (staff, owner):
+            self.assertEqual(self.client.get(ME, headers=headers).status_code, 401)
+        self.assertEqual(self.client.get(ME, headers=self.signin()).status_code, 200)
+
     def test_role_and_workspace_change_require_new_login(self):
         headers = self.signin()
         with self.members.db(True) as db:
@@ -243,13 +252,24 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(result.status_code, 429)
             self.assertGreater(int(result.headers["retry-after"]), 0)
 
+    def test_admin_unavailable_and_disabled(self):
+        path = self.root / "users"
+        path.write_text("reserved:*", encoding="utf-8")
+        client = self.new_client(path)
+        payload = {"username":"reserved","password":self.password}
+        self.assertEqual(client.post(LOGIN, json=payload).status_code, 401)
+        self.signin(client=client)
+        path.write_text("reserved:placeholder", encoding="utf-8")
+        with patch("backend.directory.verify_admin", side_effect=OSError):
+            self.assertEqual(client.post(LOGIN, json=payload).status_code, 503)
+
     def test_primary_admin_explicitly_configured_and_limited_to_primary(self):
         # The Web primary credential uses Linux crypt. Stub that OS boundary on Windows.
         path = self.root / "users"
         encoded = secrets.token_hex()
         path.write_text("reserved:" + encoded, encoding="utf-8")
         client = self.new_client(path)
-        with patch.dict(sys.modules, {"crypt":Mock(crypt=Mock(return_value=encoded))}):
+        with patch("backend.directory.verify_admin", return_value=True):
             headers = self.signin("reserved", client)
             self.assertEqual(client.post(LOGIN, json={"username":"RESERVED","password":self.password}).status_code, 401)
         self.assertEqual(client.get(ME, headers=headers).json()["workspace"], "primary")

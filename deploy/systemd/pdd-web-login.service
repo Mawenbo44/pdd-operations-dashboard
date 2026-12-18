@@ -2,6 +2,7 @@
 Description=PDD dashboard web login
 After=network.target
 [Service]
+LoadCredential=pdd-binding:/etc/pdd-gateway/pdd-binding
 DynamicUser=true
 StateDirectory=pdd-web-login
 StateDirectoryMode=0700

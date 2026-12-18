@@ -39,7 +39,7 @@ def request(path, *, workspace='a' * 32, role='viewer', method='GET'):
     gateway = Gateway.__new__(Gateway)
     gateway.command = method
     gateway.path = path
-    gateway.headers = {'X-Pdd-Gateway': 'public'}
+    gateway.headers = {'X-Pdd-Gateway': 'public', 'X-Pdd-Proxy-Token': 'a'*64}
     if workspace is not None:
         gateway.headers['X-Pdd-Workspace'] = workspace
     if role is not None:
@@ -49,7 +49,7 @@ def request(path, *, workspace='a' * 32, role='viewer', method='GET'):
     gateway.send_header = Mock()
     gateway.end_headers = Mock()
     gateway.send_error = Mock()
-    gateway.dispatch()
+    with patch('gateway_identity.credential',return_value='a'*64):gateway.dispatch()
     return gateway
 
 

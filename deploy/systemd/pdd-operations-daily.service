@@ -4,6 +4,7 @@ After=pdd-native-web.service
 Requires=pdd-native-web.service
 
 [Service]
+LoadCredential=pdd-schedule:/etc/pdd-gateway/pdd-schedule
 Type=oneshot
 User=pdd-dashboard
 Group=pdd-dashboard

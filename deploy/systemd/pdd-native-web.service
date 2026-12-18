@@ -4,6 +4,11 @@ After=network.target pdd-dashboard.service
 Requires=pdd-dashboard.service
 JoinsNamespaceOf=pdd-dashboard.service
 [Service]
+LoadCredential=pdd-proxy:/etc/pdd-gateway/pdd-proxy
+LoadCredential=pdd-binding:/etc/pdd-gateway/pdd-binding
+LoadCredential=pdd-schedule:/etc/pdd-gateway/pdd-schedule
+LoadCredential=pdd-worker:/etc/pdd-gateway/pdd-worker
+Environment=PDD_MANAGED_DESKTOP=1
 User=pdd-dashboard
 Group=pdd-dashboard
 WorkingDirectory=/var/lib/pdd-dashboard/pdd-dashboard

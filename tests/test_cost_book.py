@@ -4,6 +4,7 @@ from contextlib import closing
 import datetime as dt
 import io
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -157,3 +158,60 @@ class CostCase(unittest.TestCase):
             self.assertEqual(rows,[dict(sku='s',day='2024-03-18',price='0')])
         with self.assertRaises(ValueError):
             cost_sheet.decode(base64.b64encode(raw.replace('03-18','02-30').encode()),1)
+
+
+class WorkbookChecks(unittest.TestCase):
+    def workbook(self, transform=lambda raw:raw, compression=zipfile.ZIP_DEFLATED):
+        src=cost_sheet.template(dict(catalog=[dict(sku='SKU-1',name='示例',spec='一件')]),1)
+        dest=io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(src)) as book,zipfile.ZipFile(dest,'w',compression) as out:
+            for name in book.namelist():
+                raw=book.read(name)
+                if name.endswith('/sheet1.xml'):
+                    raw=raw.replace(b'<t></t>',b'<t>2025-03-18</t>',1).replace(b'<t></t>',b'<t>1.20</t>',1)
+                    raw=transform(raw)
+                out.writestr(name,raw)
+        return base64.b64encode(dest.getvalue())
+
+    def test_omitted_cell_references_and_sparse_rows(self):
+        for transform in (lambda raw:re.sub(rb' r="[A-Z]?[12]"',b'',raw),
+                          lambda raw:raw.replace(b' r="D2"',b'').replace(b' r="F2"',b''),
+                          lambda raw:re.sub(rb'<c r="B2".*?</c>',b'',raw).replace(b' r="D2"',b'')):
+            self.assertEqual(cost_sheet.decode(self.workbook(transform),1),
+                             [dict(sku='SKU-1',day='2025-03-18',price='1.20')])
+
+    def test_invalid_or_ambiguous_references_are_rejected(self):
+        for ref in (b'E',b'1',b'',b'D2',b'E3',b'E2a',b'XFE2'):
+            with self.subTest(ref=ref),self.assertRaisesRegex(ValueError,'坐标'):
+                cost_sheet.decode(self.workbook(lambda b:b.replace(b'r="E2"',b'r="'+ref+b'"')),1)
+
+    def test_read_budget_checked_even_if_stream_exceeds_directory_size(self):
+        encoded=self.workbook()
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(encoded))) as book:
+            advertised=sum(item.file_size for item in book.infolist())
+        # A tiny synthetic reader reports more data than the package advertises.
+        with patch.object(cost_sheet,'MAX_XML_BYTES',advertised), \
+                patch.object(zipfile.ZipFile,'open',return_value=io.BytesIO(b'x'*(advertised+1))):
+            with self.assertRaisesRegex(ValueError,'表格过大'):
+                cost_sheet.decode(encoded,1)
+
+    def test_deep_xml_is_rejected_before_row_processing(self):
+        nested=self.workbook(lambda b:b.replace(b'<sheetData>',b'<sheetData>'+b'<x>'*66+b'</x>'*66))
+        with self.assertRaisesRegex(ValueError,'表格结构'):
+            cost_sheet.decode(nested,1)
+
+    def test_workbook_read_and_tree_limits(self):
+        encoded=self.workbook()
+        reads=[]
+        original=zipfile.ZipExtFile.read
+        def bounded(fp,n=-1):
+            reads.append(n)
+            return original(fp,n)
+        with patch.object(zipfile.ZipExtFile,'read',bounded):
+            self.assertEqual(len(cost_sheet.decode(encoded,1)),1)
+        self.assertTrue(reads and all(0<n<=65536 for n in reads))
+        with patch.object(cost_sheet,'MAX_XML_NODES',10):
+            with self.assertRaisesRegex(ValueError,'表格'):
+                cost_sheet.decode(encoded,1)
+        with self.assertRaisesRegex(ValueError,'压缩'):
+            cost_sheet.decode(self.workbook(compression=zipfile.ZIP_BZIP2),1)

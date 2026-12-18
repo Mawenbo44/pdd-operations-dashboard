@@ -2,6 +2,8 @@
 Description=PDD dashboard private browser and desktop
 After=network.target
 [Service]
+Environment=PDD_MANAGED_DESKTOP=1
+EnvironmentFile=-/etc/pdd-dashboard-origin
 User=pdd-dashboard
 Group=pdd-dashboard
 RuntimeDirectory=pdd-desktop

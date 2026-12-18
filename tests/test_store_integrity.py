@@ -251,8 +251,11 @@ class StoreIntegrity(unittest.TestCase):
                 with accounts.account_operation(self.store):
                     self.fail('write admitted')
             for cls,verb in [(native_web.Gateway,'send'),(serve_dashboard.Handler,'reply')]:
-                handler=Mock()
-                cls.do_POST(handler)
+                handler=Mock(command='POST',path='/accounts/add',headers={
+                    'X-Pdd-Gateway':'public','X-Pdd-Proxy-Token':'a'*64,
+                    'X-Pdd-Workspace':'primary','X-Pdd-Role':'owner'})
+                with patch('gateway_identity.credential',return_value='a'*64):
+                    cls.do_POST(handler)
                 self.assertEqual(getattr(handler,verb).call_args.args[0],503)
             fcntl.flock(gate,fcntl.LOCK_UN)
             ready=threading.Event()

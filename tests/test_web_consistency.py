@@ -235,11 +235,11 @@ class DeskConsistency(unittest.TestCase):
                             catalog=[], costs=[], incremental={'days': {}},
                             daily=[dict(day=self.day, payload=json.dumps(dict(payOrdrAmt=60, payOrdrCnt=1)))],
                             selected={self.day: dict(orders=1, income=2000, profit=None, gaps=['缺成本'])})
-        headers = {'X-Pdd-Gateway': '1', 'X-Pdd-Workspace': 'primary', 'X-Pdd-Role': role}
+        headers = {'X-Pdd-Gateway': 'public', 'X-Pdd-Proxy-Token': 'a'*64, 'X-Pdd-Workspace': 'primary', 'X-Pdd-Role': role}
         shop = dict(mall='1', workspace='primary', status='ready')
         gateway = Mock(command='GET', path=prefix+'/checks', headers=headers)
         with patch.object(web.accounts, 'belongs', return_value=True), patch.object(web.accounts, 'get', return_value=shop):
-            web.Gateway.dispatch(gateway)
+            with patch('gateway_identity.credential',return_value='a'*64):web.Gateway.dispatch(gateway)
         checks = gateway.send.call_args.args[1]
 
         def serve(route):
@@ -320,11 +320,11 @@ class DeskConsistency(unittest.TestCase):
             self.assertEqual(page.locator('a[href*="page=costs"], #ledger-rows button').count(), 0)
             self.assertIn('请联系管理员', page.locator('#ledger-rows').inner_text())
         payload = b'{"kind":"cost","sku":"SKU","cents":100}'
-        headers = {'X-Pdd-Gateway': '1', 'X-Pdd-Workspace': 'primary', 'X-Pdd-Role': 'owner',
+        headers = {'X-Pdd-Gateway': 'public', 'X-Pdd-Proxy-Token': 'a'*64, 'X-Pdd-Workspace': 'primary', 'X-Pdd-Role': 'owner',
                    'Origin': web.ORIGIN, 'Content-Length': str(len(payload)), 'X-Dashboard': 'sync'}
         gateway = Mock(command='POST', path='/shop/'+self.a+'/profit/save', rfile=BytesIO(payload), headers=headers)
         with patch.object(web.accounts, 'belongs', return_value=True), patch.object(web.accounts, 'open_account', side_effect=AssertionError):
-            web.Gateway.dispatch(gateway)
+            with patch('gateway_identity.credential',return_value='a'*64):web.Gateway.dispatch(gateway)
         self.assertEqual(gateway.send.call_args.args[0], 400)
         self.assertIn('预览并保存', json.loads(gateway.send.call_args.args[1])['error'])
 

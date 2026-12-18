@@ -1,6 +1,5 @@
 """Choose only reconciliation columns in the merchant's official export dialog."""
 import re
-from playwright.sync_api import Error as BrowserError
 from merchant_exports import require
 
 CONFIG=re.compile(r'^(?:配置字段|添加报表字段)$')
@@ -21,6 +20,7 @@ def checked(dialog):
 
 
 def select(page):
+    from playwright.sync_api import Error as BrowserError
     custom=page.get_by_text('自定义报表',exact=True).last
     if not custom.count() or not custom.is_visible():return False
     modal=None

@@ -39,6 +39,20 @@ class Members:
                     state TEXT NOT NULL DEFAULT 'open');
             """)
 
+        # The Web service owns schema upgrades. Existing inserts use explicit
+        # columns, so an older login service can still operate after rollback.
+        with self.db(True) as c:
+            if 'session_epoch' not in {r['name'] for r in c.execute('PRAGMA table_info(members)')}:
+                c.execute('ALTER TABLE members ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0')
+            # A disable/enable sequence must revoke old sessions even if no
+            # request reached the gateway in between. Include the owner's team.
+            c.execute("""CREATE TRIGGER IF NOT EXISTS revoke_member_sessions
+                AFTER UPDATE OF active, workspace, role, username, normalized, salt, derived ON members
+                BEGIN
+                    UPDATE members SET session_epoch=session_epoch+1
+                    WHERE id=NEW.id OR (OLD.role='owner' AND workspace=OLD.workspace);
+                END""")
+
     @contextmanager
     def db(self, write=False):
         with closing(sqlite3.connect(self.path,timeout=8)) as c, c:
@@ -51,19 +65,47 @@ class Members:
         if not actor or actor['role']!='owner':
             raise PermissionError('仅管理员可以管理成员')
 
+    @staticmethod
+    def _identity(c, uid):
+        # Only the system credential can issue a primary administrator session.
+        if not isinstance(uid,str) or not re.fullmatch('[a-f0-9]{32}',uid):return None
+        row=c.execute("""SELECT m.* FROM members m WHERE id=? AND active=1
+            AND (workspace='primary' OR EXISTS(SELECT 1 FROM members a WHERE
+            a.workspace=m.workspace AND a.role='owner' AND a.active=1))""",(uid,)).fetchone()
+        if not row or row['role'] not in ROLES:return None
+        if row['workspace']=='primary':
+            if row['role']=='owner':return None
+        elif not re.fullmatch('[a-f0-9]{32}',row['workspace']):return None
+        actor={key:row[key] for key in ('id','workspace','role','username')}
+        # A read-only API may still see a pre-upgrade member database.
+        epoch=row['session_epoch'] if 'session_epoch' in row.keys() else 0
+        version=hashlib.sha256(row['salt']+row['derived']+str(epoch).encode()).digest()
+        return actor,version
+
+    def identity(self,uid):
+        with self.db() as c:
+            return self._identity(c,uid)
+
     def actor(self, uid):
         if uid=='admin':return PRIMARY.copy()
+        identity=self.identity(uid)
+        return identity[0] if identity else None
+
+    def verify(self,name,password,*,derive_password=None):
+        # Read the authenticated revision from a single snapshot and release
+        # the read transaction before performing the expensive derivation.
         with self.db() as c:
-            row=c.execute("""SELECT id,workspace,role,username FROM members m WHERE id=? AND active=1
-                AND (workspace='primary' OR EXISTS(SELECT 1 FROM members a WHERE
-                a.workspace=m.workspace AND a.role='owner' AND a.active=1))""",(uid,)).fetchone()
-            return dict(row) if row else None
+            c.execute('BEGIN')
+            row=c.execute('SELECT id,salt,derived FROM members WHERE normalized=?',(canonical(name),)).fetchone()
+            before=self._identity(c,row['id']) if row else None
+        trial=(derive_password or derive)(password,row['salt'] if row else bytes(16))
+        if before and hmac.compare_digest(trial,row['derived']) and before==self.identity(row['id']):
+            return before
+        return None
 
     def authenticate(self,name,password):
-        with self.db() as c:
-            row=c.execute('SELECT id,salt,derived FROM members WHERE normalized=?',(canonical(name),)).fetchone()
-        trial=derive(password,row['salt'] if row else bytes(16))
-        if row and hmac.compare_digest(trial,row['derived']):return self.actor(row['id'])
+        identity=self.verify(name,password)
+        return identity[0] if identity else None
 
     def invite(self,actor,role):
         self.require_owner(actor)
@@ -97,7 +139,7 @@ class Members:
         with self.db() as c:
             return self._invitation(c,token)['role']
 
-    def enroll(self,token,username,password,reserved,*,expected_role):
+    def enroll(self,token,username,password,reserved,*,expected_role,with_identity=False):
         username=unicodedata.normalize('NFKC',username).strip()
         name=canonical(username)
         if not re.fullmatch(r'[\w.@+-]{3,48}',username):
@@ -116,7 +158,8 @@ class Members:
             c.execute("""INSERT INTO members(id,workspace,role,username,normalized,salt,derived,created)
                     VALUES(?,?,?,?,?,?,?,?)""",(uid,row['workspace'],row['role'],username,name,salt,derived,int(time.time())))
             c.execute("UPDATE invitations SET state='used',fingerprint=NULL WHERE id=?",(row['id'],))
-        return self.actor(uid)
+            identity=self._identity(c,uid)
+        return identity if with_identity else identity[0]
 
     def roster(self,actor):
         self.require_owner(actor)

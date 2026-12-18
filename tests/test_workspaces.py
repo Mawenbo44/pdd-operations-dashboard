@@ -124,12 +124,13 @@ class Registry(unittest.TestCase):
     def test_scope_applies_to_all_business_pages(self):
         class Quiet(web.Gateway):
             def log_message(self,*args):pass
-        server=web.ThreadingHTTPServer(('127.0.0.1',0),Quiet)
+        self.enterContext(patch('gateway_identity.credential',return_value='a'*64))
+        server=web.BoundedHTTPServer(('127.0.0.1',0),Quiet)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         def query(path,workspace,role,body=None):
-            hdr={'X-Pdd-Gateway':'public','X-Pdd-Workspace':workspace,'X-Pdd-Role':role,
+            hdr={'X-Pdd-Gateway':'public','X-Pdd-Proxy-Token':'a'*64,'X-Pdd-Workspace':workspace,'X-Pdd-Role':role,
                  'Origin':web.ORIGIN,'X-Dashboard':'sync'}
             with closing(HTTPConnection(*server.server_address,timeout=4)) as conn:
                 conn.request('GET' if body is None else 'POST',path,None if body is None else json.dumps(body),hdr)

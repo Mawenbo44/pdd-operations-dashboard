@@ -1,45 +1,96 @@
 """First-party sign-in for the test dashboard. Only Nginx talks to /check."""
+from collections import deque
 import hmac
 import json
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs
-from urllib.request import urlopen, Request
-from members import Members, PRIMARY, canonical
+from http.client import HTTPConnection, HTTPException
+from contextlib import closing
+if __package__:
+    from .admin_password import read_admin, verify_admin
+    from .http_limits import BoundedHTTPServer, read_body, BodyError
+    from .members import Members, PRIMARY, canonical, digest
+else:
+    from admin_password import read_admin, verify_admin
+    from http_limits import BoundedHTTPServer, read_body, BodyError
+    from members import Members, PRIMARY, canonical, digest
 
 ROOT=Path(__file__).resolve().parent
 ORIGIN=os.environ.get('PDD_WEB_ORIGIN','https://pdd.aitianhui.cn')
 TTL=12*3600
 COOKIE='__Host-pdd_session'
+MAX_SESSIONS=4096
+MAX_PER_ACCOUNT=32
+ACCOUNT_WINDOW=60
+ACCOUNT_ATTEMPTS=10
+MAX_ACCOUNTS=2048
 sessions={}
+pending_sessions=0
+attempts={}
 lock=threading.Lock()
 work_slots=threading.BoundedSemaphore(2)
+login_queue=threading.BoundedSemaphore(6)
 
 def binding_allowed(actor,key):
     if actor['role']!='owner' or not re.fullmatch('[0-9a-f]{32}',key):return False
-    request=Request('http://127.0.0.1:18767/_binding/'+key,
-                    headers={'X-Pdd-Workspace':actor['workspace'],'X-Pdd-Role':actor['role']})
     try:
-        with urlopen(request,timeout=3) as res:return res.status==204
-    except OSError:return False
+        token=(Path(os.environ['CREDENTIALS_DIRECTORY'])/'pdd-binding').read_bytes()
+        if not re.fullmatch(rb'[a-f0-9]{64}\n?',token):return False
+        headers={'X-Pdd-Workspace':actor['workspace'],'X-Pdd-Role':actor['role'],
+                 'X-Pdd-Job-Token':token.strip().decode('ascii')}
+        with closing(HTTPConnection('127.0.0.1',18767,timeout=3)) as client:
+            client.request('GET','/_binding/'+key,headers=headers)
+            return client.getresponse().status==204
+    except (KeyError,OSError,HTTPException,ValueError):return False
 
 def admin_record():
-    return (Path(os.environ['CREDENTIALS_DIRECTORY'])/'users').read_text().strip().split(':',1)
+    return read_admin(Path(os.environ['CREDENTIALS_DIRECTORY'])/'users')
+
+def admin_identity():
+    account,hashed=admin_record()
+    return PRIMARY.copy(),digest(account+':'+hashed)
 
 def authenticate(members,user,password):
+    if '\0' in user+password:return None
     account,hashed=admin_record()
     if canonical(user)!=canonical(account):
-        return members.authenticate(user,password)
-    import crypt
-    if (hmac.compare_digest(crypt.crypt(password,hashed) or '',hashed)
-            and hmac.compare_digest(user.encode(),account.encode())):
-        return PRIMARY.copy()
+        return members.verify(user,password)
+    if (verify_admin(password,hashed) and hmac.compare_digest(user.encode(),account.encode())
+            and admin_record()==(account,hashed)):
+        return PRIMARY.copy(),digest(account+':'+hashed)
+
+def admit_account(user):
+    """Limit a normalized account across clients, including unknown users."""
+    key=digest(canonical(user))
+    with lock:
+        now=time.monotonic()
+        if key not in attempts and len(attempts)>=MAX_ACCOUNTS:
+            for old in [k for k,q in attempts.items() if q[-1]<=now-ACCOUNT_WINDOW]:
+                del attempts[old]
+            if len(attempts)>=MAX_ACCOUNTS:return False
+        q=attempts.setdefault(key,deque())
+        while q and q[0]<=now-ACCOUNT_WINDOW:q.popleft()
+        if len(q)>=ACCOUNT_ATTEMPTS:return False
+        q.append(now)
+        return True
+
+def reserve_session():
+    """Check capacity before consuming a single-use invitation."""
+    global pending_sessions
+    with lock:
+        now=time.monotonic()
+        for old in [k for k,v in sessions.items() if v[1]<=now]:del sessions[old]
+        if len(sessions)+pending_sessions>=MAX_SESSIONS:return False
+        pending_sessions+=1
+        return True
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):
@@ -70,19 +121,37 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,KeyError,CookieError):return ''
 
     def actor(self):
-        with lock:uid,expiry=sessions.get(self.token(),(None,0))
-        return self.server.members.actor(uid) if expiry>time.monotonic() else None
+        key=digest(self.token())
+        with lock:identity,expiry=sessions.get(key,(None,0))
+        if not identity:return None
+        actor,_=identity
+        if expiry>time.monotonic():
+            current=(admin_identity() if actor['id']==PRIMARY['id']
+                     else self.server.members.identity(actor['id']))
+            if current==identity:return current[0]
+        with lock:sessions.pop(key,None)
+        return None
 
-    def start_session(self,actor):
+    def start_session(self,identity):
         token=secrets.token_urlsafe(32)
-        now=time.monotonic()
+        previous=digest(self.token())
         with lock:
-            for old in [k for k,v in sessions.items() if v[1]<=now]:del sessions[old]
-            sessions.pop(self.token(),None)
-            sessions[token]=(actor['id'],now+TTL)
+            sessions.pop(previous,None)
+            # Dict insertion order is the session creation order. Only this
+            # account can displace its own oldest device when it signs in.
+            uid=identity[0]['id']
+            own=[key for key,(record,_) in sessions.items() if record[0]['id']==uid]
+            if len(own)>=MAX_PER_ACCOUNT:
+                for key in own[:len(own)-MAX_PER_ACCOUNT+1]:del sessions[key]
+            sessions[digest(token)]=(identity,time.monotonic()+TTL)
         return {'Set-Cookie':f'{COOKIE}={token}; Path=/; Max-Age={TTL}; HttpOnly; Secure; SameSite=Lax'}
 
     def do_GET(self):
+        try:return self.get_page()
+        except (sqlite3.Error,OSError):
+            return self.reply(503,{'error':'身份服务暂不可用'})
+
+    def get_page(self):
         path=self.path.split('?',1)[0]
         actor=self.actor()
         if path=='/check':
@@ -101,15 +170,21 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,page)
 
     def do_POST(self):
+        try:return self.post_form()
+        except BodyError as exc:return self.reply(exc.status,{'error':str(exc)})
+        except (sqlite3.Error,OSError):
+            return self.reply(503,{'error':'身份服务暂不可用'})
+
+    def post_form(self):
         if self.headers.get('Origin')!=ORIGIN:return self.reply(403,{})
         if self.path=='/logout':
-            with lock:sessions.pop(self.token(),None)
+            read_body(self,4096,allow_empty=True)
+            with lock:sessions.pop(digest(self.token()),None)
             return self.reply(303,Location='/login',**{'Set-Cookie':f'{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax'})
         if self.path not in ('/login','/join','/team/api'):return self.reply(404)
+        data=read_body(self,4096)
         try:
-            n=int(self.headers.get('Content-Length','0'))
-            if not 0<n<=4096:return self.reply(413,{'error':'请求长度无效'})
-            form={k:v[0] for k,v in parse_qs(self.rfile.read(n).decode(),max_num_fields=5).items()}
+            form={k:v[0] for k,v in parse_qs(data.decode(),max_num_fields=5).items()}
         except (ValueError,UnicodeError):return self.reply(400,{'error':'请检查表单'})
         members=self.server.members
         if self.path=='/team/api':
@@ -135,24 +210,44 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/join' and form.get('op')=='preview':
             try:return self.reply(200,{'role':members.preview(form.get('invitation','')),'switchAccount':self.actor() is not None})
             except ValueError as exc:return self.reply(400,{'error':str(exc)})
-        if not work_slots.acquire(timeout=1):return self.reply(429,{'error':'请求过多，请稍后重试'})
+        user,password=form.get('username',''),form.get('password','')
+        if not admit_account(user):
+            return self.reply(429,{'error':'尝试次数过多，请稍后重试'},**{'Retry-After':str(ACCOUNT_WINDOW)})
+        # Retain the short queue for normal bursts, without allowing all
+        # HTTP workers to block on password hashing.
+        if not login_queue.acquire(blocking=False):
+            return self.reply(429,{'error':'请求过多，请稍后重试'},**{'Retry-After':'1'})
         try:
-            user,password=form.get('username',''),form.get('password','')
+            if work_slots.acquire(timeout=1):
+                try:result=self.login_or_join(members,form,user,password)
+                finally:work_slots.release()
+            else:
+                result=429,{'error':'请求过多，请稍后重试'},{'Retry-After':'1'}
+        finally:login_queue.release()
+        # Do not hold a password worker while writing to a slow client.
+        status,body,headers=result
+        return self.reply(status,body,**headers)
+
+    def login_or_join(self,members,form,user,password):
+        global pending_sessions
+        if not reserve_session():return 503,{'error':'登录会话已满，请稍后重试'},{}
+        try:
             if self.path=='/join':
                 try:
-                    actor=members.enroll(form.get('invitation',''),user,password,admin_record()[0],
-                                         expected_role=form.get('role'))
-                except ValueError as exc:return self.reply(400,{'error':str(exc)})
-                return self.reply(201,{'ok':True},**self.start_session(actor))
-            try:actor=authenticate(members,user,password) if user and password else None
-            except (UnicodeError,ValueError):actor=None
-            if not actor:
+                    identity=members.enroll(form.get('invitation',''),user,password,admin_record()[0],
+                                            expected_role=form.get('role'),with_identity=True)
+                except ValueError as exc:return 400,{'error':str(exc)},{}
+                return 201,{'ok':True},self.start_session(identity)
+            try:identity=authenticate(members,user,password) if user and password else None
+            except ValueError:identity=None
+            if not identity:
                 page=(ROOT/'login.html').read_text(encoding='utf-8-sig')
-                return self.reply(401,page.replace('<!--ERROR-->','账号或密码有误，或账号已停用。'))
-            self.reply(303,Location='/',**self.start_session(actor))
-        finally:work_slots.release()
+                return 401,page.replace('<!--ERROR-->','账号或密码有误，或账号已停用。'),{}
+            return 303,'',dict(Location='/',**self.start_session(identity))
+        finally:
+            with lock:pending_sessions-=1
 
 if __name__=='__main__':
-    server=ThreadingHTTPServer(('127.0.0.1',18768),Handler)
-    server.members=Members(Path(os.environ['STATE_DIRECTORY'])/'members.db')
-    server.serve_forever()
+    with BoundedHTTPServer(('127.0.0.1',18768),Handler) as server:
+        server.members=Members(Path(os.environ['STATE_DIRECTORY'])/'members.db')
+        server.serve_until_stopped()

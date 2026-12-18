@@ -11,7 +11,8 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from deploy.login.members import Members, PRIMARY, ROLES, canonical, derive
+from deploy.login.members import Members, PRIMARY, canonical, derive
+from deploy.login.admin_password import read_admin, verify_admin
 
 
 ID = re.compile("[a-f0-9]{32}")
@@ -69,38 +70,12 @@ class MemberReader(Members):
         return readonly(self.path)
 
     def authenticate(self, name: str, password: str) -> Identity | None:
-        # Use the Web derivation routine outside the read lock. Check the same
-        # credential revision again in case a password changed during verification.
-        with self.db() as db:
-            row = db.execute("SELECT id,salt,derived FROM members WHERE normalized=?",
-                             (canonical(name),)).fetchone()
-        trial = derive(password, row["salt"] if row else bytes(16))
-        if not row or not hmac.compare_digest(trial, row["derived"]):
-            return None
-        current = self.actor(row["id"])
-        if current and current.revision == sha256(row["salt"] + trial).digest():
-            return current
-        return None
+        verified = self.verify(name, password, derive_password=derive)
+        return Identity(Actor(**verified[0]), verified[1]) if verified else None
 
     def actor(self, uid) -> Identity | None:
-        # Only the separate primary credential can establish the built-in admin.
-        if not isinstance(uid, str) or not ID.fullmatch(uid):
-            return None
-        row = super().actor(uid)
-        if not row or row["role"] not in ROLES:
-            return None
-        if row["workspace"] == "primary":
-            if row["role"] == "owner":
-                return None
-        elif not ID.fullmatch(row["workspace"]):
-            return None
-        versions = read(self.path, """SELECT salt,derived FROM members
-            WHERE id=? AND workspace=? AND role=? AND active=1""",
-                        (uid, row["workspace"], row["role"]))
-        if not versions:
-            return None
-        salt, derived = versions[0]
-        return Identity(Actor(**row), sha256(salt + derived).digest())
+        entry = self.identity(uid)
+        return Identity(Actor(**entry[0]), entry[1]) if entry else None
 
     def team(self, actor: Actor, limit: int, offset: int) -> list[Member]:
         # The Web admin roster also includes independent merchants. The API
@@ -118,11 +93,8 @@ class Directory:
 
     def _admin_record(self):
         try:
-            name, encoded = self.admin_file.read_text(encoding="utf-8").strip().split(":", 1)
-            if not name or not encoded or "\n" in encoded or encoded.startswith(("!", "*")):
-                raise ValueError
-            return name, encoded
-        except (OSError, ValueError):
+            return read_admin(self.admin_file)
+        except OSError:
             raise HTTPException(503, "identity_unavailable") from None
 
     @staticmethod
@@ -135,15 +107,12 @@ class Directory:
         if self.admin_file:
             account, encoded = self._admin_record()
             if canonical(name) == canonical(account):
-                # Same Linux credential format and exact account check as auth.py.
                 try:
-                    import crypt
-                    result = crypt.crypt(password, encoded)
-                except (ImportError, OSError, ValueError):
+                    valid = verify_admin(password, encoded)
+                except OSError:
                     raise HTTPException(503, "identity_unavailable") from None
-                if (result and not result.startswith("*")
-                        and hmac.compare_digest(result.encode(), encoded.encode())
-                        and hmac.compare_digest(name.encode(), account.encode())):
+                if (valid and hmac.compare_digest(name.encode(), account.encode())
+                        and self._admin_record() == (account, encoded)):
                     return self._primary(account, encoded)
                 return None
         return self.members.authenticate(name, password)

@@ -1,9 +1,9 @@
 """Refresh official order reports in the verified merchant browser."""
 import datetime as dt
+import sys
 import tempfile,re
 from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 from profit_collect import DATA,CM,connect_shop
 from profit_import import read_order_file
 from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
@@ -92,13 +92,18 @@ def refresh():
  try:
   _refresh(shop,step)
  except Exception as exc:
-  state='超时' if isinstance(exc,PlaywrightTimeout) else '未通过'
+  # Do not retry a failed browser import while recording the original error.
+  timeout=getattr(sys.modules.get('playwright.sync_api'),'TimeoutError',())
+  state='超时' if isinstance(exc,timeout) else '未通过'
   mark(DATA,mid,'order_export','error',f'官方订单报表：{step[0]}{state}。')
   raise
  mark(DATA,mid,'order_export','ok','')
 
 
 def _refresh(shop,step):
+ step[0]='加载浏览器组件'
+ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+ step[0]='核对店铺身份'
  mid=shop['mall_id']
  port=shop['cdp_port']
  def identity():

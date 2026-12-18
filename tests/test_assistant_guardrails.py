@@ -1,5 +1,6 @@
 """Synthetic model replies only. No provider, database or configured key is used."""
 import json
+import socket
 import sqlite3
 import ssl
 import tempfile
@@ -331,8 +332,67 @@ class ModelChecks(TestCase):
         with patch.object(ai,'time',clock):result=self.ask()
         self.assertEqual(result['model'],'gpt-6.3-astra-2026-12-01')
         self.assertEqual(self.connect.call_args.kwargs['timeout'],2)
-        second.sock.settimeout.assert_called_once_with(2)
+        self.assertEqual([c.args[0] for c in second.sock.settimeout.call_args_list],[2,2,2])
         self.assertEqual(result['sources'][-1]['target'],'sales.changes')
+
+    def test_cancellation_while_connecting_prevents_late_send(self):
+        io=ai._ProviderIO()
+        conn=reply()
+        conn.connect.side_effect=io.cancel
+        self.connect.side_effect=[conn]
+        with self.assertRaises(TimeoutError):
+            ai.call_provider('deep','示例',{},io=io)
+        conn.request.assert_not_called()
+        conn.close.assert_called_once()
+
+    def test_headers_and_body_use_remaining_budget(self):
+        clock=SimpleNamespace(monotonic=lambda:0)
+        conn=reply()
+        conn.request.side_effect=lambda *args:setattr(clock,'monotonic',lambda:8)
+        conn.getresponse.side_effect=lambda:(setattr(clock,'monotonic',lambda:11)
+                                            or conn.getresponse.return_value)
+        self.connect.side_effect=[conn]
+        with patch.object(ai,'time',clock):
+            ai.call_provider('deep','示例',{},deadline=12)
+        self.assertEqual([c.args[0] for c in conn.sock.settimeout.call_args_list],[12,4,1])
+
+    def test_deadline_interrupts_detached_response_and_preserves_slot_until_exit(self):
+        # A nonpersistent HTTP response keeps reading its file after http.client
+        # has detached the connection. Use a local socket pair, never a provider.
+        conn=reply()
+        response=conn.getresponse.return_value
+        reading,interrupted,finish=Event(),Event(),Event()
+        slots=ai.threading.BoundedSemaphore(1)
+        client,peer=socket.socketpair()
+        with client,peer,client.makefile('rb') as stream,patch.object(ai,'_slots',slots):
+            conn.sock=client
+            def detach():
+                conn.sock=None
+                client.close()
+                return response
+            def read(limit):
+                client.settimeout(3)
+                reading.set()
+                if not stream.read(1):interrupted.set()
+                finish.wait(3)
+                return b''
+            conn.getresponse.side_effect=detach
+            response.read.side_effect=read
+            self.connect.side_effect=[conn]
+            try:
+                with patch.object(ai,'ANSWER_SECONDS',0.25):result=self.ask()
+                self.assertEqual(result['provider'],'local')
+                self.assertIn('超时',result['reason'])
+                self.assertTrue(reading.is_set())
+                self.assertTrue(interrupted.wait(1))
+                self.assertFalse(slots.acquire(blocking=False))
+            finally:
+                finish.set()
+                peer.close()
+            self.assertTrue(slots.acquire(timeout=2))
+            slots.release()
+        conn.request.assert_called_once()
+        self.assertEqual(self.connect.call_count,1)
 
     def test_blocked_read_returns_locally_without_second_call(self):
         conn=reply()

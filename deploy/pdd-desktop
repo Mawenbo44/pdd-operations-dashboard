@@ -11,6 +11,6 @@ websockify 127.0.0.1:18766 --unix-target="$XDG_RUNTIME_DIR/rfb" &
 openbox &
 .runtime/bin/python -X utf8 work/serve_dashboard.py &
 for i in {1..50}; do curl -fsS http://127.0.0.1:18764/account-id >/dev/null 2>&1 && break; sleep .2; done
-google-chrome --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir="$HOME/launcher" --start-maximized http://127.0.0.1:18764/accounts &
+google-chrome --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir="$HOME/launcher" --start-maximized "${PDD_WEB_ORIGIN:-https://pdd.aitianhui.cn}/accounts" &
 wait -n
 exit 1
