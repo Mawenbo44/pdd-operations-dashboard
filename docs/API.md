@@ -35,7 +35,7 @@
 | --- | --- |
 | `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取。`snapshot` 是同店数据版本的非空字符串，仅作相等比较 |
 | `/desk/summary` 的 `days[]` | `orders` 为展示单数，`orderSource` 可为订单明细、订单增量、交易日报或待核。`reportedOrders` 为日报单数，`detailOrders` 为可用订单记录单数，未采全时为空。使用交易日报补充展示时 `available.orders` 仍为假，`income`、`cost` 和 `profit` 留空 |
-| `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表。商品盈亏仅在本响应与同店 `/desk/summary` 的 `snapshot` 均存在且相同时计算，缺失或变化须刷新后复核 |
+| `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表。`causeAdvice` 将去除首尾空白的退款成功原因映射到抽查建议，空原因用「原因未提供」。商品盈亏、售后原因及 SKU 退款分析仅在本响应与同店 `/desk/summary` 的 `snapshot` 均存在且相同时计算，缺失或变化须刷新后复核 |
 | `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |
 | `/desk/export` | 店主下载整店 ZIP 报表包。与浏览器导出当前筛选表格的范围不同 |
 | `/status` | 单店同步状态。部分完成时可带 `notices` 字符串列表和 `sourceProgress`。后者包含已结日截止时间 `through`、总天数 `total`、综合核验通过天数 `passed`、各来源覆盖天数 `rows`，可代替首条说明展示。无提示时展示 `message`。原始 `ok`、`failed`、`revision` 不变 |

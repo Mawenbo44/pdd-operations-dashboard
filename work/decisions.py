@@ -434,30 +434,41 @@ def analyze(info,tables,items,stock,window=None):
         if undated:
             insufficient(11,f'已采售后中 {undated} 笔退款完成日待核，暂不按完成日汇总。',
                          '核对售后完成日期，避免用申请日代替。',tab='returns.returns')
-        elif not claims and value('refundOrders')==0:few(11,'本期成功退款为 0 单，没有可排序的退款原因。')
-        elif claims:
-            reason=Counter(x[11] or '未披露' for x in claims).most_common(1)[0]
+        elif not claims:
+            if value('refundOrders')==0 and all(db[d].get('refundCases',0)==0 for d in current):
+                few(11,'本期成功退款为 0 单，没有可排序的退款原因。')
+            else:
+                insufficient(11,'成功退款汇总与售后明细未对齐。','核对各日成功退款笔数和售后明细。',tab='returns.refundTrend')
+        else:
+            from refund_analysis import prevention_check
+            def reason_of(row):
+                return str(row[11] or '').strip() or '原因未提供'
+            reason=Counter(map(reason_of,claims)).most_common(1)[0]
             debit,coupon=total(claims,6),total(claims,7)
             missing=sum(x[6] is None for x in claims)
             unallocated=sum(x[7] is None and len(x)>14 and '同单退券待分配' in (x[14] or '') for x in claims)
             missing_coupon=sum(x[7] is None for x in claims)-unallocated
             orders=len({x[2] for x in claims})
-            clear=(ready(current,'debits','bills') and debit is not None and not missing_coupon
+            by_day=groups(claims,lambda r:r[0])
+            complete_cases=all('refundCases' not in db[d] or db[d]['refundCases']==len(by_day.get(d,()))
+                               for d in current)
+            clear=(complete_cases and ready(current,'debits','bills') and debit is not None and not missing_coupon
                    and value('debited')==debit and all(
                        total(v,6)==db[d].get('debited') and total(v,7)==db[d].get('refundCoupon',total(v,7))
                        and len({x[2] for x in v})==db[d].get('refundOrders')
-                       for d,v in groups(claims,lambda r:r[0]).items()))
+                       for d,v in by_day.items()))
             prior_debit=value('debited',previous) if ready(previous,'refunds','bills','debits') else None
             trend=f'较上期实扣 {delta(debit-prior_debit)}。' if clear and prior_debit is not None else ''
-            sku_counts=Counter(x[3] for x in claims if x[3])
+            sku_counts=Counter(x[3] for x in claims if reason_of(x)==reason[0] and x[3])
             sku_note=''
             if sku_counts:
                 top,count=sku_counts.most_common(1)[0]
-                sku_note=f'已关联规格中，SKU {top} 涉及 {count} 笔。'
+                sku_note=f'在该原因下，SKU {top} 涉及 {count} 笔。'
             coupon_note='已按整单核实，未分配至单笔' if clear and unallocated else cash(coupon) if clear else '待核'
             add(11,'待核' if not clear else '关注' if debit or coupon else '稳定',
                 f'{len(claims)} 笔成功售后，涉及 {orders} 单，商家实扣本金 {cash(debit) if clear else "待核"}，退券 {coupon_note}。最多原因为「{reason[0]}」{reason[1]} 笔。',
-                '按售后编号核对本金、退券及跨日扣账，不能用售后金额代替。' if not clear else '先从高频原因抽查对应规格，区分补寄与发货前退款。',
+                '先核对各日成功退款笔数和售后明细。' if not complete_cases else
+                '按售后编号核对本金、退券及跨日扣账，不能用售后金额代替。' if not clear else prevention_check(reason[0]),
                 evidence=trend+sku_note+f'售后金额 {cash(total(claims,5))}，缺扣账依据 {missing} 笔，退券待核 {missing_coupon} 笔。运费补偿、申诉补回按资金日另列。',
                 tab='returns.exceptions' if missing or missing_coupon or unallocated else 'returns.causes' if clear else 'returns.refundTrend')
     measures=[('income','实收'),('cost','成本'),('refund','退款'),('spend','推广'),('fee','平台费用'),('other','其他扣款')]

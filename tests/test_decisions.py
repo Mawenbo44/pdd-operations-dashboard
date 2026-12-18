@@ -45,6 +45,26 @@ class DecisionTests(unittest.TestCase):
     def cards(self):
         return {c['id']:c for c in self.run_report()['cards']}
 
+    def test_main_reason_uses_its_own_sku_and_checkable_action(self):
+        claims=self.tabs['returns']['rows'][-7:]
+        for i,row in enumerate(claims):
+            row[11]='包装破损' if i<4 else '尺码不合适'
+            row[3]=['纸箱','纸箱','袋装','瓶装','大码','大码','大码'][i]
+        card=self.cards()[11]
+        self.assertIn('纸箱',card['evidence'])
+        self.assertNotIn('大码',card['evidence'])
+        self.assertIn('包装',card['action'])
+        self.assertIn('破损',card['action'])
+        self.data['days'][-1]['refundCases']=2
+        self.assertEqual(self.cards()[11]['status'],'待核')
+
+    def test_missing_claims_are_not_confirmed_zero(self):
+        self.tabs['returns']['rows'].clear()
+        for day in self.data['days']:
+            day.update(refundOrders=0,refundCases=0)
+        self.data['days'][-1]['refundCases']=1
+        self.assertIn('未对齐',str(self.cards()[11]))
+
     def test_complete_scenarios(self):
         cards=self.cards()
         self.assertEqual(set(cards),set(range(2,18)))

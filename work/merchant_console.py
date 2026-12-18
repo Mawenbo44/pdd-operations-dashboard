@@ -159,6 +159,14 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     else:
         item['orderSource']='订单增量' if item['estimated'] else '订单明细'
     if ad[5] not in (None,0):item['gaps'].append('推广支出差异')
+    # Verify the result against the six displayed ledger components in fen.
+    # Net other already includes coupons, recoveries and compensation.
+    if not item['gaps'] and item['profit'] is not None:
+        legs=[item[k] for k in ('income','cost','refund','spend','fee','other')]
+        if not all(type(v) is int for v in [*legs,item['profit']]):
+            item['gaps'].append('利润分项缺失或金额格式待核')
+        elif legs[0]-sum(legs[1:])!=item['profit']:
+            item['gaps'].append('利润与六项收支合计不符')
     if item['gaps']:item['profit']=None
     item['beforeCost']=None
     amounts=[item[k] for k in ('income','refund','spend','fee','other')]
@@ -678,7 +686,11 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
             from hashlib import sha256
             snapshot=sha256(repr((key,sig)).encode()).hexdigest()
             if section=='summary':return dict(info,snapshot=snapshot)
-            return {**extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')},
+            from refund_analysis import prevention_check
+            reasons={str(r[11] or '').strip() or '原因未提供' for r in tables['returns']['rows']
+                     if r[10]=='退款成功'}
+            return {'causeAdvice':{reason:prevention_check(reason) for reason in sorted(reasons)},
+                    **extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')},
                     'snapshot':snapshot}
         if section=='stock':return stock
         if section=='decisions':return analysis

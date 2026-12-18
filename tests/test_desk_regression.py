@@ -272,7 +272,7 @@ class DeskBrowser(unittest.TestCase):
         if path.endswith('/desk/items'):return route.fulfill(json=self.items)
         if path.endswith('/desk/cash'):return route.fulfill(json=self.cash)
         if path.endswith('/desk/summary'):
-            return route.fulfill(json=dict(days=self.days,sync={},signals=[],unposted={}))
+            return route.fulfill(json=dict(days=self.days,sync={},signals=[],unposted={},snapshot="test"))
         if path.endswith('/status'):
             shop=path.split('/')[2]
             revision=sum(1 for k,_ in self.posts if k==shop)
@@ -691,6 +691,71 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(chart.locator('.plot-bar').count(), 0)
         self.assertIn('暂无完整数据', p.locator('.plot-empty').inner_text())
         self.assertNotRegex(chart.inner_html(), 'NaN|Infinity')
+
+    def test_owner_review_keeps_scope_and_shows_reason_specific_evidence(self):
+        p=self.page
+        p.set_viewport_size({'width':390,'height':850})
+        day=str(dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=1))
+        self.days=[dict(day=day,profit=None,profitConfirmed=False,gaps=['2 件缺成本'],
+                        available=dict(refunds=True,debits=True,bills=True),refundCases=2,
+                        refundOrders=1,debited=600,refundCoupon=40,detailRefund=640)]
+        r=[day,'r1','order-1','blue',1,340,300,40,None,'退款','退款成功','包装破损',2,None,None,day,day]
+        self.items=dict(snapshot='test',items=dict(rows=[]),catalog=dict(rows=[]),
+                        returns=dict(rows=[r,[day,'r2',*r[2:5],300,300,0,*r[8:]]]))
+        self.open('shop='+self.a)
+        p.locator('#profitReview').get_by_text('核对成本').click()
+        p.wait_for_url('**tab=costGaps**')
+        self.assertIn('shop='+self.a,p.url)
+        p.goto('http://offline.invalid/desk?page=returns&tab=causes&shop='+self.a)
+        p.locator('#body tr[data-row]').first.wait_for()
+        summary=p.locator('#reasonReview').inner_text()
+        for value in ('包装破损','2 笔','1 单','blue','¥6.00','¥0.40'):
+            self.assertIn(value,summary)
+        self.assertNotIn('店铺b',summary)
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        p.locator('#body tr[data-row]').first.click()
+        self.assertIn('order-1',p.locator('#details').inner_text())
+        p.locator('#details [data-claim-order]').first.click()
+        self.assertIn('sn=order-1',p.url)
+        self.assertIn('shop='+self.a,p.url)
+
+    def test_reason_totals_need_complete_and_matching_evidence(self):
+        p=self.page
+        today=dt.datetime.now(ledger.TZ).date()
+        day,prior=[str(today-dt.timedelta(days=n)) for n in (1,2)]
+        self.days=[dict(day=day,gaps=[],available=dict(refunds=True,debits=True,bills=True),
+                        refundCases=1,refundOrders=1,debited=301,refundCoupon=0),
+                   dict(day=prior,gaps=[],available=dict(refunds=True),refundCases=0,refundOrders=0)]
+        r=[day,'r','one','blue',1,300,300,0,None,'退款','退款成功','包装破损',1,None,None,day,day]
+        self.items=dict(snapshot='test',items=dict(rows=[]),catalog=dict(rows=[]),returns=dict(rows=[r]))
+        url='http://offline.invalid/desk?page=returns&tab=causes&shop='+self.a
+        p.goto(url)
+        summary=p.locator('#reasonReview')
+        self.assertIn('上个等长周期',summary.inner_text())
+        self.assertIn('0 笔',summary.inner_text())
+        self.assertNotIn('¥3.00',summary.inner_text())
+        self.assertIn('扣账或分摊待核',p.locator('#body').inner_text())
+        self.days[0]['refundCases']=2
+        p.reload()
+        self.assertIn('已采样本',summary.inner_text())
+        self.assertNotIn('100.00%',summary.inner_text())
+        self.items['snapshot']='later'
+        p.reload()
+        p.locator('#results .empty').filter(has_text='售后明细与汇总版本不同').wait_for()
+        self.assertEqual(summary.count(),0)
+
+    def test_profit_breakdown_reversals_and_estimates(self):
+        p=self.page
+        today=str(dt.datetime.now(ledger.TZ).date())
+        self.days=[dict(day=today,profit=805,profitConfirmed=False,estimated=True,
+                        income=1500,refund=500,cost=200,fee=-5,spend=10,other=-10,gaps=[])]
+        self.open('page=profit&tab=profits&shop='+self.a+'&from='+today+'&to='+today)
+        panel=p.locator('.panel').filter(has_text='利润拆解').first
+        self.assertIn('加 平台净费用冲回',panel.inner_text())
+        self.assertIn('预估经营利润',panel.inner_text())
+        self.assertIn('¥8.05',panel.inner_text())
+        panel.locator('summary').click()
+        self.assertIn('不再从利润重复扣减',panel.inner_text())
 
     def test_today_estimate_and_unconfirmed_history(self):
         p=self.page

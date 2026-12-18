@@ -40,6 +40,18 @@ class AftersaleViews(unittest.TestCase):
         self.tables={'returns':dict(fields=['字段']*23,rows=self.returns),
                      'trade':dict(fields=['字段']*14,rows=[self.trade])}
 
+    def test_profit_must_match_all_six_posted_components_to_the_cent(self):
+        row = dict(income=1500, orders=1, profit=805, cost=200, spend=10, fee=-5,
+                   other=-10, refund=500, gaps=[])
+        def read(**changes):
+            return console.day_model({CLOSED: dict(row, **changes)}, {CLOSED: dict(bill_ready=True)},
+                                     self.trade, [CLOSED,'核心核验通过']+[None]*10, [CLOSED,10,10,0,10,0])
+        self.assertEqual(read()['profit'],805)
+        for changed in (dict(profit=806), dict(other=None), dict(cost=None), dict(fee=True)):
+            day=read(**changed)
+            self.assertIsNone(day['profit'])
+            self.assertTrue(day['gaps'])
+
     def test_report_detail_principal_and_missing_are_not_interchangeable(self):
         self.trade[5:7]=[None,None]
         self.trade[11]=None

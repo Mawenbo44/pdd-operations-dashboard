@@ -138,3 +138,20 @@ def build(days, tables, facts, *, conflicts=()):
         'refundstages': dict(title='退款分类', fields=STAGE_FIELDS, rows=totals, coverage=coverage),
         'refundlinks': dict(title='退款订单关联', fields=LINK_FIELDS, rows=links),
     }
+
+
+def prevention_check(reason):
+    """A buyer's reported reason suggests a check, not an established cause."""
+    patterns = (
+        (('破损','压坏','漏液','碎裂','包装损坏'), '抽查破损照片和打包记录，按批次、承运商分组。先给同规格试用加固包装，再比较破损单数和每单包装成本。'),
+        (('错发','漏发','少件','发错','少发','缺件'), '核对拣货单、出库称重和同款相邻货位，试行扫码复核，跟踪错漏发订单数和补寄运费。'),
+        (('尺码','尺寸','偏大','偏小','不合身'), '抽测对应规格的实物尺寸，对照详情页和买家反馈。修订尺码表后，跟踪同规格尺码退款订单。'),
+        (('质量','瑕疵','故障','坏了','无法使用'), '抽查退件和出库批次，区分使用问题与产品缺陷。针对高发批次抽检，记录返工和退换成本。'),
+        (('色差','描述','不符','图片','不一致'), '逐项核对实物、主图、规格名和包装清单。先修正一处容易误解的描述，再复查同原因退款。'),
+        (('物流','快递','未收到','发货慢','未发货','延迟'), '比对承诺发货、实际揽收和签收时间，区分仓内延误与运输延误，按仓库和线路复查超时订单。'),
+        (('不想要','不需要','拍错','多拍','无理由'), '区分发货前取消与签收后退货，检查规格选择和数量提示，分别跟踪取消单数和退回运费。'),
+    )
+    for tokens, action in patterns:
+        if any(token in (reason or '') for token in tokens):
+            return action
+    return '抽查售后单和履约记录，先补全具体原因，再按规格复查重复问题。'
