@@ -23,17 +23,18 @@ def explain_sync(folder,mid,summary,sources,now):
         notes.append(f'{missing_orders} 天有成交但订单明细待核。支付金额和单数取自交易日报，实收、成本和利润暂不合计。')
     elif ('官方订单报表' in sync['failed'] and
           ('order_export' not in sources or sources['order_export']['status']!='ok')):
-        notes.append('本次官方订单报表未能完整导入，请查看数据来源。')
+        notes.append('本次官方订单报表未完整导入，系统将在后续同步时补采。')
     split=sum(r.get('orderSource')=='支付与成交分列' for r in summary['days'])
     differences=[r['payment']['amountDelta'] for r in summary['days'] if r['day']<summary['today']
-                 and (r.get('payment') or {}).get('orderDelta')==0 and not r['payment'].get('verified') and r['payment'].get('amountDelta')]
+                 and (r.get('payment') or {}).get('orderDelta')==0 and not r['payment'].get('verified')
+                 and r.get('accounting',{}).get('paymentBasis')!='settlement' and r['payment'].get('amountDelta')]
     if differences:
         total=sum(abs(v) for v in differences)
-        notes.append(f'{len(differences)} 天支付笔数一致、金额不同，逐日绝对差额合计 ¥{total//100}.{total%100:02d}。请查看支付与成交核对，差额未入账。')
+        notes.append(f'{len(differences)} 天支付笔数一致、金额不同，逐日绝对差额合计 ¥{total//100}.{total%100:02d}。系统将逐单复核，差额未入账。')
     if split:
         notes.append(f'{split} 天支付与成交单数不同。交易日报已分列，订单实收按成交日统计，利润待核。')
     export=sources.get('order_export')
-    if export and export['status']=='error' and '官方订单报表' in sync['failed']:
+    if export and export['status'] in ('error','read_timeout') and '官方订单报表' in sync['failed']:
         notes.append(export['msg'])
     bill=sources.get('bills')
     if bill and bill['status']=='denied':
@@ -132,8 +133,9 @@ def source_health(folder,mid,summary,now=None):
             summary['productTraffic']=dict(first=current[0],through=current[1],goods=current[2],
                 lines=current[3],published=current[4] or 0,waiting=bool('product_traffic' in sources
                 and sources['product_traffic']['status']=='waiting'))
-        stamps['traffic']=db.execute("""select max(stamp) from source_days
-            where mid=? and source='traffic' and status='complete' and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')""",(mid,)).fetchone()[0]
+        from traffic import verified_shop_flow
+        observed=verified_shop_flow(db,mid,summary['first'],summary['today'])
+        stamps['traffic']=max((s for _,s in observed.values()),default=None)
         pending_ads=db.execute("""select count(*) from source_days where mid=? and source='ad_performance'
             and day>=? and day<? and status!='complete'""",(mid,summary['first'],summary['today'])).fetchone()[0]
         if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
@@ -193,8 +195,20 @@ def source_health(folder,mid,summary,now=None):
         note=f'{len(pending)} 天共 {remaining} 笔优惠待补采' if pending else '当前无待补采优惠'
         rows.append(['订单优惠来源',None,None,None,seen,note])
     export=sources.get('order_export')
-    if export and export['status']=='error':
+    if export and export['status'] in ('error','read_timeout'):
         rows.append(['官方订单导出',None,None,None,export['stamp'][:19].replace('T',' '),export['msg']])
+        msg=export['msg']
+        if export['status']=='read_timeout' or '超时' in msg and ('查询' in msg or '列表' in msg or '全部订单' in msg):
+            summary['orderExportIssue']='全店订单查询超时。'
+        elif '登录' in msg or '限频' in msg or '平台验证' in msg:
+            summary['orderExportIssue']='平台需要验证登录或暂时限制访问。'
+        elif '回读' in msg:
+            summary['orderExportIssue']='已下载订单，导入后的逐日检查未通过。'
+        else:
+            summary['orderExportIssue']='官方订单报表未完整导入。'
+    history=sources.get('archive_sku')
+    if history and history['status'] in ('waiting','error'):
+        rows.append(['历史订单规格',None,None,None,history['stamp'][:19].replace('T',' '),history['msg']])
     if window and window['status']!='ok':
         rows.append(['滚动订单导出',None,None,None,window['stamp'][:19].replace('T',' '),
                      '需核对' if window['status']=='error' else '沿用已核记录'])
@@ -222,7 +236,8 @@ def quiet_ad_days(days,today):
     return recently
 
 
-def signals(summary,tables):
+def signals(summary,tables,*,offsets=None):
+    from refund_links import verified_offset,OPEN_DEBIT_NOTE
     items=[]
     def add(title,why,page,tab,query='',severity='warn'):
         items.append(dict(title=title,why=why,page=page,tab=tab,query=query,severity=severity))
@@ -230,10 +245,19 @@ def signals(summary,tables):
         add('店铺授权需要更新','请管理员在店铺管理重新登录','tasks','history',severity='loss')
     if summary.get('orderWindow'):
         add('订单报表按日核对',summary['orderWindow'],'health','sources','滚动订单',severity='neutral')
-    unresolved=[x for x in tables['returns']['rows'] if x[10]=='退款成功' and x[6] is None]
+    unresolved=[]
+    open_debits=0
+    for x in tables['returns']['rows']:
+        if x[10]!='退款成功' or x[6] is not None or verified_offset(x,offsets):continue
+        if len(x)>16 and x[16] and x[16]==summary.get('today') and x[14]==OPEN_DEBIT_NOTE:
+            open_debits+=1
+        else:unresolved.append(x)
     if unresolved:
-        add(f'{len(unresolved)} 笔退款缺少扣账凭证','不使用售后申请额替代实际扣款','returns','exceptions',
+        add(f'{len(unresolved)} 笔退款缺少扣账凭证','系统将随同步复查本金和退券，未核实部分不计入已确认利润','returns','exceptions',
             unresolved[0][2] if len(unresolved)==1 else '',severity='loss')
+    if open_debits:
+        add(f'{open_debits} 笔退款已见扣账，待日终','系统将在账单结清后复核','returns','returns',
+            OPEN_DEBIT_NOTE,severity='neutral')
     unknown=[x for x in tables['cash']['rows'] if x[3].startswith(('服务消费','未分类'))]
     if unknown:
         add(f'{len(unknown)} 笔资金用途待核','核对平台业务描述，未计入确定利润','funds','cash',unknown[0][3] if len(unknown)==1 else '')
@@ -244,7 +268,12 @@ def signals(summary,tables):
         add(f"{old['partialOlder']} 笔部分退款订单满 15 天仍需核对回款",
             f"最长 {old['partialLongest']} 天，单独核对退款扣账和分笔回款",'funds','aging','部分退款满 15 天')
     if summary['carePending']:
-        add(str(summary['carePending'])+' 笔售后成本待确认','核实退回商品价值或补寄开销','returns','care','待核')
+        system=sum(('待核' in r[9] or '重新核对' in r[9]) and
+                   (r[3] not in ('退货待核','补寄') or '冲突' in r[9])
+                   for r in tables.get('care',{}).get('rows',()))
+        owner=summary['carePending']-system
+        if owner>0:add(f'{owner} 笔售后成本待确认','补充退货回收价值、额外费用或补寄开销','returns','care','待核')
+        if system:add(f'{system} 笔售后等待平台凭据','系统将复查发货、退款与实际扣回记录','returns','care','待核',severity='neutral')
     if summary['missingSku']:
         add(str(summary['missingSku'])+' 条售后未关联 SKU','仅凭商品名或相近金额不自动分配','returns','returns','待核')
     mismatches=[x for x in summary['days'] if x['adDelta'] not in (None,0)]

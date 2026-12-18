@@ -71,6 +71,58 @@ class Onboarding(unittest.TestCase):
         ledger_import.order_snapshot(self.root,5,[],self.days[0],self.days[-1],payments=True)
         self.assertTrue(self.ready())
 
+    def test_missing_first_71_days_and_deleted_manifests_are_recoverable(self):
+        from order_windows import missing_coverage
+        def missing():return missing_coverage(self.root,5,self.today)
+        ledger_import.order_snapshot(self.root,5,[],self.days[71],self.days[-1],payments=True)
+        self.assertTrue(missing())
+        self.assertFalse(self.ready())
+        ledger.mark(self.root,5,'order_request','pending','')
+        self.assertTrue(self.ready())  # A request cannot be submitted yet.
+        self.assertTrue(missing())     # Nor can the job report complete coverage.
+        ledger_import.order_snapshot(self.root,5,[],self.days[0],self.days[-1],payments=True)
+        self.assertFalse(missing())
+        with closing(ledger.connect(self.root)) as db:
+            with db:db.execute("delete from source_days where mid=5 and source='payments' and day=?",(self.days[4],))
+            self.assertTrue(missing())
+        ledger_import.order_snapshot(self.root,5,[],self.days[0],self.days[-1],payments=True)
+        self.assertFalse(missing())
+        self.assertTrue(missing_coverage(self.root,6,self.today))
+
+    def test_quick_sync_only_retries_known_read_timeouts_after_cooldown(self):
+        root=self.root
+        account=dict(status='ready',mall=5,id=root.name)
+        self.enterContext(patch.object(server.account_manager,'BASE',root.parent))
+        self.enterContext(patch.object(server.account_manager,'get',return_value=account))
+        ledger_import.order_snapshot(root,5,[],self.days[71],self.days[-1],payments=True)
+        def runs(full=False,today_only=False):
+            with (patch.object(server,'run_stage') as stage,patch.object(server,'update'),patch.object(server,'finish')):
+                server._run_stages(full,today_only,str(root),'测试',None,None)
+                return [c.args[0][0] for c in stage.call_args_list].count('profit-refresh')
+        past=(dt.datetime.now(ledger.TZ)-dt.timedelta(minutes=7)).isoformat()
+        def mark(status,note='',mid=5):
+            with closing(ledger.connect(root)) as db,db:
+                db.execute("insert or replace into source_state values(?,'order_export',?,?,?)",(mid,status,past,note))
+        mark('read_timeout',mid=6)
+        self.assertFalse(runs())
+        for value in ('等待平台生成报表超时','下载订单文件超时','检查订单查询授权或平台限频未通过'):
+            mark('error','官方订单报表：'+value+'。')
+            self.assertFalse(runs())
+        mark('error','官方订单报表：核对全店订单列表笔数超时。')
+        self.assertEqual(runs(),1)
+        ledger.mark(root,5,'order_export','read_timeout','')
+        self.assertFalse(runs())
+        mark('read_timeout')
+        self.assertEqual(runs(),1)
+        self.assertFalse(runs(today_only=True))
+        self.assertFalse(runs(full='review'))
+        ledger.mark(root,5,'order_request','ok','')
+        self.assertFalse(runs())
+        with closing(ledger.connect(root)) as db,db:
+            db.execute("delete from source_state where source='order_request'")
+        ledger_import.order_snapshot(root,5,[],self.days[0],self.days[-1],payments=True)
+        self.assertFalse(runs())
+
     def test_explicit_numeric_zero_is_different_from_not_reported(self):
         for value in (0,'0',0.0):
             self.assertEqual(order_evidence.money({'x':value},'x'),0)

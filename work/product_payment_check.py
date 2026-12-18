@@ -28,7 +28,7 @@ def mark_stale(db,mid,gid,first,last):
                (stamp(),mid,str(first),str(last),str(gid)))
 
 
-def save(db,mid,gid,items,first,last):
+def save(db,mid,gid,items,first,last,*,delayed=False):
     """Write within the caller's transaction, independently of UV/PV completeness."""
     if not mid or not gid:raise ValueError('商品支付证据缺少店铺或商品编号')
     scope=set(dates(first,last))
@@ -46,7 +46,13 @@ def save(db,mid,gid,items,first,last):
         if _amounts(*values):
             rows.append((mid,d,gid,values[0],str(values[1]),values[2],values[3],now,'complete',now))
     # Include missing dates: an older snapshot cannot fill holes in a refresh.
-    if len(rows)<len(scope):mark_stale(db,mid,gid,first,last)
+    if delayed:
+        # An older window can fill a missing observation. It cannot replace
+        # or invalidate a newer snapshot of a different business date.
+        known={d for d, in db.execute("select day from product_payment where mid=? and gid=?",(mid,gid))}
+        rows=[r for r in rows if r[1] not in known]
+        mark_stale(db,mid,gid,last,last)
+    elif len(rows)<len(scope):mark_stale(db,mid,gid,first,last)
     db.executemany("insert or replace into product_payment values(?,?,?,?,?,?,?,?,?,?)",rows)
     return len(rows)
 

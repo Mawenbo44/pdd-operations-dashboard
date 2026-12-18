@@ -225,8 +225,8 @@ def payment_card(add,days,n):
               f'金额差异最大日 {date}，{counts}，日报支付额 {cash(p["reportedAmount"])}，'
               f'按支付时间订单合计 {cash(p["paidAmount"])}，明细减日报 {delta(p["amountDelta"])}。'
               '差额原因待核，不补差入账。')
-        audit_action=(f'先按支付时间核对 {date} 的订单清单，逐单复核用户实付、优惠券与平台优惠，'
-                      '确认日报金额口径后再判断。')
+        audit_action=(f'系统将按支付时间复查 {date} 的订单、买家实付、平台优惠券等优惠和实际回款。'
+                      '在核实前保留两份原始金额，差额不计入利润。')
     elif pending:
         date=max(pending,key=lambda d:sum((days[d].get('payment') or {}).get(k) or 0
                                          for k in ('pending','other','missingPayment')))
@@ -235,7 +235,7 @@ def payment_card(add,days,n):
             ('pending','待成交'),('other','状态未知'),('missingPayment','成交缺支付时间')) if p.get(k))
         note=f'{date} '+(counts or p.get('reason') or '支付时间或成交明细待补采')+'，暂不解释该日差额。'
     if not valid:
-        add(19,basis,audit_action or '核对含支付时间的官方订单报表，等待支付日报和成交明细都核实后再判断。',review,
+        add(19,basis,audit_action or '系统会在同步时复查支付日报、订单报表和成交明细。',review,
             status='待核',sample=coverage,fact='尚无完整核实的支付批次，支付与成交单数之差不能视为流失。',
             evidence=note+'未成交退款不计售后损失。')
         return

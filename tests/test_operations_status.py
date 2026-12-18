@@ -105,6 +105,28 @@ class OperationsStatus(unittest.TestCase):
         ops.show_waiting(s)
         self.assertTrue(sync['waiting'])
 
+    def test_refund_alert_uses_confirmed_offsets_and_distinguishes_open_debits(self):
+        from refund_links import ACCRUAL_NOTE
+        today='2026-11-08'
+        d='2026-11-06'
+        row=[d,'refund','order','a',1,230,None,None,None,'退款','退款成功','',1,None,ACCRUAL_NOTE,d,d,0]
+        present=[today,'next','other','a',1,405,None,None,None,'退款','退款成功','',1,None,
+                 '已见当日扣账，待日终确认',today,today,0]
+        source={'returns':{'rows':[row]},'cash':{'rows':[]}}
+        model=dict(today=today,unposted={'older':0},days=[],balance=None,missingSku=0,carePending=0)
+        def messages(value):
+            return ops.signals(model,source,offsets={'refund':value})
+        self.assertEqual(messages(('order',230)),[])
+        for value in (('order',231),('other',230),None):
+            self.assertIn('缺少扣账凭证',messages(value)[0]['title'])
+        source['returns']['rows'].append(present)
+        alerts=messages(('order',230))
+        self.assertEqual(len(alerts),1)
+        self.assertEqual(alerts[0]['severity'],'neutral')
+        self.assertIn('待日终',alerts[0]['title'])
+        model['today']='2026-11-09'
+        self.assertIn('缺少扣账凭证',messages(('order',230))[0]['title'])
+
     def test_no_double_charge_and_action_links(self):
         row=['2026-12-05','r','sale',None,1,700,None,0,None,'退款','退款成功']
         tables={'returns':{'rows':[row]},'cash':{'rows':[]}}

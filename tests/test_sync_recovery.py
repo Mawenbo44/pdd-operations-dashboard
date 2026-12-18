@@ -200,7 +200,7 @@ class IndependentRetries(unittest.TestCase):
             delayed = gid == 1 and calls.count(1) < 2
             calls.append(gid)
             row = dict(statDate='2026-01-07' if delayed else '2026-01-08',
-                       goodsUv=2, goodsPv=3, payOrdrGoodsQty=1)
+                       goodsUv=2, goodsPv=3, payOrdrGoodsQty=1,payOrdrAmtCent=158,payOrdrAmt='1.58',payOrdrCnt=1)
             return dict(dayGoodsDetailList=[row])
 
         def shop(cdp, mid, first, last, **kwargs):
@@ -215,7 +215,10 @@ class IndependentRetries(unittest.TestCase):
                     traffic.collect(Path(folder), None, 5, retry=True)
                     status = db.execute("select status from source_state where source='product_traffic'").fetchone()
                     self.assertEqual(status[0], state)
-                    self.assertEqual([r[0] for r in db.execute("select gid from traffic where gid<>'' order by gid")], goods)
+                    self.assertEqual([r[0] for r in db.execute(
+                        "select gid from traffic where gid<>'' and day='2026-01-08' order by gid")], goods)
+                    self.assertEqual(db.execute("select uv from traffic where gid='1' and day='2026-01-07'").fetchone()[0],2)
+                    self.assertEqual(db.execute("select amount_cent from product_payment where gid='1' and day='2026-01-07'").fetchone()[0],158)
             self.assertEqual(calls, [1, 2, 1, 1])
             with (patch('traffic.catalog', return_value=['3','4']),
                   patch('collect_details.post', return_value=dict(dayGoodsDetailList=[

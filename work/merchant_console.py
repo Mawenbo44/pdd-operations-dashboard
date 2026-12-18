@@ -15,7 +15,7 @@ import operations_status
 import payment_reconciliation
 import reconciliation_review
 import reconciliation_rules
-from refund_links import ACCRUAL_NOTE
+from refund_links import ACCRUAL_NOTE,verified_offset
 import profit_store
 from profit_calc import yuan
 
@@ -25,7 +25,8 @@ def payment_view(proof,trade,verified_sales,row):
     proof=proof or {}
     confirmed=(row.get('paymentVerified') is True and row.get('paymentProof')==proof
                and verified_sales==(row.get('orders'),row.get('income'))
-               and payment_reconciliation.matches(proof,trade[2],trade[1],*verified_sales))
+               and payment_reconciliation.accounting_matches(proof,trade[2],trade[1],*verified_sales,trade[0]))
+    settled=confirmed and proof.get('settlementVerified') is True
     diagnostics={}
     for key in ('pending','other','missingPayment','paidAmount','paidOrders','discountOrders','discountPending'):
         value=proof.get(key)
@@ -44,7 +45,17 @@ def payment_view(proof,trade,verified_sales,row):
     status='双向已核' if confirmed else '待核' if proof.get('checked') else '待补采'
     if diagnostics['orderDelta']:
         status='单数及金额待核' if diagnostics['amountDelta'] else '支付单数待核'
-        reason+='。先核对支付订单清单及付款时间范围。'
+        reason+='。系统将在补采后核对订单清单及付款时间。'
+    elif settled:
+        receipts=proof['settledReceipts']
+        status='逐单回款已核'
+        diagnostics.update(settledReceipts=receipts,settlementVerified=True,
+                           settlementCandidate=proof['settlementCandidate'],
+                           receiptDelta=receipts['total']-receipts['buyer']-receipts['coupon'])
+        money=reconciliation_review.money
+        reason=(f"{receipts['orders']} 单，买家回款 {money(receipts['buyer'])} 加平台券入账 "
+                f"{money(receipts['coupon'])}，逐单等于成交实收 {money(receipts['total'])}。"
+                '按成交实收核算。平台日报另列，不将统计差异计作收入或费用。')
     elif confirmed and diagnostics['amountDelta']:
         status='营销优惠已核对'
         diagnostics.update({k:proof[k] for k in (
@@ -53,22 +64,24 @@ def payment_view(proof,trade,verified_sales,row):
                 '按成交日实收核算，未成交退款不计收入，营销优惠不再扣减。')
     elif diagnostics['amountDelta']:
         status='单数相符，金额待核' if diagnostics['orderDelta']==0 else '支付金额待核'
-        reason+='。请核对优惠券、平台优惠与日报统计口径，差额不入账。'
+        reason+='。系统将逐单核对付款、优惠与回款，未核实的差额不入账。'
     if confirmed and all(k in proof for k in payment_reconciliation.FLOW_FIELDS):
         diagnostics.update({k:proof[k] for k in payment_reconciliation.FLOW_FIELDS})
-        diagnostics['remainingDelta']=diagnostics['amountDelta']+proof.get('marketingDiscount',0)
+        if not settled:
+            diagnostics['remainingDelta']=diagnostics['amountDelta']+proof.get('marketingDiscount',0)
         if proof['laterDeals'] or proof['priorPaid'] or proof['noDealRefunds'] or proof['sameDayIncome']!=proof['sameDayAmount']:
             money=reconciliation_review.money
             reason=reason.rstrip('。')+(f"。支付中，同日成团 {money(proof['sameDayAmount'])}，以后成团 {money(proof['laterDealsAmount'])}，"
                      f"未成团退款 {money(proof['noDealRefundAmount'])}。成交实收中，同日付款 {money(proof['sameDayIncome'])}，"
                      f"以前付款 {money(proof['priorPaidAmount'])}。")
-    verification=('verified' if confirmed else 'missing' if not proof else
-                  'conflict' if proof.get('verified') else proof.get('verification','conflict'))
-    return dict(verified=confirmed,verification=verification,checked=proof.get('checked'),reason=reason,status=status,
+    verification=('settled' if settled else 'verified' if confirmed else 'missing' if not proof else
+                  'conflict' if proof.get('verified') or proof.get('settlementVerified') else proof.get('verification','conflict'))
+    return dict(verified=confirmed and not settled,verification=verification,checked=proof.get('checked'),reason=reason,status=status,
                 **parts,**diagnostics)
 
 
 def payment_table(days):
+    from merchant_archive import RECEIPT_FIELDS,receipt_columns
     fields='日期 核验状态 支付单数 当日支付当日成团 当日支付后续成团 未成交退款 待成交 状态未知 以前支付当日成团 当日成交单数 成交缺支付时间 日报支付额¥ 订单实收¥ 核验说明 采集时间 商家营销优惠¥ 核对后差额¥ 明细支付单数 支付单数差额 按支付时间订单合计¥ 支付金额差额¥'.split()
     rows=[]
     for day in days:
@@ -76,8 +89,9 @@ def payment_table(days):
         rows.append([day['day'],p['status'],day['reportedOrders'],p['sameDay'],p['laterDeals'],
                      p['noDealRefunds'],p['pending'],p['other'],p['priorPaid'],day['detailOrders'],
                      p['missingPayment'],p['reportedAmount'],day['income'],p['reason'],p['checked'],
-                     p.get('marketingDiscount'),p.get('remainingDelta'),p['paidOrders'],p['orderDelta'],p['paidAmount'],p['amountDelta']])
-    return dict(title='支付与成交核对',fields=fields,rows=rows)
+                     p.get('marketingDiscount'),p.get('remainingDelta'),p['paidOrders'],p['orderDelta'],p['paidAmount'],p['amountDelta']]
+                    +receipt_columns(day))
+    return dict(title='支付与成交核对',fields=fields+RECEIPT_FIELDS,rows=rows)
 
 
 def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_proof=None, *,
@@ -160,7 +174,7 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     confirmed=(trade[0]==d and audit[11] in ('平台完整','明细核验')
                and type(trade[1]) is int and type(trade[2]) is int)
     item['payment']=payment_view(payment_proof,trade,verified_sales,row if confirmed and not missing else {})
-    reconciled=item['payment']['verified']
+    reconciled=item['payment']['verified'] or item['payment'].get('settlementVerified')
     if (payment_proof or row.get('paymentProof')) and not reconciled and '支付与成交凭据待核' not in item['gaps']:
         item['gaps'].append('支付与成交凭据待核')
     conflict=trade[2] is not None and item['orders'] is not None and trade[2]!=item['orders']
@@ -188,6 +202,18 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
         if not item['gaps']:item['gaps'].append('订单明细待核')
     else:
         item['orderSource']='订单增量' if item['estimated'] else '订单明细'
+    # An observed zero cost can mean that every sale was fully reversed
+    # before shipping. Disclose the evidence, never infer it from a zero.
+    if (type(item['detailOrders']) is int and item['detailOrders']==inc.get('orders')==inc.get('exact')
+            and not inc.get('unknown') and not inc.get('saleConflict') and not sale_conflict):
+        item['exemptOrders']=len(inc.get('exempt',{}))
+        missing_cost=inc.get('missingCostOrders')
+        if type(missing_cost) is int and 0<=missing_cost<=item['detailOrders']-item['exemptOrders']:
+            item['missingCostOrders']=missing_cost
+            if missing_cost:
+                item['cost']=None
+                if not any(g.endswith('件缺成本') or g=='SKU 成本或件数待核' for g in item['gaps']):
+                    item['gaps'].append('SKU 成本或件数待核')
     if ad[5] not in (None,0):item['gaps'].append('推广支出差异')
     # Verify the result against the six displayed ledger components in fen.
     # Net other already includes coupons, recoveries and compensation.
@@ -326,7 +352,31 @@ def refund_timing(item,evidence):
     return evidence[1]
 
 
-def refund_views(days,tables):
+def confirmed_offsets(days,flows,claims,conflicts):
+    """Project only the very same accrual used by both books. Keep cash legs blank."""
+    expected={r['day']:r['receivableRefund'] for r in days if r.get('receivableRefund')
+              and all(r['available'].get(k) for k in ('refunds','debits','bills'))}
+    if not expected:return {}
+    seen=Counter(r[1] for r in claims)
+    by_order=Counter(r[2] for r in claims if r[10]=='退款成功')
+    found=defaultdict(dict)
+    for r in claims:
+        ref,sn,amount,day=r[1],r[2],r[5],r[16]
+        if (day in expected and ref and sn and sn not in conflicts and seen[ref]==by_order[sn]==1
+                and type(amount) is int and amount>0 and r[10]=='退款成功' and r[14]==ACCRUAL_NOTE
+                and r[6] is None and r[7] is None and type(r[17]) is int and r[17]==0
+                and flows.get(day,{}).get('receivableRefunds',{}).get(ref)==(sn,amount)):
+            found[day][ref]=(sn,amount)
+    return {ref:value for day,group in found.items() if group==flows[day]['receivableRefunds']
+            and sum(v for _,v in group.values())==expected[day] for ref,value in group.items()}
+
+
+def refund_table(table,offsets,snapshot):
+    rows=[[*r,verified_offset(r,offsets)] for r in table['rows']]
+    return dict(table,snapshot=snapshot,fields=[*table['fields'],'应收冲减¥'],rows=rows)
+
+
+def refund_views(days,tables,*,offsets=None):
     """Match by completion day. Count claims and distinct orders independently."""
     claims=defaultdict(list)
     coupons=order_coupons(tables)
@@ -341,7 +391,7 @@ def refund_views(days,tables):
         if case[10]=='退款成功':
             if case[16]:claims[case[16]].append(case)
             if not case[16]:note='退款完成日待核'
-            elif case[14]==ACCRUAL_NOTE:note='退款冲减应收，后续结算不重复扣减'
+            elif verified_offset(case,offsets):note='退款冲减应收，后续结算不重复扣减'
             elif type(case[5]) is not int or type(case[6]) is not int:note='售后金额或商家扣账待核'
             else:
                 delta=case[5]-case[6]
@@ -362,13 +412,18 @@ def refund_views(days,tables):
         row['unallocatedCouponCases']=sum(unallocated(r) for r in group) if row['refundCases'] is not None else None
         row['refundCoupon']=None
         if (row['detailRefundOrders']==len({r[2] for r in group}) and row['debited'] is not None
-                and all(type(r[7]) is int or r[14]==ACCRUAL_NOTE for r in group)):
+                and all(type(r[7]) is int or verified_offset(r,offsets) for r in group)):
             row['refundCoupon']=sum(r[7] for r in group if r[7] is not None)
+        if ((row.get('receivableRefund') or 0)!=sum(verified_offset(r,offsets) or 0 for r in group)
+                or any(r[14]==ACCRUAL_NOTE and not verified_offset(r,offsets) for r in group)):
+            row['refund']=row['profit']=row['beforeCost']=row['receivableRefund']=None
+            row['available']['debits']=False
+            if '应收冲减凭据不一致' not in row['gaps']:row['gaps'].append('应收冲减凭据不一致')
         if any(r[6] is not None and r[7] is None and not unallocated(r) for r in group):
             row['refund']=row['profit']=row['beforeCost']=None
             row['available']['debits']=False
             if '退券扣账待核' not in row['gaps']:row['gaps'].append('退券扣账待核')
-    return sum(r[10]=='退款成功' and r[14]!=ACCRUAL_NOTE and (r[6] is None or not r[16] or (r[7] is None and not unallocated(r)))
+    return sum(r[10]=='退款成功' and not verified_offset(r,offsets) and (r[6] is None or not r[16] or (r[7] is None and not unallocated(r)))
                for r in tables['returns']['rows'])
 
 
@@ -455,8 +510,8 @@ def build(folder,mid,label):
     for audit in daily:
         d=audit[0]
         proof=report.get('paymentProof',{}).get(d)
-        if proof and proof.get('verified') and not report['availability'][d].get('paymentProof'):
-            proof=dict(proof,verified=False,verification='missing',reason='支付与成交核验来源待更新')
+        if proof and (proof.get('verified') or proof.get('settlementVerified')) and not report['availability'][d].get('paymentProof'):
+            proof=dict(proof,verified=False,settlementVerified=False,verification='missing',reason='支付与成交核验来源待更新')
         days.append(day_model(data['selected'],inc,byday['trade'][d],audit,byday['ads'][d],
                               report.get('saleTotals',{}).get(d),proof,
                               reductions=report.get('receivableRefunds',{}).get(d),reduction_at=report.get('receivableAsOf'),
@@ -470,20 +525,24 @@ def build(folder,mid,label):
             row['available']['debits']=False
             if inc[row['day']].get('refundConflict'):
                 row['available']['refunds']=False
+        elif row['day']==report.get('refundReportPending'):
+            row['refundReportPending']=True
         if row['day'] < report['last'] and row['reportedRefundOrders'] is None:
             row['refund']=row['debited']=row['beforeCost']=row['profit']=None
             row['available'].update(debits=False,refunds=False)
             if '退款日报单数待核' not in row['gaps']:row['gaps'].append('退款日报单数待核')
         proof=report.get('saleTotals',{}).get(row['day'])
         row['available']['dealEvidence']=bool(proof and proof==(row['detailOrders'],row['income']))
-        row['available']['paymentProof']=row['payment']['verified']
+        row['available']['paymentProof']=row['payment']['verified'] or row['payment'].get('settlementVerified',False)
         if row['orderSource'] in ('交易日报','待核','支付与成交分列'):
             row['available']['orders']=False
         if not row['available']['orders'] and row['day']<report['last'] and row['reportedOrders']!=row['orders']:
             row['incomeEstimated']=True
-    tables['payments']=payment_table(days)
     disputed=refund_conflict_rows(tables,data)
-    missing_refunds=refund_views(days,tables)
+    disputed.update(sn for group in data['incremental'].get('saleConflicts',{}).values() for sn in group)
+    disputed.update(report['disputedOrders'])
+    offsets=confirmed_offsets(days,inc,tables['returns']['rows'],disputed)
+    missing_refunds=refund_views(days,tables,offsets=offsets)
     tables['adproducts']=ad_tables(folder,mid,report,days)
     ad_split={day['day']:[day.get('marketingSpend'),day.get('settlementCoupons')] for day in days}
     tables['ads']['fields'].extend(['总营销花费¥','其中结算券花费¥'])
@@ -491,6 +550,7 @@ def build(folder,mid,label):
         line.extend(ad_split.get(line[0],[None,None]))
     for day in days:
         reconciliation_rules.certify(day,report['last'])
+    tables['payments']=payment_table(days)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
         if report['first']<=r[0]<=report['last']])
@@ -504,12 +564,12 @@ def build(folder,mid,label):
     import marketing_subsidies
     import refund_analysis
     tables.update(marketing_subsidies.build(days,tables))
-    disputed.update(sn for group in data['incremental'].get('saleConflicts',{}).values() for sn in group)
-    disputed.update(report['disputedOrders'])
     tables.update(refund_analysis.build(days,tables,report['refundFacts'],conflicts=disputed,
                                         reductions=report.get('receivableRefunds')))
     # Retain private identifiers only in the internal cache, not in the summary.
     data['orderCheckConflicts']=disputed
+    data['priorReceipts']=report.get('priorReceipts',{})
+    data['verifiedOffsets']=offsets
     state={}
     fp=folder/'sync-status.json'
     if fp.is_file():
@@ -528,7 +588,7 @@ def build(folder,mid,label):
                  missingRefunds=missing_refunds,
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
     tables['sources']=operations_status.source_health(folder,mid,summary)
-    summary['signals']=operations_status.signals(summary,tables)
+    summary['signals']=operations_status.signals(summary,tables,offsets=offsets)
     summary['reconciliation']=reconciliation_review.review(folder,mid,days,tables,report['last'])
     return summary,tables,data
 
@@ -540,7 +600,8 @@ def expense_table(cash_rows,days,inc):
         if type(amount) is not int:continue
         key={'技术服务费':'fee','技术服务费返还':'back','退款退券':'coupon','售后补偿':'service',
              '消费者体验提升计划':'experience','平台补贴汇入':'subsidy','平台补贴退回':'subsidyReturn',
-             '申诉补回':'credit','平台运费补贴与服务费':'freight','平台活动服务费':'event'}.get(cat)
+             '申诉补回':'credit','平台运费补贴与服务费':'freight','平台活动服务费':'event',
+             '订单分账支出':'split'}.get(cat)
         if cat.startswith('平台扣款'):key='penalty'
         if cat.startswith('经营服务费'):key='business'
         if cat.startswith(('未分类','服务消费')):
@@ -568,8 +629,9 @@ def expense_table(cash_rows,days,inc):
                      parts['subsidy'] if detail.get('bill_ready') else None,
                      parts['shipping'] if detail.get('bill_ready') else None,
                      parts['subsidyReturn'] if detail.get('bill_ready') else None,
-                     parts['unresolvedCredit'] if known else None,parts['unresolvedDebit'] if known else None])
-    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 平台运费补贴与服务费¥ 活动服务¥ 申诉补回¥ 经营服务费¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验 消费者体验提升计划¥ 平台补贴汇入¥ 售后补偿中运费补偿¥ 平台补贴退回¥ 待分类收入¥ 待分类支出¥'.split(),rows=rows)
+                     parts['unresolvedCredit'] if known else None,parts['unresolvedDebit'] if known else None,
+                     parts['split'] if detail.get('bill_ready') else None])
+    return dict(fields='日期 技术服务费¥ 服务费返还¥ 退券¥ 平台扣款¥ 售后补偿¥ 平台运费补贴与服务费¥ 活动服务¥ 申诉补回¥ 经营服务费¥ 待分类¥ 平台净费用¥ 其他经营净扣款¥ 核验 消费者体验提升计划¥ 平台补贴汇入¥ 售后补偿中运费补偿¥ 平台补贴退回¥ 待分类收入¥ 待分类支出¥ 订单分账支出¥'.split(),rows=rows)
 
 
 def item_tables(folder,mid,tables,data):
@@ -637,7 +699,7 @@ def item_tables(folder,mid,tables,data):
             else:
                 reason='未成交，不计实收及售后损失'
             orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
-                              *(x[5:8] if unique else [None]*3),None,None,x[9],reason,None,None,None,reason,None,None])
+                              *(x[5:8] if unique else [None]*3),None,None,x[9],reason,None,None,None,reason,None,None,None])
             continue
         cost=rates.resolve(sn,sku,d,qty) if unique else None
         waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
@@ -664,6 +726,11 @@ def item_tables(folder,mid,tables,data):
             # A cash debit can precede the successful case import. Do not
             # infer zero from an empty claim list or charge a guessed amount.
             principal=coupon=None
+        offset=None
+        if (aligned and len(evidence)==len(refunds)==1 and sn not in refund_postings
+                and sn not in coupons and sn not in disputed and x[10]=='已冲减应收，等待资金结算'
+                and data.get('verifiedOffsets',{}).get(evidence[0][1])==(sn,evidence[0][5])):
+            offset=evidence[0][5]
         service=compensation[sn]
         paid=(-sum(tx[4] for tx in service) if unique and sn not in pending_compensation and all(type(tx[4]) is int and tx[4]<0
                and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
@@ -673,6 +740,9 @@ def item_tables(folder,mid,tables,data):
         net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
         reason=(SALE_CONFLICT if sn in disputed else '多商品分摊待核' if not unique else
                 '发货前退款履约凭据待核' if sn in pending_cost else
+                '已冲减应收，缺商品成本' if offset and cost is None else
+                '已冲减应收，售后成本待核' if offset and pending else
+                '退款已冲减应收，等待资金结算' if offset else
                 '退款或退券扣账待核' if sn in pending_refunds else '退款扣账待核' if principal is None else
                 '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
@@ -680,14 +750,15 @@ def item_tables(folder,mid,tables,data):
                 '含当日补偿预估' if any(flows.get(tx[0],{}).get('provisional') for tx in service) else
                 '已核关联扣账' if claims or service else '无已知退款')
         income=x[8] if unique and sn not in disputed else None
-        margin=(income-cost-principal-coupon-net if all(type(v) is int for v in
-                (income,cost,principal,coupon,net)) else None)
+        deduction=offset if offset else (principal+coupon if type(principal) is int and type(coupon) is int else None)
+        margin=(income-cost-deduction-net if all(type(v) is int for v in
+                (income,cost,deduction,net)) else None)
         orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
             x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
-            income,cost,x[9],x[10],principal,coupon,net,reason,paid,margin])
+            income,cost,x[9],x[10],principal,coupon,net,reason,paid,margin,offset])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
-    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥',orderRows),
+    return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥ 应收冲减¥',orderRows),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
                 catalog=table('商品ID 商品名称',list(names.items())))
 
@@ -728,7 +799,8 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
             if section in ('orderchecks','export') and 'orderchecks' not in tables:
                 import order_checks
                 tables['orderchecks']=order_checks.build(info['days'],tables,today=info['today'],
-                                                         conflicts=data.get('orderCheckConflicts',()))
+                                                         conflicts=data.get('orderCheckConflicts',()),
+                                                         prior=data.get('priorReceipts'))
             if section in ('items','export','decisions') and not extra:
                 extra=item_tables(folder,int(mid),tables,data)
                 hit=(sig,created,info,tables,data,extra)
@@ -737,7 +809,8 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                 stock=decisions.stock_table(folder,mid)
                 if section=='decisions':
                     import operator_analysis
-                    analysis=decisions.analyze(info,tables,extra['items']['rows'],stock['rows'],window)
+                    analysis=decisions.analyze(info,tables,extra['items']['rows'],stock['rows'],window,
+                                               offsets=data['verifiedOffsets'])
                     operator_analysis.extend(analysis,folder,int(mid),info,extra['items']['rows'],stock['rows'],question)
             if fingerprint(folder)!=sig:
                 if attempt<2:time.sleep(.12*(attempt+1))
@@ -747,22 +820,25 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                 _cache[key]=hit
             break
         else:raise ValueError('采集正在更新，稍后刷新')
-        if section in ('summary','items'):
+        if section in ('summary','items','returns'):
             # Stable across cache expiry, but different after a write, day or shop change.
             # Do not expose local directory names or individual file metadata.
             from hashlib import sha256
             snapshot=sha256(repr((key,sig)).encode()).hexdigest()
             if section=='summary':return dict(info,snapshot=snapshot)
+            returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),snapshot)
+            if section=='returns':return returns
             from refund_analysis import prevention_check
             reasons={str(r[11] or '').strip() or '原因未提供' for r in tables['returns']['rows']
                      if r[10]=='退款成功'}
             return {'causeAdvice':{reason:prevention_check(reason) for reason in sorted(reasons)},
-                    **extra,**{k:tables[k] for k in ('returns','traffic','goods','products','adproducts')},
+                    **extra,'returns':returns,**{k:tables[k] for k in ('traffic','goods','products','adproducts')},
                     'snapshot':snapshot}
         if section=='stock':return stock
         if section=='decisions':return analysis
         if section=='export':
             from merchant_archive import package
-            return package(info,{**tables,'items':extra['items']})
+            returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),None)
+            return package(info,{**tables,'items':extra['items'],'returns':returns})
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')

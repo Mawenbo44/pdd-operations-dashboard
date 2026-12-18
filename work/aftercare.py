@@ -115,7 +115,44 @@ def save(folder,mid,body):
                   (mid,ref,source,day,recovery,extra,memo.strip(),dt.datetime.now(TZ).isoformat(timespec='seconds')))
 
 
-def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=()):
+def prior_unshipped(db, sales, mid, start, cases, parts):
+    """A partial first day may prove one older order, never that whole day."""
+    if sales is None:return set()
+    prior={r['sn']:r for r in cases if r['kind']=='未发货退款' and r['day'] and r['day']>=start}
+    candidates={r['sn']:r for r in parts if r['sn'] in prior and r['mid']==mid
+                and r['day'] and r['day']<start and r['status']=='未发货，退款成功'}
+    if not candidates:return set()
+    for conn,table,required in (
+            (db,'payment_orders','paid_at deal_at shipped received status buyer platform income checked'),
+            (sales,'p_sale','mid sn day goods_id sku qty status income')):
+        if not set(required.split())<={x[1] for x in conn.execute(f'pragma table_info({table})')}:
+            return set()
+    # Do not rescue a rejected or damaged *whole* day using boundary rows.
+    recorded={d for d, in db.execute("select day from source_days where mid=? and source='orders'",(mid,))}
+    from business_ledger import observed_stamp,stamp
+    now=stamp()
+    eligible=set()
+    for sn,line in candidates.items():
+        if not sn or line['day'] in recorded or 'checked' not in line.keys():continue
+        checked=observed_stamp(line['checked'])
+        if not checked or checked>now or checked[:10]<=prior[sn]['day']:continue
+        paid=db.execute("""select paid_at,deal_at,status,buyer,platform,income,checked from payment_orders
+             where mid=? and sn=? and shipped is null and received is null""",(mid,sn)).fetchall()
+        if len(paid)!=1:continue
+        when,deal,status,buyer,coupon,income,seen=paid[0]
+        if (not when or not deal or when>deal or deal[:10]!=line['day'] or seen!=line['checked']
+                or (status,buyer,coupon,income)!=(line['status'],line['paid'],line['platform'],line['received'])
+                or any(type(v) is not int or v<0 for v in (buyer,coupon,income))
+                or buyer+coupon!=income or not line['gid'] or not line['sku']):
+            continue
+        booked=sales.execute("""select day,goods_id,sku,qty,status,income from p_sale
+                               where mid=? and sn=?""",(mid,sn)).fetchall()
+        if len(booked)==1 and tuple(booked[0])==(line['day'],line['gid'],line['sku'],line['qty'],status,income):
+            eligible.add(sn)
+    return eligible
+
+
+def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=(),prior=()):
     """Do not infer returned stock or reshipment expenses from a refund amount."""
     by_order=defaultdict(list)
     claims=Counter(r['sn'] for r in cases if r['status']=='退款成功')
@@ -143,14 +180,17 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
             if (line and sn and verified and ref not in disputed
                     and line['status']=='未发货，退款成功' and claims[sn]==1
                     and ('mid' not in r.keys() or ('mid' in line.keys() and line['mid']==r['mid']))
-                    and line['day'] in orders and r['opened'] in refunds and day in complete
+                    and (line['day'] in orders or sn in prior) and r['opened'] in refunds and day in complete
                     and line['day']<=r['opened']<=day
                     and type(debit) is int and debit>0 and type(coupon) is int and coupon>=0
                     and r['coupon'] in (None,0,coupon) and line['received']==debit+coupon
                     and (r['amount']==debit or (r['coupon']==coupon and r['amount']==debit+coupon))
                     and type(line['qty']) is int and line['qty']>0 and line['qty']==r['qty']):
-                exempt[sn]=[line['day'],line['received'],line['qty']]
-                message='未发货且已全额扣回，不计商品成本'
+                if line['day'] in orders:
+                    exempt[sn]=[line['day'],line['received'],line['qty']]
+                    message='未发货且已全额扣回，不计商品成本'
+                else:
+                    message='期前未发货订单已全额扣回，本期仅计退款'
             else:
                 pending=True
                 message='发货状态或全额扣回待核'

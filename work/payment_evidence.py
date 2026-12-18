@@ -114,8 +114,8 @@ def conflicts(db, mid, orders, terms=None):
     return result
 
 
-def write(db, mid, orders, days, terms=None):
-    checked = ledger.stamp()
+def write(db, mid, orders, days, terms=None, *, observed_at=None):
+    checked = observed_at or ledger.stamp()
     if any(d >= checked[:10] for d in days):
         raise ValueError('只接收完整自然日的支付报表')
     paid = Counter(row[1][:10] for row in orders.values() if row[1])
@@ -355,7 +355,7 @@ def _proof(db, mid, scope, folder):
         issues = []
         n, amount = reported.get(d, (None, None))
         coverage=(_closed(d,item['checked'],now) and
-                  (d not in manifest or manifest[d]==('complete',scope[d]['paid_n'],item['checked'])))
+                  (not manifest or manifest.get(d)==('complete',scope[d]['paid_n'],item['checked'])))
         if not coverage:
             issues.append('支付报表缺少日终后的有效核验时间')
         if None in (n, amount):
@@ -392,7 +392,14 @@ def _proof(db, mid, scope, folder):
                 and n>0 and item['paidAmount'] is not None and item['paidAmount']<amount
                 and item['dealIncome']==flows[d]['sameDayAmount']+flows[d]['priorPaidAmount']):
             item['receiptCandidate'] = amount
-        if not issues or 'receiptCandidate' in item:
+        # A smaller statistical total cannot identify an omitted coupon. Only
+        # a complete same-day population may try independent cash verification.
+        if (issues==['支付金额不符'] and d not in invalid_receipts and n>0
+                and n==item['sameDay']==item['dealOrders']
+                and item['paidAmount']==item['dealIncome']==flows[d]['sameDayAmount']
+                and 0<=amount<item['paidAmount']):
+            item['settlementCandidate']=amount
+        if not issues or 'receiptCandidate' in item or 'settlementCandidate' in item:
             for key in FLOW_FIELDS:
                 item[key]=flows[d][key]
         item['verified'] = not issues
@@ -437,9 +444,10 @@ def missing_export(db,mid,days,tables):
         where mid=? and day between ? and ?""",(mid,days[0],days[-1]))
         if _closed(d,t,now)}
     if len(records)!=len(days):return True
-    if 'source_days' in tables and db.execute("""select 1 from source_days s join payment_days p using(mid,day)
-            where s.mid=? and s.source='payments' and s.day between ? and ?
-            and (s.status is not 'complete' or s.n is not p.paid_n or s.stamp is not p.checked) limit 1""",
+    if 'source_days' in tables and db.execute("""select 1 from payment_days p left join source_days s
+            on s.mid=p.mid and s.day=p.day and s.source='payments'
+            where p.mid=? and p.day between ? and ? and
+            (s.status is not 'complete' or s.n is not p.paid_n or s.stamp is not p.checked) limit 1""",
             (mid,days[0],days[-1])).fetchone():return True
     paid,deals=Counter(),Counter()
     for p,d,status,buyer,coupon in db.execute("""select substr(paid_at,1,10),substr(deal_at,1,10),

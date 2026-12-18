@@ -150,14 +150,20 @@ class ReleaseTests(unittest.TestCase):
     def test_only_one_unfiltered_rolling_report_can_be_accepted(self):
         now=dt.datetime.fromisoformat('2026-12-12T15:28:00+08:00')
         card='生成报表时间：2026-12-12 15:27 拼单成功时间 2026-09-13 15:26 到 2026-12-12 15:26 订单状态 全部 售后状态 全部 商品ID 全部 订单编号 全部'
-        for text in (card+card,card.replace('09-13','12-01'),card.replace('09-13','06-01')):
+        for text in (card+card,card.replace('09-13','12-01'),card.replace('09-13','06-01'),
+                     card+' 商品ID 42',card+' 订单状态 待发货',card+'分组',
+                     card.replace('售后状态 全部','售后状态 全部退款'),
+                     card.replace('15:27','15:23')):
             with self.assertRaises(ValueError):report_range(text,now)
         with self.assertRaises(ValueError):report_range(card,now,(now,now))
 
     def test_already_selected_orders_tab_does_not_reload_until_explicit_query(self):
-        from profit_refresh import query_orders,all_orders_response
+        from profit_refresh import query_orders
         from unittest.mock import MagicMock
         page=MagicMock()
+        page.url='https://mms.pinduoduo.com/orders/list'
+        page.locator.return_value.count.return_value=0
+        page.get_by_text.return_value.filter.return_value.count.return_value=0
         button=page.get_by_role.return_value
         pending=page.expect_response.return_value.__enter__.return_value
         now=dt.datetime.fromisoformat('2026-12-12T15:28:14+08:00')
@@ -166,9 +172,11 @@ class ReleaseTests(unittest.TestCase):
         response.request.post_data_json=dict(groupStartTime=int(then.timestamp()),groupEndTime=int(now.timestamp())*1000)
         response.json.side_effect=lambda:{'result':{'totalItemNum':27 if button.click.called else 0}}
         self.assertEqual(query_orders(page),(27,(then.replace(second=0),now.replace(second=0))))
-        page.expect_response.assert_called_once_with(all_orders_response,timeout=25000)
+        page.expect_response.assert_called_once()
+        self.assertFalse(page.expect_response.call_args.args[0](response))
+        self.assertEqual(page.expect_response.call_args.kwargs['timeout'],25000)
         page.get_by_role.assert_called_once_with('button',name='查询',exact=True)
-        button.click.assert_called_once()
+        self.assertEqual(sum(not c.kwargs.get('trial') for c in button.click.call_args_list),1)
         response.ok=False
         with self.assertRaises(ValueError):query_orders(page)
 

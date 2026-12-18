@@ -279,6 +279,8 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 
 `payment.verification` 表示当前证据的状态。`verified` 已核实，`missing` 缺有效覆盖，`discount_pending` 缺逐单优惠明细，`platform` 等待成交，`conflict` 凭据不一致。`discountPending` 为待取的优惠笔数。`summary.discountProgress` 在存在采集记录或需补查时给出当前涉及的支付日数 `days` 和订单数 `remaining`，按读取时的有效凭据计算。
 
+日报低于支付明细而同日成交逐单回款已核实时，`payment.verification` 为 `settled`，`verified=false`，`settlementVerified=true`。`settledReceipts` 保存日期 `day`、订单数 `orders`、买家回款 `buyer`、券入账 `coupon`、实收 `total`、日报 `reported`、商品总价 `goods`、邮费 `freight`、店铺优惠 `discount` 和核验时点 `checked`。`receiptDelta` 为实收减两项回款，严格等于零分。保留原始 `amountDelta`，不填 `remainingDelta`。`available.paymentProof` 表示核算依据充分，不能据此声称原始指标相等。 工作台及整店导出中的「经营日报」和「支付与成交核对」末尾增加逐单买家回款、逐单券入账、订单与回款差额三列。只在该依据成立时显示金额。
+
 支付核验通过后，`sameDayAmount`、`laterDealsAmount`、`noDealRefundAmount` 分别为同日成团、后续成团和未成团退款的支付额。`sameDayIncome` 和 `priorPaidAmount` 分别为当日付款和以前付款的成交实收。金额均为整数分。`remainingDelta` 为核对后差额，`amountDelta` 保留原值。仅在逐单营销优惠核对通过时增加商品总价 `goodsTotal`、邮费 `freight`、满件折扣 `multiDiscount`、满减 `thresholdDiscount` 和商家营销优惠 `marketingDiscount`。未核通过时核对后差额留空。
 
 ### 经营利润的逐日依据
@@ -288,7 +290,7 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 | 字段 | 解释 |
 | --- | --- |
 | `state` | `verified` 为利润确认，`open` 为当日未结，`blocked` 为缺少依据或凭据不符。统计时仍使用 `profitConfirmed`，禁止把部分日期小计当成整期利润。 |
-| `paymentBasis` | `direct` 为支付直接核实，`discount` 为逐单营销优惠解释差额，`legacy` 为历史成交依据，`unverified` 为支付未核实。支付已核实的日期仍可能缺少商品成本。 |
+| `paymentBasis` | `direct` 为支付直接核实，`discount` 为逐单营销优惠解释差额，`settlement` 为逐单回款核实经营实收，`legacy` 为历史成交依据，`unverified` 为支付未核实。支付已核实的日期仍可能缺少商品成本。 |
 | `stops[]` | `domain` 指向核对领域，`kind` 区分 `collect` 同步补采、`platform` 平台处理、`owner` 商家补充、`conflict` 凭据不符，`reason` 给出该店该日的具体原因。同日可有多项。 |
 
 `days[].cashIssues` 按原因给出未归类笔数，费用日报新增待分类收入与支出两列，支出为负。两者同时存在时原待分类净额留空。`receivableAsOf` 和 `cashCheckAsOf` 分别表示应收冲减、逐单回款沿用的有效观察时点，均不授予未结日整日覆盖。推广消耗核验和经营日报可展示 `marketingSpend` 总营销花费与 `settlementCoupons` 结算券花费，原文件未提供拆分时留空。经营日报另列支付分流金额、平台补贴退回、规则版本、处理类别与核对事项。新增列保留原列顺序。
@@ -302,6 +304,10 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 单店摘要的 `days[].receivableRefund` 是已计入核算退款的应收冲减，单位为分。来源不足或两套核算结果不一致时为 `null`。已核算日满足 `refund = debited + receivableRefund`。资金日支出仍以实际账单为准。未入账时 `returns`、`refundlinks` 和 `orderchecks` 的实际退款扣账与流水编号留空。退款分类只对已核实的单次应收冲减使用成功退款金额判定部分退款，分类汇总中的已核本金和退券只统计已匹配扣账的记录，核验列另列冲减笔数。
 
 逐单对账新增「待日终」状态，表示可核对的当日回款或当日退款尚未日结。已核实的未回款部分退款在「待回款」下注明冲减应收。均不作实际入账确认。
+
+`returns` 和 `items` 以及整店导出的「售后明细」「成交订单」各在末尾追加「应收冲减¥」，单位分。仅在售后编号、订单号、金额、日期与两套账本的整日冲减明细一致时提供。`items` 的商品毛利减去已核冲减一次，实际扣账列仍为空，后续实扣后换成实际扣账。`returns` 带来源快照，退款类型汇总按成功日、店铺和售后编号生成，客户可切换类型及导出当前统计范围。
+
+`orderchecks` 的「待发布」表示昨日退款日报尚未发布且有该日相关记录。其他单据按明确标出的资金与退款核验截止日核对。待回款、待日终和待发布均不代表已入账。跨期原单只核本期回款，不增加本期成交或收入。
 
 单店概览的 `days[].refundTiming` 用于解释跨期退款。返回空数组表示该日期没有跨日扣款，返回 `null` 表示暂不能完成逐笔核对。数组按售后完成日 `completed` 和资金扣账日 `posted` 合并，金额 `principal` 和 `coupon` 以分计，`principalCount` 和 `couponCount` 统计各自的流水条数。条目同时出现在取数窗口内的两个相关日期。计算选定期间的期前扣款只取扣账日一侧，计算期后扣款只取完成日一侧。跨日但两端均落在选定期间内的记录不调整期间总额。该字段不返回订单号或流水号。
 

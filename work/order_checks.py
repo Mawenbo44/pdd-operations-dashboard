@@ -74,7 +74,8 @@ def _postings(entries, counts, coverage, pending):
     return sums, unknown
 
 
-def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, today, disputed, open_reason):
+def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, today, disputed, open_reason,
+             *, carried=False, refund_cutoff=None):
     pending, differences, waiting = [], [], []
     sold = sale[0] if sale else None
     buyer, discount, income = sale[6:9] if sale else (None, None, None)
@@ -86,7 +87,7 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
         differences.append('实付加平台优惠与订单实收不符')
     if disputed:
         pending.append('订单或退款凭据冲突')
-    sale_verified = bool(sale and proof.get(sold, {}).get('orders'))
+    sale_verified = bool(sale and (carried or proof.get(sold, {}).get('orders')))
     if sale and not sale_verified:
         pending.append('成交明细待核')
     missing_claim = not claims and (sale and missing_success(sale[9], None)
@@ -104,6 +105,10 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     intraday = day >= today or any(r[0] >= today for r, _ in entries) or any(r[0] >= today for r in claims)
     if intraday:
         pending.append('当日未结')
+    late=bool(refund_cutoff and (day>=refund_cutoff or any(r[0]>=refund_cutoff for r in claims) or
+               any(r[0]>=refund_cutoff and k in (REFUND,COUPON[1]) for r,k in entries)))
+    if late:
+        pending.append('昨日退款日报待发布')
     if day <= last_gap:
         pending.append('成交后有售后或账单缺日')
     refs = [identifier(r[1]) for r in claims]
@@ -111,7 +116,7 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     if bad_refs:
         pending.append('售后编号缺失或重复')
     sums, unknown = _postings(entries, counts, proof, pending)
-    covered = sale_verified and day > last_gap and not (disputed or intraday or early or issue)
+    covered = sale_verified and day > last_gap and not (disputed or intraday or early or issue or late)
     count = len(claims) if claims or (covered and not missing_claim) else None
     accrued = (covered and count == 1 and not entries and not vouchers and not bad_refs
                and claims[0][14] == ACCRUAL_NOTE and claims[0][17] == 0
@@ -174,15 +179,19 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
         state, action = '待日终', '以日终资金账单复核，未计为已结算'
         pending, waiting = [open_reason], []
     elif differences and covered:
-        state, action = '有差异', '按订单号复核差异分项与对账编号'
+        state, action = '有差异', '系统保留分项差异，后续同步时逐单复核'
+    elif pending==['昨日退款日报待发布'] and not differences:
+        state, action = '待发布', '平台发布后系统自动复核退款与扣账'
     elif pending:
-        state, action = '待核', '补齐订单、售后及入账凭据后复核'
+        state, action = '待核', '系统将在补采后复核订单、售后及入账凭据'
     elif waiting:
-        state, action = '待回款', '核对结算进度与后续入账日'
+        state, action = '待回款', '系统将在后续同步时核对结算入账'
     else:
         state, action = '已核对', '按对账编号查阅截至昨日的流水'
     if any(label in PLATFORM for _, label in entries):
         action += '，活动归属另核'
+    if carried:
+        action = '跨期回款，仅核对本期流水，成交归原日。'+action
     reason = '；'.join(dict.fromkeys(differences + pending + waiting)) or None
     ids = [str(r[8]) for r, _ in entries if identifier(r[8])]
     return [day, sn, state, reason, sold, buyer, *comparisons[:2], discount, *comparisons[2:4],
@@ -190,7 +199,7 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
             ' / '.join(sorted(filter(None, refs))) or None, ' / '.join(sorted(ids)) or None, action]
 
 
-def build(days, tables, *, today, conflicts=()):
+def build(days, tables, *, today, conflicts=(), prior=None):
     """One row per order in one shop, including orphan postings but no fabricated order IDs."""
     def rows(name):
         return tables.get(name, {}).get('rows', ())
@@ -200,10 +209,16 @@ def build(days, tables, *, today, conflicts=()):
     last_gap = ''
     # No verified zero through yesterday if an intervening date is absent.
     cursor = dt.date.fromisoformat(today)
+    carried_orders=prior or {}
     prior = cursor-dt.timedelta(days=1)
-    snapshot = next((r.get('cashCheckAsOf') for r in days if r['day']==str(prior)),None)
+    last = next((r for r in days if r['day']==str(prior)),{})
+    snapshot = last.get('cashCheckAsOf')
     from business_ledger import observed_stamp
+    delayed = (last.get('refundReportPending') is True and last['available'].get('bills')
+               and not last['available'].get('refunds') and proof.get(str(prior),{}).get('ledger') is True)
     if (observed_stamp(snapshot) or '')[:10]==str(prior) and not available[str(prior)].get('bills'):
+        cursor=prior
+    elif delayed:
         cursor=prior
     cutoff=str(cursor)
     start = min(available, default=today)
@@ -244,11 +259,17 @@ def build(days, tables, *, today, conflicts=()):
         orders, cases, entries = sales[sn], claims[sn], postings[sn]
         day = min(r[0] for r in orders) if orders else min(
             [r[0] for r in cases] + [r[0] for r, _ in entries])
-        out.append(_compare(sn, day, orders[0] if len(orders) == 1 else None, cases, entries,
-                            vouchers[sn], counts, proof, last_gap, cutoff, sn in conflicts, open_reasons.get(sn)))
+        old=carried_orders.get(sn)
+        carried=bool(not orders and entries and old and old[0]<start and old[1]==sn and sn not in conflicts)
+        sale=old if carried else orders[0] if len(orders)==1 else None
+        out.append(_compare(sn, day, sale, cases, entries, vouchers[sn], counts, proof, last_gap,
+                            today if delayed else cutoff, sn in conflicts, open_reasons.get(sn),
+                            carried=carried,refund_cutoff=cutoff if delayed else None))
         if cutoff!=today:
             through=prior-dt.timedelta(days=1)
-            message=out[-1][-1].replace('截至昨日',f'截至 {through}')
-            out[-1][-1]=message+f'。{cutoff} 账单待日终核实'
+            message=out[-1][-1].replace('截至昨日的流水','已核流水')
+            label='退款日报待发布' if delayed else '账单待日终核实'
+            basis=f'资金核至 {cutoff}，退款核至 {through}' if delayed else f'历史核验截至 {through}'
+            out[-1][-1]=f'{basis}。{cutoff} {label}。'+message
     out.sort(key=lambda r: (r[0], r[1]))
     return dict(title='逐单对账', fields=FIELDS.copy(), rows=out)

@@ -55,6 +55,27 @@ def read_table(page,lo,hi):
 
 
 def collect(folder,cdp,mid,port,first,last):
+    """A blank last release cannot prove zero if actual payments exist."""
+    import json,sqlite3
+    from traffic import payment_activity
+    prior=dt.datetime.now(TZ).date()-dt.timedelta(days=1)
+    if first<=prior<=last:
+        with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as main:
+            row=main.execute("select payload from detail_daily where mall_id=? and state_date=?",
+                             (mid,str(prior))).fetchone()
+        if row:
+            raw=json.loads(row[0])
+            verify_mall(raw,mid)
+            if raw.get('stateDate')==str(prior) and all(raw.get(k) is None for k in FIELDS):
+                with closing(connect(folder,True)) as db:
+                    delayed=payment_activity(db,mid,str(prior))
+                if delayed:
+                    if first<prior:_collect(folder,cdp,mid,port,first,prior-dt.timedelta(days=1))
+                    return 'waiting'
+    return _collect(folder,cdp,mid,port,first,last)
+
+
+def _collect(folder,cdp,mid,port,first,last):
     import sqlite3,json
     from collect_details import resolve_mall_id
     now=dt.datetime.now(TZ)

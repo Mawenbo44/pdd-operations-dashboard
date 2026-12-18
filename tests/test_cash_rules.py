@@ -101,7 +101,33 @@ class CashRules(unittest.TestCase):
         self.assertTrue(all('3.00' in r[4] for r in review))
         expenses=next(r for r in g.tables['expenses']['rows'] if r[0]==f.a)
         self.assertIsNone(expenses[10])
-        self.assertEqual(expenses[-2:],[300,-300])
+        self.assertEqual(expenses[18:],[300,-300,None])
+
+    def test_split_is_a_cost_only_after_verifying_gross_receipts(self):
+        g=self.fixture()
+        f=g.f
+        with f.ledger:
+            f.ledger.execute("update parts set platform=60 where sn='a'")
+        f.bill('pay',f.a,940,'交易收入','交易收入','交易收入-订单收入')
+        f.bill('coupon',f.a,60,'优惠券结算','优惠券补贴','交易收入-优惠券结算')
+        f.bill('share',f.a,-75,'分账','分账','其他支出-分账支出')
+        f.results()
+        day=g.view()
+        self.assertEqual((day['income'],day['cost'],day['other'],day['profit']),(1000,500,75,425))
+        self.assertEqual([r[3] for r in g.tables['cash']['rows'] if r[8]=='share'],['订单分账支出'])
+        expenses=g.tables['expenses']
+        detail=next(r for r in expenses['rows'] if r[0]==f.a)
+        self.assertEqual(detail[expenses['fields'].index('订单分账支出¥')],-75)
+        for where,field,value in (('pay','amount',939),('share','amount',75),('share','sn','other'),
+                                  ('share','description','其他支出'),('share','amount',-1001)):
+            with self.subTest(where=where,field=field,value=value):
+                original=f.ledger.execute(f'select {field} from bills where bid=?',(where,)).fetchone()[0]
+                with f.ledger:f.ledger.execute(f'update bills set {field}=? where bid=?',(value,where))
+                self.assertIsNone(g.view()['profit'])
+                with f.ledger:f.ledger.execute(f'update bills set {field}=? where bid=?',(original,where))
+        f.bill('share2',f.a,-75,'分账','分账','其他支出-分账支出')
+        f.results()
+        self.assertIsNone(g.view()['profit'])
 
     def test_owner_service_and_unknown_category_have_distinct_next_steps(self):
         g=self.fixture()

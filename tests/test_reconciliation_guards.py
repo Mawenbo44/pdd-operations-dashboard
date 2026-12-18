@@ -144,9 +144,9 @@ class ReconciliationGuards(unittest.TestCase):
         self.assertEqual((d['income'],d['profit'],self.items['sold'][19]),(1000,500,500))
         for sn in ('cancel','paid','open','unpaid','debit'):
             r=self.items[sn]
-            self.assertEqual(len(r),20)
+            self.assertEqual(len(r),21)
             self.assertEqual(r[8],940)
-            self.assertTrue(all(r[k] is None for k in (10,11,14,15,16,18,19)))
+            self.assertTrue(all(r[k] is None for k in (10,11,14,15,16,18,19,20)))
             self.assertEqual(r[17],'未成交，售后扣账待核' if sn=='debit' else '未成交，不计实收及售后损失')
         with zipfile.ZipFile(io.BytesIO(merchant_console.fetch(f.root,1,'合成店铺','export'))) as archive:
             sales=list(csv.DictReader(io.StringIO(archive.read('02 成交订单.csv').decode('utf-8-sig'))))

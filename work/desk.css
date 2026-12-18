@@ -247,6 +247,30 @@ dialog::backdrop,#shade{background:#14263b52}
 .claim-orders {display:flex;flex-wrap:wrap;gap:8px}
 .claim-orders button {overflow-wrap:anywhere;white-space:normal}
 #reasonReview {margin-bottom:16px}
+#refundTypes{margin-bottom:16px;font-variant-numeric:tabular-nums}
+#refundTypes progress{width:clamp(40px,6vw,96px);height:7px;background:var(--line);border:none;border-radius:8px;margin-right:12px;vertical-align:middle;accent-color:var(--green)}
+#refundTypes progress::-webkit-progress-bar{background:var(--line);border-radius:8px}
+#refundTypes progress::-webkit-progress-value{background:var(--green);border-radius:8px}
+#refundTypes tbody tr:last-child td{background:var(--light);font-weight:650}
+#refundTypes tr:has(button[aria-pressed="true"]) td,#refundTypes button[aria-pressed="true"]{color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--panel))}
+#refundTypes td:first-child,#refundTypes td button{white-space:normal;overflow-wrap:anywhere;text-align:left;min-width:0;max-width:100%}
+#refundTypes .hint{margin:12px 0 0}
+#refundTypes :is(th,td){padding:10px 12px}
+@media(max-width:1150px){
+ #refundTypes .grid{max-height:none}
+ #refundTypes table,#refundTypes tbody{display:block;white-space:normal}
+ #refundTypes thead{display:none}
+ #refundTypes tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line)}
+ #refundTypes td{display:block;max-width:none;text-align:left;min-width:0;overflow-wrap:anywhere;border-bottom:0;padding:7px 8px}
+ #refundTypes td:first-child{align-content:center}
+ #refundTypes td[data-label]::before{content:attr(data-label);display:block;color:var(--sub);font-size:12px;margin-bottom:3px;font-weight:400}
+ #refundTypes progress{display:none}
+}
+@media(max-width:640px){
+ #refundTypes tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #refundTypes .paneltop{flex-wrap:wrap}
+ #refundTypes .tools{gap:6px;flex-wrap:wrap}
+}
 
 .owner-review .hint {margin-block:10px 0}
 .owner-review a span {min-width:0;color:var(--sub)}

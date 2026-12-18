@@ -89,6 +89,18 @@ class ProductTraffic(unittest.TestCase):
                     self.assertEqual(state[0],'waiting' if waiting else 'ok')
                     self.assertEqual(morning_review.due(folder,1,day)[2],waiting)
             self.assertEqual(calls,[1,2,2])
+            # A successful job marker is insufficient when the latest product
+            # row was lost or damaged. Never redownload the intact product.
+            for sql in ("delete from traffic where gid='1'",
+                        "update traffic set sold=null where gid='1'",
+                        "update traffic set stamp='2026-12-14T23:59:59+08:00' where gid='1'"):
+                with self.subTest(sql=sql),closing(ledger.connect(folder)) as db:
+                    with db:db.execute(sql)
+                    self.assertTrue(morning_review.due(folder,1,day)[2])
+                    calls.clear()
+                    traffic.collect(folder,None,1,retry=True)
+                    self.assertEqual(calls,[1])
+                    self.assertFalse(morning_review.due(folder,1,day)[2])
 
 
 class SharedAdProof(unittest.TestCase):

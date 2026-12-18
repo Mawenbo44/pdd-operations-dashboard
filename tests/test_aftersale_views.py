@@ -135,7 +135,7 @@ class AftersaleViews(unittest.TestCase):
     def test_order_margin_one_compensation_and_no_inferred_appeal_offset(self):
         row=self.order()
         self.assertEqual(row[14:17],[500,40,80])
-        self.assertEqual(row[18:],[80,680])
+        self.assertEqual(row[18:],[80,680,None])
         self.assertIsNone(self.order(ready=False)[19])
         self.returns[1][7]=None
         row=self.order()
@@ -187,6 +187,7 @@ class AftersaleViews(unittest.TestCase):
         js=(WORK/'desk.js').read_text(encoding='utf8')
         code=js[js.index('const fmt='):js.index('const DAY=')]
         code+=js[js.index('const moneyName='):js.index('function shopRows')]
+        code+=js[js.index('function refundOffset('):js.index('function reasonEvidence(')]
         code+=js[js.index('const dailyViews='):js.index('const messages=')]
         code+="""
 const assert=require('node:assert/strict');
@@ -199,7 +200,13 @@ const d={items:{rows:[x]},returns:{rows:[r,[...r.slice(0,1),'b',...r.slice(2)]]}
 for(const k of ['top','variants'])assert.equal(fullRows(d,k,daily).rows[0].at(-1),null);
 assert.equal(fullRows(d,'orderMargin',daily).rows[0][8],null);
 assert.equal(fullRows(d,'economics',daily).rows[0][10],null);
-assert.deepEqual(fullRows(d,'causes',daily).rows[0].slice(1),[2,1,680,600,2,null,0]);
+assert.deepEqual(fullRows(d,'causes',daily).rows[0].slice(1),[2,1,680,600,2,null,0,0]);
+const offset=[...x.slice(0,14),null,null,0,'应收冲减',0,960,340];
+const paid={...d,items:{rows:[offset]},returns:{fields:[...Array(17),'应收冲减¥'],rows:[[...r.slice(0,6),null,...r.slice(7),340]]}};
+assert.deepEqual(fullRows(paid,'causes',daily).rows[0].slice(1),[1,1,340,null,0,null,0,340]);
+for(const key of ['top','variants'])assert.deepEqual(fullRows(paid,key,daily).rows[0].slice(-2),[340,960]);
+assert.equal(fullRows(paid,'orderMargin',daily).rows[0][8],960);
+assert.equal(fullRows(paid,'orderMargin',daily).rows[0].at(-1),340);
 const care=[state.hi,'a','order','仅退款','退款成功',300,null,null,null,'保留发货成本'];
 const detail=async()=>({rows:[care]});
 (async()=>{

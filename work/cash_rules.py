@@ -29,6 +29,7 @@ APPEAL = Posting('appeal', '申诉补回', 'appeal')
 SUBSIDY = Posting('subsidy', PLATFORM[0], 'subsidy')
 SUBSIDY_RETURN = Posting('subsidy_return', PLATFORM[1], 'other')
 SMALL = Posting('after_sale_payment', '售后补偿', 'other')
+SPLIT = Posting('order_share', '订单分账支出', 'other')
 TRANSFER = Posting('transfer', '非经营划转', 'transfer')
 AD_TRANSFER = Posting('ad_transfer', '非经营划转', 'ad_transfer')
 SERVICE = Posting('service_review', '服务消费 · 用途待核', 'unknown', '服务消费需店主确认用途')
@@ -82,8 +83,17 @@ def subsidy_kind(amount, kind, detail, text):
     return None
 
 
+def _withdrawal_return(sn, amount, kind, detail, description):
+    # Failed withdrawals retain the application description on the export.
+    # Only the live statement identifies the credit as a return explicitly.
+    return (sn=='' and type(amount) is int and amount>0 and kind=='提现'
+            and detail in ('提现','提现失败返还') and description=='提现-提现申请')
+
+
 def match_key(when,sn,amount,kind,detail,description):
     """Only proven one-way statement aliases. Never relax IDs, dates or signs."""
+    if _withdrawal_return(sn,amount,kind,detail,description):
+        detail='提现'
     if kind=='其他' and type(amount) is int:
         if sn=='' and amount>0 and detail=='其他收入' and description=='转账-店铺保证金':
             detail='其他'
@@ -134,11 +144,16 @@ def category(kind,detail,text):
     return _purpose(kind,detail or '',text or '').label
 
 
-def classify(sn, amount, kind, detail, description, *, service=None):
+def classify(sn, amount, kind, detail, description, *, service=None, split_verified=False):
     if type(amount) is not int or amount==0:return AMOUNT
     if any(v is not None and not isinstance(v,str) for v in (kind,detail,description)):
         return UNKNOWN
     text=description or ''
+    if _withdrawal_return(sn,amount,kind,detail,text):
+        return TRANSFER
+    if (kind=='分账' and detail=='分账' and text=='其他支出-分账支出'
+            and amount<0 and sn and split_verified is True):
+        return SPLIT
     if kind=='服务消费' and amount<0:
         if service in SERVICE_LABELS:
             return Posting('reviewed_'+service,SERVICE_LABELS[service],'other' if service=='business' else 'transfer')

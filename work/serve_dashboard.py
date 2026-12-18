@@ -116,18 +116,11 @@ def plan(today,full,only_today):
 def needs_trade_refresh(folder,today):
     """Reread yesterday only if the morning job did not produce a usable daily report."""
     if not folder:return False
-    yesterday=str(today-dt.timedelta(days=1))
+    yesterday=today-dt.timedelta(days=1)
     try:
-        from contextlib import closing
-        import trade_proof
+        from morning_review import trade_ready
         mid=int(account_manager.get(Path(folder).name)['mall'])
-        path=(Path(folder)/'pdd.db').resolve()
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-            row=db.execute("""select status,row_count,datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours') from detail_coverage
-                where mall_id=? and day=? and kind='daily'""",(mid,yesterday)).fetchone()
-            if not row or row[1]!=1 or not row[2]:return True
-            if row[0]=='complete':return False
-            return not trade_proof.lookup(db,Path(folder),mid).get(yesterday,{}).get('complete')
+        return not trade_ready(folder,mid,yesterday)
     except (ValueError,KeyError,OSError,sqlite3.Error):
         return True
 
@@ -148,44 +141,30 @@ def needs_discount_refresh(folder):
             and source='order_discounts' and status='more'""",(int(account['mall']),)).fetchone())
 
 
-def needs_order_refresh(folder,today):
+def needs_order_refresh(folder,today,*,read_timeout_only=False):
     """A repair should recover a missing export, but never repeat a verified one."""
     if not folder:return False
-    from contextlib import closing
-    import business_ledger as ledger
+    from order_windows import missing_coverage
     root=Path(folder).resolve()
     account=account_manager.get(root.name)
     if account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=root:
         raise ValueError('订单补采店铺不符')
     mid=int(account['mall'])
-    if not all((root/f).is_file() for f in ('collection.db','pdd.db')):return True
-    days=ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1))
-    with closing(ledger.connect(root,True)) as db:
-        db.execute('attach database ? as mainshop',((root/'pdd.db').as_uri()+'?mode=ro',))
-        db.execute('begin')
-        tables={x[0] for x in db.execute("select name from main.sqlite_master where type='table'")}
-        if 'source_state' in tables:
-            request=db.execute("select stamp from source_state where mid=? and source='order_request'",(mid,)).fetchone()
-            if request and dt.datetime.now(ledger.TZ)<ledger.next_request(request[0],ledger.ORDER_EXPORT_INTERVAL):
+    if read_timeout_only:
+        # Only the pre-generation read is eligible on a normal quick sync.
+        # A timeout after submitting a report is never a reason for a replay.
+        from contextlib import closing
+        from business_ledger import connect, next_request, ORDER_EXPORT_INTERVAL, TZ
+        if not (root/'collection.db').is_file():return False
+        with closing(connect(root,True)) as db:
+            if not profit_store.has_table(db,'source_state'):return False
+            export=db.execute("""select status,stamp,msg from source_state
+                    where mid=? and source='order_export'""",(mid,)).fetchone()
+            if not export or not (export[0]=='read_timeout' or
+                    (export[0]=='error' and export[2]=='官方订单报表：核对全店订单列表笔数超时。')):
                 return False
-        if not {'source_days','parts'}<=tables:return True
-        verified=ledger.verified_days(db,mid,'orders')
-        if any((verified.get(d) or '')[:10]<=d for d in days):return True
-        # Older exports could commit parts before rejecting a multi-line order.
-        # An empty verified day needs no sale, but either book showing activity
-        # requires a matching, covered result from both books.
-        if not db.execute("select 1 from mainshop.sqlite_master where type='table' and name='p_sale'").fetchone():
-            return True
-        bounds=(mid,days[0],days[-1])
-        active={d for d, in db.execute('''select day from parts where mid=? and day between ? and ?
-            union select day from mainshop.p_sale where mid=? and day between ? and ?''',bounds+bounds)}
-        from payment_evidence import missing_export
-        if missing_export(db,mid,days,tables):return True
-        if not active:return False
-        parts=db.execute('select * from parts where mid=? and day between ? and ?',bounds)
-        confirmed,_=ledger.reconcile_sales(db,mid,((r['sn'],r) for r in parts),active,attached=True)
-        return not active.issubset(confirmed)
-
+            if dt.datetime.now(TZ)<next_request(export[1],ORDER_EXPORT_INTERVAL):return False
+    return missing_coverage(root,mid,today,respect_interval=True)
 
 def sync_stages(full,only_today):
     mode='晨间复查' if full=='review' else '补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
@@ -209,7 +188,14 @@ def _run_stages(full,only_today,folder,mode,job,journal):
     waiting=None
     pending_trade=None
     queue=plan(today,full,only_today)
-    if full=='repair' and needs_order_refresh(folder,today):
+    retry=False
+    if not full and not only_today and folder:
+        try:retry=needs_order_refresh(folder,today,read_timeout_only=True)
+        except (OSError,sqlite3.Error):
+            # An unavailable optional preflight must neither replay a request
+            # nor prevent the regular incremental stages from running.
+            failed.append('历史订单覆盖检查')
+    if retry or (full=='repair' and needs_order_refresh(folder,today)):
         queue.insert(0,('官方订单报表',['profit-refresh']))
     if full=='repair' and needs_trade_refresh(folder,today):
         day=str(today-dt.timedelta(days=1))
@@ -254,9 +240,9 @@ def _run_stages(full,only_today,folder,mode,job,journal):
         if waiting=='details':
             finish(False,'昨日日报待平台发布，03:00 后更新，05:00 自动采集。商品与推广步骤已完成。',waiting=True)
         else:
-            finish(False,'店铺日报已核，昨日商品流量待平台发布',['昨日交易与流量复查'],waiting=True)
+            finish(False,'昨日交易或流量数据尚未发布完整，系统将在后续同步时复查。',['昨日交易与流量复查'],waiting=True)
         return
-    if waiting:failed.append('昨日日报待发布' if waiting=='details' else '昨日商品流量待发布')
+    if waiting:failed.append('昨日日报待发布' if waiting=='details' else '昨日交易或流量待发布')
     if job:journal(job_history.finish,job,0,'部分完成' if failed else '完成')
     message='同步任务完成，请查看逐日核验结果' if not failed else '未完成：'+'、'.join(failed)+'。已保留可用数据，请查看缺口后重试'
     finish(not failed,message+'（'+str(round(time.monotonic()-started))+' 秒）',failed)

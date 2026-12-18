@@ -447,6 +447,9 @@ class ImmersiveWeb(unittest.TestCase):
                             .backgroundImage.includes('data:image/webp')""")
         self.assertTrue(sky.is_visible())
         self.assertEqual(hero.locator('[data-metric]').count(), 5)
+        self.assertEqual(hero.locator('.orbit-actions button').all_text_contents()[0].strip(),'查看经营趋势')
+        self.assertEqual(hero.locator('.orbit-actions button').count(),1)
+        self.assertEqual(p.get_by_role('button',name='核对差异').count(),0)
         self.assertEqual(p.locator('.orbit-shop[data-focus]').count(), 2)
         p.locator('#replayIntro').click()
         toggle = p.locator('#motionToggle')
@@ -465,14 +468,11 @@ class ImmersiveWeb(unittest.TestCase):
                 ('.orbit-actions [data-go=compare]', 'compare', 'comparison'),
                 ('#quickNav [data-quick=funds]', 'funds', 'orderchecks'),
                 ('#quickNav [data-quick=home]', 'home', ''),
-                ('#openDifferences', 'funds', 'orderchecks'),
                 ('#quickNav [data-quick=compare]', 'compare', 'comparison')):
             p.locator(selector).click()
             self.ready(page, tab)
             q = parse_qs(urlsplit(p.url).query)
             self.assertEqual((q['shop'], q['from'], q['to']), ([self.a], [self.sold], [self.posted]))
-            if selector == '#openDifferences':
-                self.assertEqual(q.get('checkStatus'), ['有差异'])
         self.assertEqual(p.locator('link[href="/desk/atmosphere.css"]').count(), 1)
         toggle.click()
         self.assertFalse(p.locator('html.still').count())

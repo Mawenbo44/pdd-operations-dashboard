@@ -8,6 +8,7 @@ import time
 
 from business_ledger import TZ,connect,dates,verified_days,stamp,BILL_EXPORT_INTERVAL,next_request
 from merchant_exports import init,require,save_promotion,save_statement
+from order_page import ORDER_LIST
 
 
 @contextmanager
@@ -52,6 +53,13 @@ def menu_link(ctx,label):
     allowed=MENU_HOSTS.get(label,(MMS,))
     for home in ctx.pages:
         if not _allowed(home.url,(MMS,)):continue
+        if label=='订单查询':
+            # Badges and split text nodes vary by shop. The home page also
+            # has filtered shortcuts (?type=...). Only take its unfiltered link.
+            if home.locator('a[href]').evaluate_all(
+                    '(links, target) => links.some(link => link.href === target)',ORDER_LIST):
+                return ORDER_LIST
+            continue
         links=home.get_by_text(label,exact=True).evaluate_all(
             "es=>es.map(e=>e.closest('a')?.href).filter(Boolean)")
         for link in links:
@@ -73,6 +81,8 @@ def portal(cdp,mid,port,label,host):
             page.goto(link,wait_until='domcontentloaded',timeout=24000)
             page.wait_for_timeout(3300)
             require(_allowed(page.url,(host,)),'请在商家后台核实登录和权限')
+            if label=='订单查询':
+                require(page.url==ORDER_LIST,'订单入口已跳转或带筛选')
             resolve_mall_id(cdp,[],mid)
             yield page
         finally:

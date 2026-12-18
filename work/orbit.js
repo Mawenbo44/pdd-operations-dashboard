@@ -188,7 +188,6 @@ window.OrbitScene = (() => {
        ${metricsHtml}
        <div class="orbit-actions">
          <button data-go="compare" data-tab="comparison">查看经营趋势 ${icon('chart')}</button>
-         <button id="openDifferences" data-go="funds" data-tab="orderchecks">核对差异 ${icon('right')}</button>
        </div>
       </div>
       ${ranking()}

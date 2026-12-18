@@ -46,6 +46,38 @@ class Proof(unittest.TestCase):
         case=dict(case,status='确认完成补寄',kind='补寄',day=None)
         self.assertTrue(self.apply(case=case)['adjustments'][self.day]['gaps'])
 
+    def test_unshipped_boundary_order_proves_only_the_matching_refund(self):
+        from contextlib import closing
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory=sqlite3.Row
+            db.executescript("""
+                create table payment_orders(mid,sn,paid_at,deal_at,shipped,received,status,buyer,platform,income,checked);
+                create table source_days(mid,day,source);
+                create table p_sale(mid,sn,day,goods_id,sku,qty,status,income);
+            """)
+            old='2025-03-26'
+            checked='2025-03-28T04:00:00+08:00'
+            line=dict(self.part,mid=1,day=old,paid=940,platform=60,gid='1',sku='2',checked=checked)
+            with db:
+                db.execute('insert into payment_orders values(1,?,?,?,NULL,NULL,?,940,60,1000,?)',
+                    ('a',old+'T10:00:00',old+'T10:01:00',line['status'],checked))
+                db.execute("insert into p_sale values(1,'a',?,'1','2',1,?,1000)",(old,line['status']))
+            def prior():return aftercare.prior_unshipped(db,db,1,self.day,[self.case],[line])
+            self.assertEqual(prior(),{'a'})
+            def check(**args):
+                return aftercare.policy([self.case],[line],{'r':(940,60)},{},{self.day},{self.day},{self.day},
+                    stages={'r':dict(stage='未发货',extent='全额')},prior=prior(),**args)
+            self.assertFalse(check()['adjustments'])
+            self.assertFalse(check()['exempt'])
+            self.assertTrue(check(disputed={'r'})['adjustments'])
+            for sql in ("update payment_orders set income=1001","update p_sale set qty=2",
+                        "update payment_orders set shipped='2025-03-26T15:00:00'",
+                        "update payment_orders set mid=2","update p_sale set sku='other'",
+                        "insert into source_days values(1,'2025-03-26','orders')"):
+                db.execute(sql)
+                try:self.assertTrue(check()['adjustments'])
+                finally:db.rollback()
+
     def test_auditable_reviews_are_shop_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)

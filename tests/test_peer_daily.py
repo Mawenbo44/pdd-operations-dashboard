@@ -143,8 +143,38 @@ class PeerDaily(unittest.TestCase):
 
     def ready(self):
         with closing(ledger.connect(self.folder)) as db, db:
-            ledger.record(db, 5, 'traffic', dict.fromkeys(
-                ledger.dates(self.day - dt.timedelta(days=88), self.day), 1))
+            traffic.init(db)
+            days=ledger.dates(self.day - dt.timedelta(days=88), self.day)
+            ledger.record(db, 5, 'traffic', dict.fromkeys(days, 1))
+            db.executemany("insert into traffic values(5,?,'',2,3,null,?)",[(day,ledger.stamp()) for day in days])
+
+    def test_unknown_payment_count_does_not_confirm_zero_visitors(self):
+        self.ready()
+        d=str(self.day)
+        with closing(ledger.connect(self.folder)) as db, db:
+            db.execute("update traffic set uv=0,pv=0 where day=?",(d,))
+            db.execute("create table if not exists payment_days(mid,day,paid_n,deal_n,checked)")
+            db.execute("create table if not exists payment_orders(mid,paid_at)")
+            db.execute("create table if not exists parts(mid,day)")
+            db.execute("insert into parts(mid,day) values(5,?)",(d,))
+            db.execute("insert into payment_days values(5,?,null,1,?)",(d,ledger.stamp()))
+            for value in (None,'unknown',-1,1,0):
+                with self.subTest(value=value):
+                    db.execute("update payment_days set paid_n=?",(value,))
+                    self.assertEqual(d in traffic.verified_shop_flow(db,5,d,d),value==0)
+
+    def test_orphan_traffic_marker_reopens_only_the_missing_window(self):
+        self.fake_platform()
+        self.ready()
+        peer.collect(self.folder, None, 5)
+        self.requests.clear()
+        lost=str(self.day-dt.timedelta(days=49))
+        with closing(ledger.connect(self.folder)) as db, db:
+            db.execute("delete from traffic where day=?",(lost,))
+        traffic.collect(self.folder,None,5,retry=True,only_shop=True)
+        self.assertEqual([end for _,end in self.requests],[self.day,self.day-dt.timedelta(days=30)])
+        with closing(ledger.connect(self.folder)) as db:
+            self.assertEqual(db.execute("select count(*) from traffic where day=? and uv is not null",(lost,)).fetchone()[0],1)
 
     def test_ready_and_fresh_traffic_share_three_windows(self):
         self.fake_platform()

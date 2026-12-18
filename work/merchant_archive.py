@@ -29,6 +29,18 @@ PAYMENT_KEYS='status paidOrders orderDelta reportedAmount paidAmount amountDelta
 DAILY+='支付商品总价¥ 支付邮费¥ 满件折扣¥ 满减¥ 同日成团支付额¥ 后续成团支付额¥ 未成团退款支付额¥ 当日付款成交实收¥ 以前付款成交实收¥'.split()
 PAYMENT_KEYS+='goodsTotal freight multiDiscount thresholdDiscount sameDayAmount laterDealsAmount noDealRefundAmount sameDayIncome priorPaidAmount'.split()
 DAILY+='总营销花费¥ 其中结算券花费¥ 平台补贴退回¥ 应收冲减核对时点 对账规则 处理类别 核对事项'.split()
+RECEIPT_FIELDS=['逐单买家回款¥','逐单券入账¥','订单与回款差额¥']
+DAILY+=RECEIPT_FIELDS
+
+
+def receipt_columns(day):
+    payment=day.get('payment') or {}
+    proof=payment.get('settledReceipts') or {}
+    if ((day.get('accounting') or {}).get('paymentBasis')=='settlement'
+            and payment.get('settlementVerified') is True and proof.get('day')==day.get('day')
+            and payment.get('receiptDelta')==0):
+        return [proof['buyer'],proof['coupon'],payment['receiptDelta']]
+    return [None]*len(RECEIPT_FIELDS)
 
 
 def checks(day,catalog):
@@ -69,10 +81,11 @@ def package(summary,tables):
               '支付按平台日报，成交与订单实收按成交日，货款到账按入账日，成功退款按退款日。未回款部分退款的应收冲减已含在核算退款内，不代表现金扣款。售后核算按登记日期。\n'
               '支付与成交核对仅在双向核实日分解。支付单数等于同日成团、后续成团与未成交退款之和。成交单数等于同日成团与以前支付当日成团之和。未成交退款不计售后损失。待成交、状态未知、缺支付时间仅用于排查。\n'
               '按支付时间订单合计为用户实付加平台优惠。支付单数差额和支付金额差额均为明细减日报。商家营销优惠逐笔核实后，明细加该优惠与日报核对。利润按实收计算，不补差或重复扣券。\n'
+              '逐单回款已核时，付款日订单实收与买家回款、券入账相符。日报原值与订单支付额分别保留，订单与回款差额另列。回款按原单展示，不重复计入收入。\n'
               '成功退款优先取日报，缺少日报金额时展示已采售后明细。退款订单在每天内去重，同单多次售后分别计笔。\n'
               '已核扣账为退款本金，关联退券单列，均按售后完成日归集。核算退款用于店铺利润，退券和售后补偿按资金日计入其他净扣，申诉补回按入账日抵扣。\n'
               '整单退券已包含在资金日退券中，未分配到具体售后时，单笔退券留空，订单毛利仅扣一次。消费者体验提升计划作为支出，平台补贴汇入按到账日冲抵其他净扣，不重复计入订单实收。\n'
-              '商品毛利按成交日归集，等于订单实收减商品成本、关联扣账、退券和售后净成本。售后净成本含同单补偿与额外成本，减去回收价值。商品毛利未分摊申诉补回、店铺公共费用或推广费。\n'
+              '商品毛利按成交日归集，等于订单实收减商品成本、关联扣账、已核应收冲减、退券和售后净成本。实际扣账后不再扣同一笔冲减。售后净成本含同单补偿与额外成本，减去回收价值。商品毛利未分摊申诉补回、店铺公共费用或推广费。\n'
               '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n')
         policy=summary.get('accountingRules') or {}
         if policy:
@@ -93,8 +106,8 @@ def package(summary,tables):
                    '营销补贴日报中的退回金额列为正数，补贴流水保留收支正负号。以上数据不另计利润。\n')
         if 'orderchecks' in tables:
             note+=('逐单对账的核对日取报表期内的成交日。原单不在本期时，取本期首次相关业务日。'
-                   '核验状态分为已核对、有差异、待核和待回款。已核对仅表示截至昨日的订单和资金核验通过。'
-                   '请结合差异原因、售后编号和对账编号复核。\n'
+                   '核验状态分为已核对、有差异、待核、待回款、待发布和待日终。已核对仅表示所列截止日的订单与资金凭据相符。'
+                   '系统在平台发布或结算后随同步复查。\n'
                    '各差额均为已见流水的绝对值减去对照项。订单回款对照买家实付，券入账对照平台优惠，'
                    '退款扣账与对照本金比较，退券扣账对照应退券。对照本金优先取已核本金，'
                    '未匹配到扣账且售后金额明确不含退券时，取售后金额作为对照。\n'
@@ -107,7 +120,7 @@ def package(summary,tables):
                 day=dict(day,profit=None,gaps=[day['profitPendingReason']])
             state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
-                         +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS]+checks(day,policy))
+                         +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS]+checks(day,policy)+receipt_columns(day))
         write_csv(archive,'01 经营日报',DAILY,daily)
         for i,(key,label) in enumerate(BASE_SHEETS,2):
             if key in ('ordercoupons','payments') and key not in tables:continue

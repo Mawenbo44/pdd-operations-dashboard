@@ -10,6 +10,38 @@ from payment_evidence import _daily
 from profit_import import beijing_time, check_trade_date, check_scope
 
 
+def missing_coverage(root,mid,today,*,respect_interval=False):
+    """Read back both order books. A request cooldown is never evidence of coverage."""
+    if not all((root/f).is_file() for f in ('collection.db','pdd.db')):return True
+    days=ledger.dates(today-dt.timedelta(days=89),today-dt.timedelta(days=1))
+    with closing(ledger.connect(root,True)) as db:
+        db.execute('attach database ? as mainshop',((root/'pdd.db').as_uri()+'?mode=ro',))
+        db.execute('begin')
+        tables={x[0] for x in db.execute("select name from main.sqlite_master where type='table'")}
+        if respect_interval and 'source_state' in tables:
+            request=db.execute("select stamp from source_state where mid=? and source='order_request'",(mid,)).fetchone()
+            if request and dt.datetime.now(ledger.TZ)<ledger.next_request(request[0],ledger.ORDER_EXPORT_INTERVAL):
+                return False
+        if not {'source_days','parts'}<=tables:return True
+        verified=ledger.verified_days(db,mid,'orders')
+        now=ledger.stamp()
+        if any((verified.get(d) or '')[:10]<=d or verified[d]>now for d in days):return True
+        # Older exports could commit parts before rejecting a multi-line order.
+        # An empty verified day needs no sale, but either book showing activity
+        # requires a matching, covered result from both books.
+        if not db.execute("select 1 from mainshop.sqlite_master where type='table' and name='p_sale'").fetchone():
+            return True
+        bounds=(mid,days[0],days[-1])
+        active={d for d, in db.execute('''select day from parts where mid=? and day between ? and ?
+            union select day from mainshop.p_sale where mid=? and day between ? and ?''',bounds+bounds)}
+        from payment_evidence import missing_export
+        if missing_export(db,mid,days,tables):return True
+        if not active:return False
+        parts=db.execute('select * from parts where mid=? and day between ? and ?',bounds)
+        confirmed,_=ledger.reconcile_sales(db,mid,((r['sn'],r) for r in parts),active,attached=True)
+        return not active.issubset(confirmed)
+
+
 def candidate_days(rows):
     days=defaultdict(dict)
     seen=set()

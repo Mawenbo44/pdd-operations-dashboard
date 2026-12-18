@@ -525,7 +525,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
                 delta=r['amount']-matched[r['ref']][0]
                 if delta:
                     out['included_coupons'].setdefault(sn,Counter())[r['day'],r['amount'],delta]+=1
-        from aftercare import policy,reviews,disputed_refs
+        from aftercare import policy,reviews,disputed_refs,prior_unshipped
         # Daily refund coverage is indexed by application date. A later
         # completion and a matched debit cannot repair a failed application
         # export. Older, individually rechecked claims can predate the window.
@@ -552,6 +552,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
             out['pending_refund_orders'].update(orders)
         out['sale_conflicts']=rejected['orders']
         parts=list(db.execute("select * from parts where mid=?",(mid,)))
+        out['split_expenses']=set()
         if sales_db is not None:
             # Cost overrides and their previews are available for all retained
             # orders, including dates outside the dashboard's rolling window.
@@ -560,9 +561,15 @@ def enrich(cache,folder,mid,*,sales_db=None):
             recorded={d for d,t in db.execute("""select day,stamp from source_days
                 where mid=? and source='orders' and stamp is not null""",(mid,))
                 if d and d<str(today) and t[:10]>d}
-            _,disputed=reconcile_sales(sales_db,mid,((r['sn'],r) for r in parts),recorded)
+            sales,disputed=reconcile_sales(sales_db,mid,((r['sn'],r) for r in parts),recorded)
             for d,orders in disputed.items():
                 out['sale_conflicts'].setdefault(d,set()).update(orders)
+            if any(b['kind']=='分账' for b in evidence):
+                from settlement_evidence import split_expenses
+                by_sn=defaultdict(list)
+                for r in parts:by_sn[r['sn']].append(r)
+                out['split_expenses']=split_expenses(evidence,by_sn,complete,
+                    (closed_orders & sales.keys())-out['sale_conflicts'].keys())
         import refund_stages
         candidates={r['sn'] for r in cases if r['kind']=='未发货退款'}
         lines=defaultdict(list)
@@ -581,7 +588,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
         disputes=disputed_refs(db,mid,care_cases,cache=old,sales_db=sales_db)
         care=policy(care_cases,
                     parts,matched,reviews(folder,mid),complete,closed_orders,closed_applications,
-                    stages=stages,disputed=disputes)
+                    stages=stages,disputed=disputes,
+                    prior=prior_unshipped(db,sales_db,mid,start,cases,parts))
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['ref'] not in accrued and r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}

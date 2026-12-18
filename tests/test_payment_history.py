@@ -34,6 +34,19 @@ class PaymentHistory(unittest.TestCase):
     def save(self, row, payments=True):
         ledger_import.order_snapshot(self.f.root, 1, [row], self.f.a, self.f.a, payments=payments)
 
+    def test_one_report_has_one_timestamp_across_all_projections(self):
+        from unittest.mock import patch
+        import business_ledger as ledger
+        import datetime as dt
+        now=dt.datetime.now(ledger.TZ).replace(microsecond=0)-dt.timedelta(minutes=1)
+        times=[(now+dt.timedelta(seconds=i)).isoformat() for i in range(55)]
+        with patch.object(ledger,'stamp',side_effect=times):
+            self.save(dict(self.order,**{'邮费(元)':'0.00','店铺优惠折扣(元)':'0.00'}))
+        times={r[0] for r in self.f.ledger.execute("""select checked from parts union select checked from payment_orders
+                union select checked from payment_terms union select checked from payment_days
+                union select stamp from source_days where source in ('payments','orders') and day=?""",(self.f.a,))}
+        self.assertEqual(times,{now.isoformat()})
+
     def test_later_report_cannot_erase_fulfilment_and_waive_original_cost(self):
         f = self.f
         self.save(self.order)

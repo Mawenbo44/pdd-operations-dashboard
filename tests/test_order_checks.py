@@ -43,7 +43,7 @@ class OrderChecks(unittest.TestCase):
     def subsidy(self, sn='a', day=C):
         self.cash.append([day, '', sn, '平台补贴汇入', 100, '其他', '其他收入', '平台补贴-补贴汇入', 's'])
 
-    def read(self, conflicts=()):
+    def read(self, conflicts=(), prior=None):
         for day in self.days:
             sold = [r for r in self.orders if r[0] == day['day']]
             day.update(detailOrders=len(sold), income=sum(r[8] for r in sold))
@@ -54,11 +54,50 @@ class OrderChecks(unittest.TestCase):
             tables['daily'] = dict(rows=self.audit)
         tables.update(marketing_subsidies.build(self.days, tables))
         before = copy.deepcopy(tables)
-        table = order_checks.build(self.days, tables, today=TODAY, conflicts=conflicts)
+        table = order_checks.build(self.days, tables, today=TODAY, conflicts=conflicts,prior=prior)
         self.assertEqual(tables, before)
         rows = table['rows']
         self.assertEqual(len(rows), len({r[1] for r in rows}))
         return {r[1]: dict(zip(table['fields'], r, strict=True)) for r in rows}
+
+    def test_empty_last_daily_does_not_invalidate_other_orders_or_clear_new_claims(self):
+        self.days[2]['available']['refunds']=False
+        self.days[2]['refundReportPending']=True
+        self.sale()
+        self.pay(day=C)
+        self.sale('b')
+        self.pay('b')
+        self.claim(sn='b',day=C)
+        self.settle(sn='b')
+        rows=self.read()
+        self.assertEqual(rows['a']['核验状态'],'已核对')
+        self.assertIn('资金核至 '+C,rows['a']['核对建议'])
+        self.assertIn('退款核至 '+B,rows['a']['核对建议'])
+        self.assertEqual(rows['b']['核验状态'],'待发布')
+        self.assertIn('昨日退款日报待发布',rows['b']['差异原因'])
+        self.days[2]['available']['bills']=False
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
+        self.days[2]['available']['bills']=True
+        self.days[1]['available']['refunds']=False
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
+        self.days[1]['available']['refunds']=True
+        self.days[2]['refundReportPending']=False
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
+        self.days[2]['available']['refunds']=True
+        self.assertEqual(self.read()['b']['核验状态'],'已核对')
+
+    def test_prior_order_does_not_create_a_sale_or_excuse_posting_mismatch(self):
+        self.pay()
+        prior={'a':['2025-12-28','a',None,None,None,None,900,100,1000,'已收货','跨期回款']}
+        row=self.read(prior=prior)['a']
+        self.assertEqual((row['核对日'],row['成交日'],row['核验状态']),(B,'2025-12-28','已核对'))
+        self.assertIn('跨期回款',row['核对建议'])
+        self.assertEqual(self.read({'a'},prior)['a']['核验状态'],'待核')
+        self.cash[0][4]-=1
+        self.cash[1][4]+=1
+        self.assertEqual(self.read(prior=prior)['a']['核验状态'],'有差异')
+        self.sale(buyer=899,promo=101)
+        self.assertEqual(self.read(prior=prior)['a']['成交日'],A)
 
     def test_accrual_keeps_unseen_debit_empty(self):
         self.sale(status='已发货，退款成功')

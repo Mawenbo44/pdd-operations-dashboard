@@ -23,6 +23,7 @@ def _flows(row):
 
 def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
     """All monetary values are integer fen. Payment and settlement are distinct."""
+    if row and ('settledReceipts' in row or row.get('settlementVerified')):return False
     if not row or any(row.get(k) is not True for k in ('verified','paymentVerified','dealVerified')):
         return False
     fields=('paidOrders','paidAmount','dealOrders','dealIncome','sameDay','laterDeals',
@@ -46,6 +47,38 @@ def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
             and paid_orders==row['sameDay']+row['laterDeals']+row['noDealRefunds']
             and deal_orders==row['sameDay']+row['priorPaid']
             and (paid_orders>0 or paid_amount==0) and (deal_orders>0 or deal_income==0))
+
+
+def settled_matches(row,paid_orders,paid_amount,deal_orders,deal_income,day):
+    """A receipt proof certifies revenue, never the raw statistical payment total."""
+    if (not row or row.get('verified') is not False or row.get('paymentVerified') is not False
+            or row.get('dealVerified') is not True or row.get('settlementVerified') is not True
+            or row.get('verification')!='settled' or 'receiptCandidate' in row
+            or row.get('marketingDiscount') or row.get('remainingDelta') is not None):
+        return False
+    evidence=row.get('settledReceipts')
+    if (not isinstance(evidence,dict) or not day or evidence.get('day')!=day
+            or not row.get('checked') or evidence.get('checked')!=row['checked']):
+        return False
+    amounts=('orders','buyer','coupon','total','reported','goods','freight','discount')
+    fields=('paidOrders','paidAmount','dealOrders','dealIncome','sameDay','laterDeals','noDealRefunds',
+            'priorPaid','pending','other','missingPayment','settlementCandidate',*FLOW_FIELDS)
+    values=(paid_orders,paid_amount,deal_orders,deal_income)
+    if any(type(v) is not int or v<0 for v in (
+            *values,*(row.get(k) for k in fields),*(evidence.get(k) for k in amounts))):
+        return False
+    return (paid_orders==deal_orders==row['paidOrders']==row['dealOrders']==row['sameDay']==evidence['orders']>0
+            and row['pending']==row['other']==row['missingPayment']==0
+            and row['laterDeals']==row['priorPaid']==row['noDealRefunds']==0 and _flows(row)
+            and evidence['buyer']<=paid_amount==evidence['reported']==row['settlementCandidate']<deal_income
+            and deal_income==row['paidAmount']==row['dealIncome']==evidence['total']
+            and deal_income==evidence['buyer']+evidence['coupon']
+            and deal_income==evidence['goods']+evidence['freight']-evidence['discount'])
+
+
+def accounting_matches(row,paid_orders,paid_amount,deal_orders,deal_income,day):
+    return (matches(row,paid_orders,paid_amount,deal_orders,deal_income)
+            or settled_matches(row,paid_orders,paid_amount,deal_orders,deal_income,day))
 
 
 def _compare_sales(db,mid,days,cache):
@@ -141,6 +174,11 @@ def read_checked(folder,mid,ledger,cache=None):
     groups=scan(ledger,mid,{d for d,r in source.items() if r.get('receiptCandidate') is not None})
     covered=set((cache or {}).get('order_days',()))
     closed=(cache or {}).get('stamp','')[:10]
+    candidates={d:r for d,r in source.items() if 'settlementCandidate' in r and d not in conflicts}
+    if candidates:
+        from settlement_evidence import settled_days
+        settlements=settled_days(ledger,mid,candidates,cache,today)
+    else:settlements={}
     for day,info in source.items():
         paid=daily.get(day)
         reason=None
@@ -176,6 +214,12 @@ def read_checked(folder,mid,ledger,cache=None):
                     if matches(candidate,*paid,counts[day],totals[day]):
                         info=dict(candidate,reason='商家营销优惠已逐单核实，日报与订单金额已对平')
                         reason=None
+        elif day in settlements:
+            candidate=dict(info,settlementVerified=True,verification='settled',settledReceipts=settlements[day])
+            if settled_matches(candidate,*paid,counts[day],totals[day],day):
+                result[day]=dict(candidate,reason='订单实收、买家回款和平台券入账逐单一致，按实收核算')
+                continue
+            reason=info['reason']
         elif not matches(info,*paid,counts[day],totals[day]):
             reason=info.get('reason') if not info.get('verified') else '支付与成交证据不一致'
             reason=reason or '支付与成交证据待核'

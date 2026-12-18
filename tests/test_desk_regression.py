@@ -79,6 +79,44 @@ class DeskLedger(unittest.TestCase):
             self.assertEqual(next(r for r in items if r[1]=='B')[18:20],[80,1620])
             self.assertIsNone(next(r for r in items if r[1]=='A')[19])
 
+    def test_reduced_receivable_is_used_once_in_margin_and_never_as_a_cash_posting(self):
+        self.quick()
+        d=self.day
+        claim=[d,'ref','A','sku11',1,200,None,None,None,'退款','退款成功','',1,None,
+               desk.ACCRUAL_NOTE,d,d,0]
+        days=[dict(day=d,receivableRefund=200,available=dict(refunds=True,bills=True,debits=True))]
+        flows={d:dict(receivableRefunds={'ref':('A',200)})}
+        def offsets(claims,blocked=()):
+            return desk.confirmed_offsets(days,flows,claims,blocked)
+        self.assertEqual(offsets([claim]),{'ref':('A',200)})
+        self.assertFalse(offsets([claim,claim]))
+        self.assertFalse(offsets([claim],{'A'}))
+        days[0]['receivableRefund']=201
+        self.assertFalse(offsets([claim]))
+        days[0]['receivableRefund']=200
+        _,_,data=desk.build(self.folder,1,'样例')
+        data['sales']=[dict(day=d,sn='A',sku='sku11',status='已发货，退款成功')]
+        data['incremental']=dict(days=flows,care={'rows':[[d,'ref','A','仅退款','退款成功',
+                                      None,None,None,None,'保留发货成本']]},pendingRefundOrders=['A'])
+        data['verifiedOffsets']=offsets([claim])
+        sale=[d,'A','11','sku11',1,1000,1000,0,1000,'已发货，退款成功','已冲减应收，等待资金结算']
+        tables={'orders':dict(rows=[sale]),'returns':dict(rows=[claim])}
+        def item():
+            table=desk.item_tables(self.folder,1,tables,data)['items']
+            self.assertEqual(len(table['fields']),len(table['rows'][0]))
+            return table['rows'][0]
+        r=item()
+        self.assertEqual((r[11],r[14],r[15],r[19],r[20]),(300,None,None,500,200))
+        self.assertIn('已冲减应收',r[17])
+        tables['cash']=dict(rows=[[d,None,'A','订单退款',-200]])
+        self.assertEqual(item()[19:],[None,None])
+        data['incremental']['pendingRefundOrders']=[]
+        claim[6:8]=[200,0]
+        self.assertFalse(offsets([claim]))
+        data['verifiedOffsets']={}
+        data['incremental']['care']['rows'][0][5:7]=[200,0]
+        self.assertEqual(item()[19:],[500,None])
+
     def test_conflicting_shipping_charge_is_pending(self):
         self.quick()
         self.bills['shipping'][2]=-90
@@ -716,6 +754,108 @@ class DeskBrowser(unittest.TestCase):
         self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
         self.assertFalse(self.posts)
 
+    def refund_types(self, snapshot='test', *, accrual=None):
+        day, prior = (str(dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=n)) for n in (1, 2))
+        self.days = [dict(day=day, gaps=[], available=dict(refunds=True), refundCases=3,
+                          refundOrders=2, detailRefund=687)]
+        fields = ('归档日 售后编号 订单号 SKU 商品件数 售后金额¥ 商家退款扣账¥ 退券扣账¥ '
+                  '平台承担¥ 类型 状态 售后原因 同单售后数 部分退款 核验 申请日 完成日').split()
+
+        def claim(ref, sn, kind, amount, debit, coupon):
+            return [day, ref, sn, 'blue', 1, amount, debit, coupon, None, kind, '退款成功',
+                    '包装', 1, None, None, prior, day]
+
+        rows = [claim('r1','same','未发货退款',340,300,40), claim('r2','same','退款',300,300,0),
+                claim('r3','other','退款',47,None,None), claim('closed','other','退款',6700,0,0),
+                claim('old','other','退款',3500,0,0)]
+        rows[-2][10] = '退款关闭'
+        rows[-1][0] = rows[-1][16] = prior
+        if accrual is not None:
+            fields.append('应收冲减¥')
+            self.days[0]['receivableRefund']=47
+            for r in rows:
+                r.append(accrual if r[1]=='r3' else None)
+        self.page.route('**/desk/returns',lambda route:route.fulfill(json=dict(
+            snapshot=snapshot, fields=fields, rows=rows)))
+        return rows
+
+    def test_refund_type_totals_click_exact_filter_and_export(self):
+        self.refund_types()
+        self.open('page=returns&tab=returns')
+        p=self.page
+        panel=p.locator('#refundTypes')
+        panel.wait_for()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),8)
+        total=panel.locator('tr').filter(has_text='成功退款合计').inner_text()
+        for value in ('6 笔','4 单','¥13.74','¥12.00','¥0.80','2 笔'):
+            self.assertIn(value,total)
+        panel.get_by_role('button',name='退款',exact=True).click()
+        self.assertEqual(len(self.export_rows()),4)
+        self.assertNotIn('未发货退款',p.locator('#body').inner_text())
+        self.assertNotIn('退款关闭',p.locator('#body').inner_text())
+        p.locator('#query').fill('店铺a')
+        self.assertEqual(p.locator('#body tr[data-row]').count(),2)
+        panel.get_by_role('button',name='未发货退款',exact=True).click()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),1)
+        panel.get_by_role('button',name='全部售后',exact=True).click()
+        self.assertEqual(p.locator('#body tr[data-row]').count(),4)
+        with p.expect_download() as download:
+            panel.get_by_role('button',name='导出汇总').click()
+        data=list(csv.DictReader(io.StringIO(download.value.path().read_text(encoding='utf-8-sig'))))
+        self.assertEqual(len(data),3)
+        total=next(r for r in data if r['退款类型']=='成功退款合计')
+        self.assertEqual((total['退款笔数'],total['涉及订单数'],total['售后金额（元）']),('6','4','13.74'))
+        self.assertEqual(total['扣账待核笔数'],'2')
+
+    def test_refund_types_separate_receivable_offsets_from_posted_debits(self):
+        self.refund_types(accrual=47)
+        self.open('page=returns&tab=returns&shop='+self.a)
+        panel=self.page.locator('#refundTypes')
+        panel.wait_for()
+        self.assertIn('不会重复扣减',panel.inner_text())
+        self.assertNotIn('部分日期待核',panel.inner_text())
+        with self.page.expect_download() as download:
+            panel.get_by_role('button',name='导出汇总').click()
+        data=list(csv.DictReader(io.StringIO(download.value.path().read_text(encoding='utf-8-sig'))))
+        total=next(r for r in data if r['退款类型']=='成功退款合计')
+        self.assertEqual([total[k] for k in ('售后金额（元）','已见商家扣账（元）','已见退券扣账（元）',
+                                            '应收冲减（元）','扣账待核笔数')],['6.87','6.00','0.40','0.47','0'])
+
+    def test_refund_types_wrong_offset_must_not_clear_missing_debit(self):
+        self.refund_types(accrual=46)
+        self.open('page=returns&tab=returns&shop='+self.a)
+        panel=self.page.locator('#refundTypes')
+        panel.wait_for()
+        self.assertIn('部分日期待核',panel.inner_text())
+        self.assertIn('待核部分未按零计入',panel.inner_text())
+        self.assertNotIn('不会重复扣减',panel.inner_text())
+
+    def test_refund_types_mobile_missing_values_incomplete_coverage_and_filtered_order(self):
+        p=self.page
+        rows=self.refund_types()
+        rows[0][9]='<img src=x onerror=alert(1)>'
+        rows[1][9]=None
+        rows[1][5]=None
+        self.days[0]['available']['refunds']=False
+        p.set_viewport_size({'width':390,'height':850})
+        self.open('page=returns&tab=returns&shop='+self.a+'&sn=same')
+        panel=p.locator('#refundTypes')
+        panel.wait_for()
+        self.assertIn('仅统计已采',panel.inner_text())
+        self.assertIn('类型未提供',panel.inner_text())
+        self.assertIn('—',panel.inner_text())
+        self.assertIn('2 笔',panel.locator('tr').filter(has_text='成功退款合计').inner_text())
+        self.assertNotIn('店铺b',p.locator('#body').inner_text())
+        self.assertFalse(panel.locator('img').count())
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+
+    def test_refund_types_reject_snapshot_change(self):
+        self.refund_types('stale')
+        self.open('page=returns&tab=returns&shop='+self.a)
+        self.page.locator('#results .empty').filter(has_text='售后明细与汇总版本不同').wait_for()
+        self.assertFalse(self.page.locator('#refundTypes').count())
+        self.assertTrue(self.page.locator('#fresh').is_visible())
+
     def test_owner_review_keeps_scope_and_shows_reason_specific_evidence(self):
         p=self.page
         p.set_viewport_size({'width':390,'height':850})
@@ -768,6 +908,48 @@ class DeskBrowser(unittest.TestCase):
         p.locator('#results .empty').filter(has_text='售后明细与汇总版本不同').wait_for()
         self.assertEqual(summary.count(),0)
 
+    def test_independent_receipts_show_zero_without_altering_daily_reference(self):
+        p=self.page
+        p.set_viewport_size({'width':390,'height':850})
+        now=dt.datetime.now(ledger.TZ).date()
+        a,b=[str(now-dt.timedelta(days=n)) for n in (3,2)]
+        proof=dict(day=a,orders=2,buyer=200,coupon=40,total=240,reported=227)
+        paid=dict(verified=False,verification='settled',settlementVerified=True,settledReceipts=proof,
+                  paidOrders=2,reportedOrders=2,amountDelta=13,orderDelta=0,paidAmount=240,
+                  reportedAmount=227,receiptDelta=0,reason='买家回款与平台券入账均相符')
+        self.days=[dict(day=a,payment=paid,available=dict(paymentProof=True),
+                        accounting=dict(paymentBasis='settlement'),income=240,profitConfirmed=True,profit=200,gaps=[]),
+                   dict(day=b,payment=dict(paid,settlementVerified=False,amountDelta=15),gaps=[])]
+        self.open(f'page=sales&shop={self.a}&from={a}&to={a}')
+        info=p.locator('#info')
+        self.assertIn('2 笔订单',info.inner_text())
+        self.assertIn('回款差额 ¥0.00',info.inner_text())
+        self.assertNotIn('待核部分',info.inner_text())
+        p.locator('#showPayments').click()
+        details=p.locator('#paymentDetails').inner_text()
+        for text in ('日报 ¥2.27','明细 ¥2.40','买家回款','已确认利润 ¥2.00','回款差额 ¥0.00'):
+            self.assertIn(text,details)
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.open(f'page=sales&shop={self.a}&from={a}&to={b}')
+        self.assertIn('明细高出 ¥0.15',info.inner_text())
+        self.assertNotIn('¥0.28',info.inner_text())
+
+    def test_missing_order_message_distinguishes_dates_and_stores(self):
+        now=dt.datetime.now(ledger.TZ).date()
+        dates=[str(now-dt.timedelta(days=n)) for n in (5,4,3)]
+        self.days=[dict(day=d,orderSource='交易日报',gaps=['缺订单报表']) for d in dates]
+        query=f'page=home&from={dates[0]}&to={dates[-1]}'
+        info=self.page.locator('#info')
+        self.open(query+'&shop='+self.a)
+        self.assertIn(f'{dates[0]} 至 {dates[-1]} 共 3 天',info.inner_text())
+        self.assertNotIn('个店铺日',info.inner_text())
+        self.days[1]['orderSource']='订单明细'
+        self.open(query+'&shop='+self.a)
+        self.assertIn('2 天',info.inner_text())
+        self.assertNotIn(' 至 ',info.inner_text())
+        self.open(query)
+        self.assertIn('4 条店铺日报',info.inner_text())
+
     def test_payment_difference_resolved_single_and_mixed_stores(self):
         p=self.page
         p.set_viewport_size({'width':390,'height':850})
@@ -797,6 +979,46 @@ class DeskBrowser(unittest.TestCase):
         p.locator('#showPayments').click()
         self.assertIn('退款金额待核',panel.inner_text())
         self.assertEqual(panel.locator('a').count(),4)
+
+    def test_missing_costs_and_only_unshipped_sales_do_not_imply_a_period_loss(self):
+        today=dt.datetime.now(ledger.TZ).date()
+        days=[str(today-dt.timedelta(days=n)) for n in (3,2,1)]
+        self.days=[
+            dict(day=days[0],detailOrders=0,income=0,cost=0,spend=45,refund=300,fee=5,other=0,
+                 profit=-350,profitConfirmed=True,gaps=[]),
+            dict(day=days[1],detailOrders=2,income=600,cost=0,spend=50,refund=500,fee=0,other=100,
+                 profit=-50,profitConfirmed=True,gaps=[],exemptOrders=2),
+            dict(day=days[2],detailOrders=4,income=1400,cost=None,spend=100,refund=0,fee=0,other=0,
+                 profit=None,profitConfirmed=False,gaps=['SKU 成本或件数待核'],missingCostOrders=4)]
+        p=self.page
+        url=f'shop={self.a}&from={days[0]}&to={days[-1]}'
+        for width in (1366,390):
+            p.set_viewport_size({'width':width,'height':850})
+            self.open(url)
+            card=p.locator('[data-metric=profit]').first
+            self.assertIn('区间经营利润',card.inner_text())
+            self.assertEqual(card.locator('strong').inner_text(),'待补成本')
+            self.assertIn('4 单缺成本',card.inner_text())
+            self.assertNotIn('4.00',card.inner_text())
+            self.assertFalse(p.locator('#openDifferences').count())
+            review=p.locator('#profitReview')
+            self.assertIn('已核 2 天净收支 −¥4.00',review.inner_text())
+            self.assertIn('1 天无成交',review.inner_text())
+            self.assertIn('2 单，均在发货前全额退款',review.inner_text())
+            self.assertEqual(review.locator('[data-go=costs]').get_attribute('data-tab'),'missing')
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
+        card.click()
+        p.wait_for_url('**page=profit**')
+        self.assertIn('已核日期收支拆解',p.locator('#view').inner_text())
+        self.assertIn('待补成本',card.inner_text())
+        self.days[2].update(cost=500,profit=800,profitConfirmed=True,gaps=[],missingCostOrders=0)
+        self.open(url)
+        self.assertEqual(card.locator('strong').inner_text(),'¥4.00')
+        self.assertNotIn('净收支',review.inner_text())
+        self.assertNotIn('待补成本',card.inner_text())
+        self.open(f'shop={self.a}&from={days[0]}&to={days[1]}')
+        self.assertIn('−¥4.00',card.inner_text())
+        self.assertNotIn('待补成本',card.inner_text())
 
     def test_confirmed_profit_subtotal_excludes_estimates_and_unverified_days(self):
         p=self.page

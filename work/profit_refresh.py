@@ -8,55 +8,23 @@ from profit_collect import DATA,CM,connect_shop
 from profit_import import read_order_report
 from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
 from contextlib import closing
-
-def all_orders_response(response):
-    address=urlsplit(response.url)
-    if address.scheme!='https' or address.hostname!='mms.pinduoduo.com' or not address.path.endswith('/recentOrderList'):
-        return False
-    try:
-        query=response.request.post_data_json
-    except (TypeError,ValueError):
-        return False
-    return (isinstance(query,dict) and str(query.get('orderType'))=='0'
-            and str(query.get('afterSaleType',0))=='0')
+from order_page import (all_orders_response, whole_store, query_orders, open_order_list,
+                        prepare_control, all_order_filters, READ_STEPS)
 
 
-def whole_store(query):
-    """Only the default all-order search can back a compact export dialog."""
-    fixed={'orderType':0,'afterSaleType':0,'remarkStatus':-1,'urgeShippingStatus':-1,
-           'hideRegionBlackDelayShipping':False,'pageNumber':1}
-    if any(query.get(k)!=v for k,v in fixed.items()):return False
-    metadata={'groupStartTime','groupEndTime','pageSize','anti_content','antiContent'}
-    return all(k in fixed or k in metadata or v in ('',None,[]) for k,v in query.items())
+def check_window(start,end,now):
+    """Reject short, stale or reversed periods before consuming an export slot."""
+    if not 90<=(end.date()-start.date()).days<=93:
+        raise ValueError('全店订单导出未覆盖近三个月')
+    if not -60 <= (now-end).total_seconds() <= 1200:
+        raise ValueError('官方报表已过期，未覆盖历史数据')
 
 
 def full_form(form,requested,confirmed=False):
-    if not (re.search(r'订单状态\s*全部\s*售后状态\s*全部',form) and
-            all(x.strftime('%Y-%m-%d %H:%M') in form for x in requested)):return False
-    labels=('订单编号','商品ID')
     # Some merchant variants omit blank filters. The downloaded report must
     # still show both filters explicitly as 全部, and match the list count.
-    if confirmed and not any(k in form for k in labels):return True
-    return all(re.search(k+r'\s*(?:--|全部)(?=\s|$)',form) for k in labels)
-
-
-def query_orders(page,scope=None):
-    # Some stores open with this tab active. Selecting it again emits no request.
-    # Initial page load can also return several different counts for the same period.
-    page.get_by_text('全部订单(近3个月)',exact=True).last.click(timeout=12000)
-    page.wait_for_timeout(1200)
-    with page.expect_response(all_orders_response,timeout=25000) as pending:
-        page.get_by_role('button',name='查询',exact=True).click(timeout=7000)
-    response=pending.value
-    if not response.ok:raise ValueError('全店订单列表请求未成功')
-    query=response.request.post_data_json
-    if scope is not None:scope['whole']=whole_store(query)
-    expected=response.json()['result']['totalItemNum']
-    if type(expected) is not int or expected<0:raise ValueError('全店笔数不符')
-    def when(value):
-        if type(value) is not int or value<=0:raise ValueError('缺少订单查询日期')
-        return dt.datetime.fromtimestamp(value/1000 if value>10**12 else value,TZ).replace(second=0,microsecond=0)
-    return expected,(when(query['groupStartTime']),when(query['groupEndTime']))
+    return (all(x.strftime('%Y-%m-%d %H:%M') in form for x in requested)
+            and all_order_filters(form,dialog=True,compact=confirmed))
 
 
 def report_range(text, now, requested=None):
@@ -64,18 +32,16 @@ def report_range(text, now, requested=None):
     stamp = r'(\d{4}-\d\d-\d\d \d\d:\d\d)'
     generated = re.search(r'生成报表时间[：:]\s*'+stamp, text)
     window = re.search(r'拼单成功时间\s*'+stamp+r'\s*到\s*'+stamp,text)
-    if (not generated or not window or text.count('生成报表时间')!=1 or text.count('拼单成功时间')!=1
-            or not re.search(r'订单状态\s*全部\s*售后状态\s*全部',text)):
+    if not generated or not window or text.count('生成报表时间')!=1 or text.count('拼单成功时间')!=1:
         raise ValueError('未确认本次订单报表的生成时间、日期或全店范围')
-    if any(not re.search(label+r'\s*全部',text) for label in ('商品ID','订单编号')):
+    if not all_order_filters(text):
         raise ValueError('订单导出存在额外筛选')
     created = dt.datetime.fromisoformat(generated[1]).replace(tzinfo=TZ)
     start,end = (dt.datetime.fromisoformat(x).replace(tzinfo=TZ) for x in window.groups())
     if requested is not None and (start,end)!=requested:
         raise ValueError('订单导出和查询范围不一致')
-    if not 90<=(end.date()-start.date()).days<=93:
-        raise ValueError('全店订单导出未覆盖近三个月')
-    if not -60 <= (now-created).total_seconds() <= 900 or not -60 <= (now-end).total_seconds() <= 1200:
+    check_window(start,end,now)
+    if created<end or not -60 <= (now-created).total_seconds() <= 900:
         raise ValueError('官方报表已过期，未覆盖历史数据')
     lo,hi = start.date()+dt.timedelta(days=1),end.date()-dt.timedelta(days=1)
     if lo>hi:
@@ -95,9 +61,10 @@ def refresh():
   # Do not retry a failed browser import while recording the original error.
   timeout=getattr(sys.modules.get('playwright.sync_api'),'TimeoutError',())
   state='超时' if isinstance(exc,timeout) else '未通过'
-  mark(DATA,mid,'order_export','error',f'官方订单报表：{step[0]}{state}。')
+  status='read_timeout' if state=='超时' and step[0] in READ_STEPS else 'error'
+  mark(DATA,mid,'order_export',status,f"官方订单报表：{''.join(step[1:])}{step[0]}{state}。")
   raise
- mark(DATA,mid,'order_export','ok','')
+ mark(DATA,mid,'order_export','ok',''.join(step[1:]))
 
 
 def _refresh(shop,step):
@@ -134,21 +101,19 @@ def _refresh(shop,step):
     c.send('Browser.setDownloadBehavior',{'behavior':'default'})
     c.detach()
   try:
-   step[0]='加载近三个月订单列表'
-   o=new('/orders/list')
-   o.get_by_text('全部订单(近3个月)',exact=True).last.wait_for(timeout=20000)
-   o.wait_for_timeout(1800)
-   notice=o.locator('[data-testid="beast-core-modal"]:visible [data-testid*="close"]:visible')
-   if notice.count()==1: notice.first.click(timeout=3000)
-   step[0]='核对全店订单列表笔数'
-   scope={}
-   expected,requested=query_orders(o,scope)
+   o,expected,requested,whole=open_order_list(ctx,identity,step)
+   pages.append(o)
+   step[0]='核验全店查询范围'
+   if not whole:raise ValueError('全店订单列表筛选条件未确认')
+   check_window(*requested,dt.datetime.now(TZ))
    step[0]='打开批量导出并核验全店范围'
-   click(o,'批量导出')
+   export=o.get_by_text('批量导出',exact=True).filter(visible=True)
+   prepare_control(o,export,step)
+   export.click(timeout=12000)
    o.get_by_text('批量导出订单',exact=True).wait_for()
    o.wait_for_timeout(750)
    form=o.locator('body').inner_text().split('批量导出订单')[-1]
-   if not full_form(form,requested,scope.get('whole',False)):
+   if not full_form(form,requested,whole):
     raise ValueError('请核对订单报表是否为全部状态')
    tip=o.get_by_text('我知道了',exact=True).last
    if tip.is_visible():tip.click()
@@ -187,8 +152,14 @@ def _refresh(shop,step):
    step[0]='复核店铺身份'
    identity()
    step[0]='核对订单总量与历史覆盖'
-   from order_windows import outside_count
-   if outside_count(DATA,int(mid),orders,lo,hi,expected):return
+   from order_windows import outside_count,missing_coverage
+   def verify_import():
+    step[0]='回读近三个月订单、支付与销售记录'
+    if missing_coverage(DATA,int(mid),dt.datetime.now(TZ).date()):
+     raise ValueError('完整自然日覆盖或逐单记录不全，下轮补采')
+   if outside_count(DATA,int(mid),orders,lo,hi,expected):
+    verify_import()
+    return
    from ledger_import import order_snapshot
    step[0]='核对并保存订单商品行、实收和支付证据'
    try:
@@ -202,6 +173,7 @@ def _refresh(shop,step):
     mark(DATA,int(mid),'payment_export','ok','')
    else:
     mark(DATA,int(mid),'payment_export','unavailable','未取得完整支付字段，下轮补采支付与成交证据。')
+   verify_import()
   finally:
    for p in reversed(pages):
     try:p.close()

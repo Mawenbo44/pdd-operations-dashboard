@@ -58,6 +58,9 @@ class OrderExport(unittest.TestCase):
         for change in (dict(goodsId='x'),dict(mobile='x'),dict(remarkStatus=1),dict(orderType=3)):
             self.assertFalse(full_form(form,dates,whole_store({**req,**change})))
         self.assertFalse(full_form(form+'\n商品ID 42',dates,True))
+        self.assertFalse(full_form(form+'退款',dates,True))
+        self.assertFalse(full_form(form+' 订单状态 已取消',dates,True))
+        self.assertFalse(full_form(form+' 商品ID -- 订单编号 -- 商品ID 42',dates,True))
         self.assertFalse(full_form(form.replace('12-15','12-14'),dates,True))
         self.assertTrue(full_form(form+'\n商品ID --\n订单编号 全部',dates))
 

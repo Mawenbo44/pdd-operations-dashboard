@@ -31,10 +31,10 @@ def money(row,field):
     return cash(value) if value and value not in ('-','--') else None
 
 
-def prepare_parts(mid, rows):
+def prepare_parts(mid, rows, *, observed_at=None):
     from profit_import import check_trade_date, verify_mall
     groups=defaultdict(list)
-    now=stamp()
+    now=observed_at or stamp()
     for row in rows:
         verify_mall(row, mid)
         sn=row['订单号'].strip()
@@ -75,7 +75,7 @@ def part_conflicts(db, mid, groups, scope, *, sealed=True):
     return issues
 
 
-def write_parts(db, mid, groups, scope):
+def write_parts(db, mid, groups, scope, *, observed_at=None):
     counts = dict.fromkeys(scope, 0)
     for sn, lines in groups.items():
         old = db.execute('select status from parts where mid=? and sn=? limit 1', (mid, sn)).fetchone()
@@ -86,7 +86,7 @@ def write_parts(db, mid, groups, scope):
         db.executemany('insert into parts values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', lines)
         if lines[0][3] in counts:
             counts[lines[0][3]] += len(lines)
-    record(db, mid, 'orders', counts)
+    record(db, mid, 'orders', counts, observed_at=observed_at)
 
 
 def parts(db, mid, rows, lo, hi):

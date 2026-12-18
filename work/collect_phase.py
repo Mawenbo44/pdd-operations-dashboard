@@ -62,6 +62,7 @@ def run(*, discounts_only=False):
                 ledger.mark(folder,mid,'order_discounts','error','优惠查询中断，保留已核实记录。')
                 return 1
             return 0
+        archive_due=None
         for source,label,collect in (
             ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
             ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
@@ -70,16 +71,21 @@ def run(*, discounts_only=False):
             ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
             ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
             ('trade_display','交易日报空值复核',lambda:trade_display.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
-            ('archive_sku','历史订单规格',lambda:archived_orders.collect(folder,cdp,mid,port,first)),
+            ('archive_sku','历史订单规格及跨期回款',lambda:archived_orders.collect(folder,cdp,mid,port,first)),
             ('receivables','待核回款订单',lambda:receivable_check.collect(folder,cdp,mid,first)),
             ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
             ('ad_products','推广商品分天报表',lambda:promotion_goods.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1)))):
             try:
                 resolve_mall_id(cdp,[],mid)
-                collect()
-                ledger.mark(folder,mid,source,'ok','')
+                status=collect()
+                if status=='waiting' and source in ('trade_display','traffic'):
+                    ledger.mark(folder,mid,source,'waiting','昨日'+label+'待发布，保留已有数据。')
+                else:ledger.mark(folder,mid,source,'ok','')
             except ledger.CashDenied:
                 denied=True  # Preserve initial timestamp for the cooldown.
+            except archived_orders.ExportCooling as wait:
+                archive_due=wait.until
+                ledger.mark(folder,mid,source,'waiting',str(wait))
             except Exception:
                 failed=True
                 ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
@@ -110,6 +116,18 @@ def run(*, discounts_only=False):
             launch_monitor.collect(folder,mid)
         except Exception:
             ledger.mark(folder,mid,'buyer_monitor','error','买家端未核验成功，保留上次结果。')
+        # Use time already spent on other business sources. Never sleep on the
+        # shop lock or generate another file after an uncertain submission.
+        if archive_due and dt.datetime.now(ledger.TZ)>=archive_due:
+            try:
+                resolve_mall_id(cdp,[],mid)
+                archived_orders.collect(folder,cdp,mid,port,first)
+                ledger.mark(folder,mid,'archive_sku','ok','')
+            except archived_orders.ExportCooling as wait:
+                ledger.mark(folder,mid,'archive_sku','waiting',str(wait))
+            except Exception:
+                failed=True
+                ledger.mark(folder,mid,'archive_sku','error','历史订单规格未采全，保留已有记录，下轮补采。')
     finally:
         cdp.close()
     if failed:return 1

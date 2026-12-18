@@ -279,7 +279,10 @@ def read_detail(page, sn):
     from urllib.parse import parse_qs, urlsplit
     if not sn or not re.fullmatch(r'[0-9]+(?:-[0-9]+)*',sn):
         raise ValueError('订单编号异常')
-    page.get_by_placeholder('请输入完整订单编号').first.fill(sn,timeout=5000)
+    from order_page import prepare_control
+    field=page.get_by_placeholder('请输入完整订单编号').filter(visible=True)
+    prepare_control(page,field)
+    field.fill(sn,timeout=5000)
     page.get_by_text('查询',exact=True).first.click(timeout=5000)
     page.wait_for_timeout(1500)
     if not _mentions_order(page.locator('body').inner_text(),sn):

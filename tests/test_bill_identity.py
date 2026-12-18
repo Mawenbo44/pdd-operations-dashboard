@@ -66,6 +66,31 @@ class BillIdentityTests(unittest.TestCase):
         self.assertEqual(saved[0][2:8],tuple(row))
         self.assertEqual(json.loads(saved[0][-1])['platformBillId'],'one')
 
+    def test_failed_withdrawal_return_is_one_orderless_credit_never_income(self):
+        import cash_rules
+        day=str(self.d)
+        exported=[day,'',201,'提现','提现','提现-提现申请']
+        live=[*exported[:4],'提现失败返还',exported[-1]]
+        self.seed('导出-2',exported,self.export)
+        def conflicts(values):
+            return ledger.bill_conflicts(list(self.db.execute('select * from bills')),values,{day})
+        self.assertEqual(conflicts({'a':live}),set())
+        self.assertEqual(conflicts({'a':live,'b':live}),{day})
+        for posting in (exported,live):
+            self.assertEqual(cash_rules.classify(*posting[1:]),cash_rules.TRANSFER)
+        for ix,value in ((1,'order'),(2,-201),(2,202),(3,'转账'),(4,'提现待处理'),(5,'提现')):
+            changed=live.copy()
+            changed[ix]=value
+            self.assertEqual(conflicts({'a':changed}),{day})
+            self.reject({'a':changed})
+            if ix!=2 or value<0:self.assertEqual(cash_rules.classify(*changed[1:]).leg,'unknown')
+        self.reject({'a':live},{'a':{'createdAt':self.at-1}})
+        self.save({'a':live})
+        self.save({'a':live})
+        self.assertEqual(conflicts({'a':live}),set())
+        self.assertEqual(conflicts({'b':live}),{day})
+        self.assertEqual(len(self.snapshot()[0]),1)
+
     def test_small_after_sale_payout_is_one_signed_order_payment(self):
         row=[str(self.d),'order',-250,'其他','其他','售后费用-小额打款']
         live=row.copy()

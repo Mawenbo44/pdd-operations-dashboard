@@ -9,27 +9,38 @@ import account_manager
 import business_ledger as ledger
 
 
+def trade_ready(folder,mid,day):
+    """A coverage marker alone cannot establish that a closed payload still exists."""
+    import detail_store,trade_proof
+    with closing(sqlite3.connect((Path(folder)/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        db.execute('begin')
+        if not detail_store.pending_days(db,mid,'daily',day,day,0,gaps_only=True):return True
+        return bool(trade_proof.lookup(db,folder,mid).get(str(day),{}).get('complete'))
+
+
 def due(folder,mid,day):
     """Return independent needs for trade, shop traffic and the rolling product report."""
-    import trade_proof
+    import traffic
     folder=Path(folder)
     name=str(day)
     try:
-        with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
-            entry=db.execute("""select status,row_count,datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')
-                from detail_coverage where mall_id=? and kind='daily' and day=?""",(mid,name)).fetchone()
-            trade=not (entry and entry[1]==1 and entry[2] and (entry[0]=='complete' or
-                trade_proof.lookup(db,folder,mid).get(name,{}).get('complete')))
+        trade=not trade_ready(folder,mid,day)
+    except (OSError,sqlite3.Error,ValueError):
+        trade=True
+    shop=goods=True
+    try:
         with closing(ledger.connect(folder,True)) as db:
-            shop=not db.execute("""select 1 from traffic t join source_days d using(mid,day)
-                where t.mid=? and t.day=? and t.gid='' and d.source='traffic' and d.status='complete'
-                and datetime(d.stamp,'+8 hours')>=datetime(d.day,'+27 hours')
-                and t.pv>=t.uv and t.uv>=0 and (t.uv>0 or not exists
-                (select 1 from parts p where p.mid=t.mid and p.day=t.day))""",(mid,name)).fetchone()
-            goods=not db.execute("""select 1 from source_state where mid=? and source='product_traffic'
-                and status='ok' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')""",(mid,name)).fetchone()
-        return trade,shop,goods
-    except (OSError,sqlite3.Error,ValueError):return True,True,True
+            db.execute('begin')
+            shop=name not in traffic.verified_shop_flow(db,mid,day,day)
+            if db.execute("""select 1 from source_state where mid=? and source='product_traffic'
+                    and status='ok' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')
+                    and datetime(stamp)<=datetime(?)""",(mid,name,ledger.stamp())).fetchone():
+                expected=set(traffic.catalog(folder,mid))
+                goods=bool(expected-traffic.verified_products(db,mid,day))
+    except (OSError,sqlite3.Error,ValueError):
+        # Keep independent decisions for a missing catalog and a valid shop report.
+        goods=True
+    return trade,shop,goods
 
 
 def run():
@@ -69,24 +80,31 @@ def run():
         if trade or shopflow or goods:
             try:
                 resolve_mall_id(cdp,[],mid)
-                traffic.collect(folder,cdp,mid,retry=True,only_shop=not goods)
-                ledger.mark(folder,mid,'traffic','ok','')
+                result=traffic.collect(folder,cdp,mid,retry=True,only_shop=not goods)
+                if result=='waiting':
+                    ledger.mark(folder,mid,'traffic','waiting','昨日已有支付，访客数仍为零，等待平台更新。')
+                else:ledger.mark(folder,mid,'traffic','ok','')
             except Exception:
                 ledger.mark(folder,mid,'traffic','error','流量尚未核实，等待下次复查。')
                 failed=True
         if trade:
             try:
                 resolve_mall_id(cdp,[],mid)
-                trade_display.collect(folder,cdp,mid,port,day,day)
-                ledger.mark(folder,mid,'trade_display','ok','')
+                result=trade_display.collect(folder,cdp,mid,port,day,day)
+                if result=='waiting':
+                    ledger.mark(folder,mid,'trade_display','waiting','昨日已有支付，日报暂未披露。')
+                else:ledger.mark(folder,mid,'trade_display','ok','')
             except Exception:
                 ledger.mark(folder,mid,'trade_display','error','昨日交易日报尚未核实。')
                 failed=True
         pending=due(folder,mid,day)
-        if not failed and pending==(False,False,True):
+        if not failed and any(pending):
             with closing(ledger.connect(folder,True)) as db:
-                if db.execute("""select 1 from source_state where mid=? and source='product_traffic'
-                        and status='waiting'""",(mid,)).fetchone():
+                waiting={r[0] for r in db.execute("""select source from source_state
+                        where mid=? and status='waiting' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')""",
+                        (mid,str(day)))}
+                if all(not needed or source in waiting for needed,source in
+                       zip(pending,('trade_display','traffic','product_traffic'))):
                     return 3
         return int(failed or any(pending))
     finally:cdp.close()

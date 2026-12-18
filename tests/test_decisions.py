@@ -140,6 +140,27 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('缺扣账依据 1',cards[11]['evidence'])
         self.assertEqual(cards[8]['status'],'样本不足')
 
+    def test_partial_refund_reduces_receivable_but_is_not_a_missing_or_paid_debit(self):
+        from refund_links import ACCRUAL_NOTE
+        claim=self.tabs['returns']['rows'][-1]
+        d,ref,sn=claim[:3]
+        claim[1]='only'
+        claim[6:8]=[None,None]
+        claim.extend([1,None,ACCRUAL_NOTE,d,d,0])
+        day=self.data['days'][-1]
+        day.update(debited=0,refundCoupon=0,receivableRefund=claim[5])
+        def review(offset):
+            result=dec.analyze(self.data,self.tabs,self.items,self.stock,offsets={'only':(sn,offset)})
+            return next(c for c in result['cards'] if c['id']==11)
+        card=review(claim[5])
+        self.assertNotEqual(card['status'],'待核')
+        self.assertIn('冲减应收 ¥1,180.00',card['fact'])
+        self.assertIn('缺扣账依据 0 笔',card['evidence'])
+        self.assertIn('退券待核 0 笔',card['evidence'])
+        self.assertEqual(review(claim[5]+1)['status'],'待核')
+        day['receivableRefund']-=1
+        self.assertEqual(review(claim[5])['status'],'待核')
+
     def test_coupon_completeness_and_claim_count_not_order_count(self):
         claims=self.tabs['returns']['rows']
         claims[-1][5:8]=[117500,117000,500]

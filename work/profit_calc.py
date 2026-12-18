@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from profit_store import cash
-from payment_reconciliation import matches as payment_matches
+from payment_reconciliation import accounting_matches as payment_matches
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 
@@ -146,7 +146,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     explained=bool(payment and day<today and not (inc or {}).get('unknown') and inc.get('paymentVerified') is True
                    and valid_coverage(coverage.get(('daily',day)),1) and imported('orders')
                    and len(orders)==len(sales) and all(orders) and raw.get('stateDate',day)==day
-                   and payment_matches(payment,paid_orders,yuan(raw.get('payOrdrAmt')),len(orders),income))
+                   and payment_matches(payment,paid_orders,yuan(raw.get('payOrdrAmt')),len(orders),income,day))
     if payment and not explained:gaps.append('支付与成交凭据待核')
     if not sales and (not imported('orders') or (paid_orders != 0 and not explained)):
         income = cost = None

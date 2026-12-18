@@ -1,11 +1,11 @@
 """One release decision per shop and Beijing business day. All values are integer fen."""
-from payment_reconciliation import matches
+from payment_reconciliation import matches,settled_matches
 
-VERSION='pdd-daily-v2'
+VERSION='pdd-daily-v3'
 
 # The labels, routes and explanations are shared by the workbench and archive.
 _DOMAINS={
-    'payment':('支付','sales','payments','按支付日核对买家实付和平台优惠。商家营销优惠逐单核对，支付差额不计入利润。'),
+    'payment':('支付','sales','payments','按支付日核对买家实付和平台优惠。商家营销优惠逐单核对。同日成交另可逐单核实买家回款和券入账，按实收核算。'),
     'deal':('成交','funds','orderchecks','按成团日计算商家实收。跨日成团归成交日，未成团退款不计收入或售后损失。'),
     'refund':('退款','returns','exceptions','按退款成功日扣本金。符合条件的部分退款先冲减应收，实际扣款后不重复扣减。'),
     'cash':('资金','funds','cash','回款和充值不增加利润。退券、补偿和服务费按入账日计算，申诉补回及独立补贴按方向冲抵。'),
@@ -53,6 +53,11 @@ def _paid(row,p):
             or p['amountDelta']!=net-paid or p['orderDelta']!=0):
         return False
     receipt=dict(p,dealOrders=row['detailOrders'],dealIncome=row['income'],paymentVerified=True,dealVerified=True)
+    if 'settledReceipts' in p or p.get('settlementVerified'):
+        receipt['paymentVerified']=False
+        return (type(p.get('receiptDelta')) is int and p['receiptDelta']==0
+                and row['available'].get('dealEvidence') is True
+                and settled_matches(receipt,count,paid,row['detailOrders'],row['income'],row['day']))
     for field in ('pending','other','missingPayment'):
         receipt.setdefault(field,0)
     if 'remainingDelta' in p or p.get('marketingDiscount') or p['amountDelta']:
@@ -94,7 +99,7 @@ def _stops(row,reason):
         if text and text not in notes:notes.append(text)
     if not a.get('trade'):
         add('payment','collect','平台交易日报尚未完整核实')
-    elif not p.get('verified') and (p.get('checked') or p.get('orderDelta') or p.get('amountDelta')
+    elif not (p.get('verified') or p.get('settlementVerified')) and (p.get('checked') or p.get('orderDelta') or p.get('amountDelta')
                                     or '支付与成交凭据待核' in row.get('gaps',())):
         if p.get('verification')=='platform':mode='platform'
         elif p.get('verification')=='conflict':mode='conflict'
@@ -159,6 +164,7 @@ def certify(row,today):
             if precise:reason=reason.replace('支付与成交凭据待核',precise)
     p=row.get('payment') or {}
     basis=('discount' if p.get('marketingDiscount') else 'direct') if p.get('verified') else (
+        'settlement' if p.get('settlementVerified') and _paid(row,p) else
         'legacy' if reason is None else 'unverified')
     state='verified' if reason is None else 'open' if row['day']>=today else 'blocked'
     row.update(profitConfirmed=reason is None,profitPendingReason=reason,

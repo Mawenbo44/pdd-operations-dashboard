@@ -92,7 +92,11 @@ class Operations(unittest.TestCase):
 
     def test_repair_rechecks_delayed_report(self):
         self.store(self.folder/'pdd.db',"""create table detail_coverage(mall_id,day,kind,status,row_count,updated_at);
-            insert into detail_coverage values(123,'2026-12-12','daily','complete',1,'2026-12-12T21:01:00+00:00');""")
+            insert into detail_coverage values(123,'2026-12-12','daily','complete',1,'2026-12-12T21:01:00+00:00');
+            alter table detail_daily add state_date;
+            alter table detail_daily add payload;
+            update detail_daily set state_date='2026-12-12',
+             payload='{"stateDate":"2026-12-12","payOrdrCnt":1,"payOrdrAmt":1,"sucRfOrdrCnt1d":0,"sucRfOrdrAmt1d":0}';""")
         with patch.object(server.account_manager,'get',return_value={'mall':'123'}):
             self.assertFalse(server.needs_trade_refresh(self.folder,dt.date(2026,12,13)))
             self.assertTrue(server.needs_trade_refresh(self.folder,dt.date(2026,12,14)))

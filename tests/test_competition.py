@@ -54,7 +54,7 @@ class MenuTests(unittest.TestCase):
 
     def test_all_existing_merchant_entry_points_and_direct_hosts(self):
         for label, expected in [('推广账户', ADS), ('推广报表', ADS), ('对账中心', CASH),
-                                ('资金中心', CASH), ('保证金', CASH), ('订单查询', HOME),
+                                ('资金中心', CASH), ('保证金', CASH),
                                 ('交易数据', HOME), ('资金限制', HOME), ('机会商品', HOME)]:
             with self.subTest(label=label):
                 target = expected+'/target'

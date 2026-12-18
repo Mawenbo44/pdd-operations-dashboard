@@ -101,7 +101,10 @@ def details(days,tables,today,products):
         if d>=today:continue
         a=day['available']
         p=day.get('payment') or {}
-        if not p.get('verified'):
+        if p.get('settlementVerified') and day.get('accounting',{}).get('paymentBasis')=='settlement':
+            add(d,'支付','已核实',p['reason'],f"订单与回款差额 {money(p['receiptDelta'])}",
+                f"日报 {money(p['reportedAmount'])}，支付明细 {money(p['paidAmount'])}。按已核实收核算。")
+        elif not p.get('verified'):
             if p.get('amountDelta') is not None and p.get('orderDelta') is not None:
                 msg=(f"支付日订单 {p['paidOrders']} 笔，实付加平台优惠 {money(p['paidAmount'])}。"
                      f"日报 {p['reportedOrders']} 笔，{money(p['reportedAmount'])}。")
@@ -110,7 +113,7 @@ def details(days,tables,today,products):
                 elif not p['orderDelta'] and not p['amountDelta']:
                     msg+=p.get('reason','')
                 add(d,'支付','待核',msg,f"明细减日报 {money(p['amountDelta'])}，{p['orderDelta']:+d} 笔",
-                    '核实支付时间、平台优惠和成交状态。差额不作收入或损失。')
+                    '系统将复查支付时间、平台优惠和成交状态。差额不作收入或损失。')
             else:
                 add(d,'支付','缺资料',p.get('reason') or '日报或支付订单未齐。','待核',
                     '等待日报更新并补采含支付时间的订单报表。')
@@ -125,7 +128,7 @@ def details(days,tables,today,products):
             conflict=a.get('dealConflict')
             add(d,'成交','待核' if conflict else '缺资料',
                 '成交订单、商品规格、件数或逐单实收冲突。' if conflict else '缺少已核成交明细。','实收待核',
-                '重取成交报表，按订单号核实。不要用回款日替代成交日。')
+                '系统在补采后按订单号核实，收入按成交日归属。')
         if not a.get('bills'):
             add(d,'账单','缺资料','资金流水尚未完整核验。','待核','补采当日资金，等待整日账单核齐。')
         group=claims[d]
@@ -154,7 +157,7 @@ def details(days,tables,today,products):
                 notes=list(day.get('gaps',()))+day.get('audit','').split('；')
                 msg+=next((t for t in notes if '退款' in t or '售后' in t),'核对申请日、成功日及资金覆盖。')
             add(d,'退款','待核' if group or a.get('unmatchedRefundPosting') else '缺资料',msg,'实际承担待核',
-                '按原订单查成功售后、回款、退款和退券。未核部分不当零，也不按成功金额推定扣款。')
+                '系统按原单复核成功售后、回款、退款和退券。未核部分不当零，也不按成功金额推定扣款。')
         ambiguous=sum(r[6] is not None and not r[20] for r in group)
         if ambiguous:
             add(d,'退款','按单已核' if a.get('debits') and a.get('refunds') else '待核','同单退款总额可核，扣款编号无法唯一分配到每笔售后。',f'{ambiguous} 笔',
@@ -177,12 +180,12 @@ def details(days,tables,today,products):
             for (direction,issue),values in groups.items():
                 amount=sum(values) if all(type(v) is int for v in values) else None
                 action=('对照平台服务订单或发票确认用途后归类。' if '服务消费' in issue
-                        else '按账务类型、项目、描述和收支方向逐笔复核，暂不计入利润。')
+                        else '系统按账务类型、项目、描述和收支方向逐笔复核，暂不计入利润。')
                 add(d,'费用','待核',f'账单有 {len(values)} 笔{direction}，{issue}。',money(amount),action)
         if day.get('adDelta') is None and AD_REVIEW_PENDING in (day.get('adStatus') or ''):
             add(d,'推广','待核',AD_REVIEW_PENDING+'。','等待复核','等待当日定时复核，暂不重复申请报表。')
         elif not a.get('ads') and day.get('adDelta') is None:
-            add(d,'推广','缺资料',day.get('adStatus') or '推广账户或分天报表待核。','差额待核','核对来源覆盖和最近采集时间。')
+            add(d,'推广','缺资料',day.get('adStatus') or '推广账户或分天报表待核。','差额待核','系统在下次同步时复查推广账户与分天报表。')
         elif day.get('adDelta') not in (None,0):
             add(d,'推广','待核','推广账户与分天报表未核平。',money(day.get('adDelta')),'补采账户流水和分天报表。')
         elif day.get('unassigned'):

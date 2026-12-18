@@ -252,6 +252,17 @@ def reconcile(cases,bills,verified):
 
 
 ACCRUAL_NOTE='退款成功，已冲减应收，尚未见资金扣账'
+OPEN_DEBIT_NOTE='已见当日扣账，待日终确认'
+
+
+def verified_offset(row,offsets):
+    """Only project an accrual if both ledgers certified this exact unposted claim."""
+    if (not offsets or len(row)<18 or not row[1] or not row[2] or not row[16]
+            or row[10]!='退款成功' or row[14]!=ACCRUAL_NOTE
+            or row[6] is not None or row[7] is not None or type(row[17]) is not int or row[17]!=0
+            or type(row[5]) is not int or row[5]<=0):
+        return None
+    return row[5] if offsets.get(row[1])==(row[2],row[5]) else None
 
 
 def successful_claims(source, mid, *, attached=False):

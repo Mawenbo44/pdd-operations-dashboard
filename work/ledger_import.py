@@ -97,7 +97,10 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     if covered is not None:
         scope.intersection_update(covered)
     profit_import.check_scope(mid, rows, lo, hi)
-    groups = evidence.prepare_parts(mid, rows)
+    # Large files can take several seconds to validate. Both projections of a
+    # single accepted file must keep the same observation time across a tick.
+    observed = ledger.stamp()
+    groups = evidence.prepare_parts(mid, rows, observed_at=observed)
     multi = {sn for sn, lines in groups.items() if len(lines) > 1}
     singles = [row for row in rows if row['订单号'].strip() not in multi]
     sales = profit_import.sale_rows(singles, mid)
@@ -145,10 +148,10 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
             payment_rows.pop(sn, None)
         import_conflicts.update(db, mid, 'orders', sales, issues)
         complete = scope - import_conflicts.pending_days(db, mid, 'orders')
-        evidence.write_parts(db, mid, groups, complete)
+        evidence.write_parts(db, mid, groups, complete, observed_at=observed)
         profit_import.write_sales(db, sales)
         if payments:
-            payment_evidence.write(db, mid, payment_rows, complete, terms)
+            payment_evidence.write(db, mid, payment_rows, complete, terms, observed_at=observed)
         counts = dict.fromkeys(complete, 0)
         for row in sales.values():
             if row[6] in counts:

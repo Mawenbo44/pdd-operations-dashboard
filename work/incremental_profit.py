@@ -8,7 +8,7 @@ from pathlib import Path
 
 from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
 from profit_store import has_table
-from payment_reconciliation import matches as payment_matches
+from payment_reconciliation import accounting_matches as payment_matches
 from source_identity import matches_mall
 
 def midnight(day):
@@ -233,7 +233,7 @@ def summarize(cache, db, *, pending_orders=None):
     while day <= end:
         days[str(day)] = dict(day=str(day), estimated=True, income=0, orders=0, refund=0, refunds=0,
                               spend=None, fee=0, other=0, cash=0, appeal=0, exact=0, matched=0,
-                              matchedAmount=0, cost=0, omit=False, unknown=False, unclassified=False,
+                              matchedAmount=0, cost=0, missingCostOrders=0, omit=False, unknown=False, unclassified=False,
                               refundGap=False, refund_coupon=0, subsidy=0, subsidy_return=0, experience_fee=0, unpriced=[], gaps=[])
         day += dt.timedelta(days=1)
     from aftercare import no_fulfilment
@@ -335,7 +335,8 @@ def summarize(cache, db, *, pending_orders=None):
     for bid,(date, sn, amount, kind, detail, desc) in cache['bills'].items():
         if date not in days:continue  # Older postings still participate in refund matching above.
         d = days[date]
-        rule=classify(sn,amount,kind,detail,desc,service=cache.get('service_decisions',{}).get(bid))
+        rule=classify(sn,amount,kind,detail,desc,service=cache.get('service_decisions',{}).get(bid),
+                      split_verified=bid in cache.get('split_expenses',()))
         leg=rule.leg
         if leg=='unknown':
             d['unclassified']=True
@@ -425,6 +426,8 @@ def summarize(cache, db, *, pending_orders=None):
         price = costs.resolve(sn,sku,date,qty)
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
+            if sku and price is None and type(qty) is int and qty>0:
+                d['missingCostOrders']+=1
             if sku and price is None and sku not in d['unpriced']:
                 d['unpriced'].append(sku)
         else:
@@ -543,7 +546,7 @@ def summarize(cache, db, *, pending_orders=None):
                 d['paymentVerified']=(date not in partial and raw.get('stateDate',date)==date
                                       and d['exact']==d['orders']
                                       and payment_matches(payment,count(raw.get('payOrdrCnt')),yuan(raw.get('payOrdrAmt')),
-                                                          d['orders'],d['income']))
+                                                          d['orders'],d['income'],date))
                 if not d['paymentVerified']:gaps.append('支付与成交凭据待核')
             claims=refund_claims[date]
             missing_claims=not claims and (yuan(raw.get('sucRfOrdrAmt1d')) or count(raw.get('sucRfOrdrCnt1d')))

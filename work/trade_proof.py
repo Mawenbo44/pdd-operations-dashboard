@@ -55,8 +55,8 @@ def derive(main,db,mid):
     required={'p_sale','p_loaded','p_ref','detail_daily','detail_coverage'}
     schema='mainshop' if db is main else 'main'
     if not required<={r[0] for r in main.execute(f"select name from {schema}.sqlite_master where type='table'")}:return {}
-    uv=dict(db.execute("""select t.day,t.uv from traffic t join source_days s on t.mid=s.mid and t.day=s.day
-        where t.mid=? and t.gid='' and t.pv>=t.uv and t.uv>=0 and s.source='traffic' and s.status='complete' and datetime(s.stamp,'+8 hours')>=datetime(t.day,'+27 hours')""",(mid,)))
+    from traffic import verified_shop_flow
+    uv={d:v for d,(v,_) in verified_shop_flow(db,mid,lo,hi).items()}
     loaded=list(main.execute("select kind,lo,hi from p_loaded where mid=? and rows>=0",(mid,)))
     def covered(kind,d):
         return any(k==kind and a<=d<=b for k,a,b in loaded)
