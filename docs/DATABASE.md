@@ -52,6 +52,8 @@
 
 查询入口见 `work/business_ledger.py`、`work/order_evidence.py`、`work/merchant_exports.py`、`work/traffic.py` 和 `work/fund_view.py`。一个订单可能关联多条商品行、多个售后和多笔入账。先分别汇总到同一粒度再连接，避免多对多连接放大金额。`p_sale.line` 与 `parts.line` 属于不同来源，不能只凭行号相等判定为同一行。
 
+未结售后复采沿用原退券金额时，`cases.coupon` 和 `profit_source` 中的 `returnCouponAmount` 保持一致，`cases.checked` 保留原凭据时间。退款成功日仍取本次结案日。已记录的退券金额冲突须由完整报表明确核实，单笔回查不能解除。无需表结构迁移。历史已丢失的金额需对照原始导出，按申请日补采并核对结案日及扣账日，不能将空值当作零回填。
+
 ## 手工核实与任务轨迹
 
 - `aftercare.db` 中 `review` 和 `service_review` 分别记录售后调整和待识别费用用途。按店铺及对应业务编号读取最新修订，保留撤销记录。两项复核都校验原始凭据签名和人工版本。

@@ -69,6 +69,31 @@ class CrossWindow(unittest.TestCase):
     def result(self, *rows):
         self.post.return_value = {'list': list(rows), 'total': len(rows)}
 
+    def test_pending_coupon_survives_lookup_without_coupon_field(self):
+        with closing(ledger.connect(self.folder)) as db:
+            pending = self.row(afterSalesTitle='处理中',returnCouponAmount=50)
+            order_evidence.cases(db,5,{'ref1':pending},self.opened,self.opened)
+        self.bill()
+        self.bill(bid='coupon',coupon=True,value=-50)
+        self.result(self.row(refundAmount=350,returnCouponAmount=None))
+        self.assertEqual(self.run_collect()['matched'],1)
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual(db.execute('select coupon from cases').fetchone()[0],50)
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertEqual(json.loads(db.execute('select data from profit_source').fetchone()[0])['returnCouponAmount'],50)
+
+    def test_pending_coupon_needs_matching_debit(self):
+        with closing(ledger.connect(self.folder)) as db:
+            pending = self.row(afterSalesTitle='处理中',returnCouponAmount=50)
+            order_evidence.cases(db,5,{'ref1':pending},self.opened,self.opened)
+        self.bill()
+        row = self.row()
+        del row['returnCouponAmount']
+        self.result(row)
+        self.assertEqual(self.run_collect()['matched'],0)
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual(tuple(db.execute('select day,coupon from cases').fetchone()),(None,50))
+
     def test_recovered_transaction_preserves_evidence_and_original_dates(self):
         self.bill()
         self.bill(bid='coupon', coupon=True, value=-50)

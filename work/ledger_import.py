@@ -52,7 +52,8 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
     else:
         rows, counts = evidence.prepare_cases(mid, items, first, last)
     with transaction(folder, mid) as db:
-        issues = evidence.case_conflicts(db, mid, rows, counts)
+        disputed = evidence.disputed_coupons(db, mid, attached=True)
+        issues = evidence.case_conflicts(db, mid, rows, counts, disputed=disputed)
         # Old copies may contain a main-ledger row without matching evidence.
         for row in rows.values():
             old = db.execute('select sn,day,cents from p_ref where mid=? and ref=?', row[:2]).fetchone()
@@ -62,6 +63,10 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
         blocked = {issue.item for issue in issues}
         accepted = {k: r for k, r in items.items() if k not in blocked}
         valid = {k: rows[k] for k in accepted}
+        # Keep the stored snapshot consistent without mutating the caller's response.
+        for ref, row in valid.items():
+            if row[11] is not None and accepted[ref].get('returnCouponAmount') is None:
+                accepted[ref] = dict(accepted[ref], returnCouponAmount=row[11])
         db.execute("""create table if not exists profit_source(
             shop integer,kind text,id text,data text,primary key(shop,kind,id))""")
         db.executemany("insert or replace into profit_source values(?,'refunds',?,?)",

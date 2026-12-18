@@ -1,8 +1,10 @@
 """Offline checks for verified export replacement. No browser or real shop is needed."""
 import datetime as dt
+import json
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -78,6 +80,56 @@ class RefundImport(unittest.TestCase):
         self.collect(self.row)
         day = self.financial()
         self.assertEqual((day['refund'], day['other'], day['profit']), (700, 200, -900))
+
+    def test_pending_coupon_survives_missing_field_until_debit_arrives(self):
+        self.collect(dict(self.row, afterSalesTitle='处理中', closeTime=None))
+        missing = dict(self.row)
+        del missing['returnCouponAmount']
+        self.collect(dict(missing, afterSalesTitle='处理中', closeTime=None))
+        self.collect(missing)
+        saved = self.f.ledger.execute('select day,coupon from cases').fetchone()
+        self.assertEqual(tuple(saved), (self.f.b, 200))
+        payload = self.f.db.execute("select data from profit_source where id='r'").fetchone()[0]
+        self.assertEqual(json.loads(payload)['returnCouponAmount'], 200)
+        self.assertIsNone(self.financial()['profit'])
+        self.f.coupon('coupon', self.f.b, -200)
+        with self.f.ledger:
+            ledger.record(self.f.ledger, 1, 'bills', {self.f.b: 2})
+        self.collect(self.row)
+        day = self.financial()
+        self.assertEqual((day['refund'], day['other'], day['profit']), (700, 200, -900))
+
+    def test_pending_coupon_explicit_change_requires_review(self):
+        self.collect(dict(self.row, afterSalesTitle='处理中', closeTime=None))
+        with self.assertRaises(ValueError):
+            self.collect(dict(self.row, returnCouponAmount=0))
+        self.assertEqual(tuple(self.f.ledger.execute('select day,coupon from cases').fetchone()), (None, 200))
+        self.assertNotIn(self.f.b, ledger.verified_days(self.f.ledger, 1, 'refunds'))
+
+        with self.assertRaises(ValueError):
+            self.collect(dict(self.row, returnCouponAmount=None))
+        self.assertNotIn(self.f.b, ledger.verified_days(self.f.ledger, 1, 'refunds'))
+        self.collect(self.row)
+        self.assertIn(self.f.b, ledger.verified_days(self.f.ledger, 1, 'refunds'))
+
+    def test_interrupted_writer_does_not_publish_either_ledger(self):
+        code = """
+import os, sys
+from pathlib import Path
+import profit_store, ledger_import
+folder = Path(sys.argv[1])
+profit_store.DB = folder/'pdd.db'
+with ledger_import.transaction(folder, 1) as db:
+    db.execute("insert into p_ref(mid,ref) values(1,'interrupt')")
+    db.execute("insert into evidence.cases(mid,ref) values(1,'interrupt')")
+    os._exit(42)
+"""
+        process = subprocess.run([sys.executable, '-B', '-c', code, str(self.f.root)],
+                                 cwd=Path(__file__).resolve().parents[1]/'work', timeout=30)
+        self.assertEqual(process.returncode, 42)
+        self.assert_empty()
+        self.collect(self.row)
+        self.assertEqual(self.f.ledger.execute('select count(*) from cases').fetchone()[0], 1)
 
     def test_invalid_dates_roll_back_and_correct_retry_succeeds(self):
         with self.assertRaises(ValueError):

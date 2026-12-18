@@ -128,11 +128,28 @@ def prepare_cases(mid, items, start, end):
     return rows, counts
 
 
-def case_conflicts(db, mid, rows, counts):
+def carry_pending_coupon(row, coupon, checked):
+    """A missing field on an open case is not a fresh observation of zero."""
+    if coupon is not None and row[11] is None:
+        return row[:11] + (coupon, row[12], checked)
+    return row
+
+
+def disputed_coupons(db, mid, *, attached=False):
+    # Legacy databases may not have an import log yet.
+    schema = 'evidence' if attached else 'main'
+    if not db.execute(f"select 1 from {schema}.sqlite_master where name='import_conflicts'").fetchone():
+        return set()
+    return {r[0] for r in db.execute(f"""select distinct item from {schema}.import_conflicts
+            where mid=? and source='refunds' and reason='退券金额变化' and resolved is null""", (mid,))}
+
+
+def case_conflicts(db, mid, rows, counts, *, disputed=()):
+    """Validate the batch and retain prior coupon evidence in prepared rows."""
     from import_conflicts import Conflict
     issues = []
-    for ref, sn, opened, day, amount, coupon, qty in db.execute(
-            'select ref,sn,opened,day,amount,coupon,qty from cases where mid=?', (mid,)):
+    for ref, sn, opened, day, amount, coupon, qty, checked in db.execute(
+            'select ref,sn,opened,day,amount,coupon,qty,checked from cases where mid=?', (mid,)):
         row = rows.get(ref)
         reason = None
         touched = {opened, day}
@@ -145,7 +162,9 @@ def case_conflicts(db, mid, rows, counts):
                 reason = '售后订单或申请日变化'
             elif day and (day, amount) != row[4:6]:
                 reason = '售后完成日或金额变化'
-            elif day and coupon is not None and row[11] != coupon:
+            elif day is None and row[11] is None and ref not in disputed:
+                rows[ref] = carry_pending_coupon(row, coupon, checked)
+            elif coupon is not None and row[11] != coupon:
                 reason = '退券字段缺失' if row[11] is None else '退券金额变化'
             elif day and qty is not None and qty != row[6]:
                 reason = '售后件数变化'
@@ -164,7 +183,7 @@ def cases(db, mid, items, start, end):
     rows, counts = prepare_cases(mid, items, start, end)
     with db:
         db.execute('begin immediate')
-        if case_conflicts(db, mid, rows, counts):
+        if case_conflicts(db, mid, rows, counts, disputed=disputed_coupons(db, mid)):
             raise ValueError('已确认售后变化或缺失')
         write_cases(db, mid, rows, counts)
 

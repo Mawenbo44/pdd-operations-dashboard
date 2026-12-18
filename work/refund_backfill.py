@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 import business_ledger as ledger
-from order_evidence import REFUND_FIELDS, case_row
+from order_evidence import REFUND_FIELDS, case_row, carry_pending_coupon, disputed_coupons
 from profit_import import upsert_refunds, verify_mall
 from profit_store import shop, has_table
 from refund_links import reconcile, verified_order_ids
@@ -85,15 +85,22 @@ def _save(folder, mid, sn, items):
                            and status='退款成功' and day is not null""",(mid,sn))}
         if (confirmed.keys() | history) - success.keys():
             raise ValueError('对应订单的历史成功售后未完整返回')
+        if success.keys() & disputed_coupons(db, mid, attached=True):
+            return 0  # Only a complete report can resolve a recorded revision.
         additions=[]
         for row in cases:
             if row[1] in confirmed and confirmed[row[1]] != row[4:6]:
                 raise ValueError('已确认退款发生变化，保留上次快照并等待复核')
-            old = db.execute("""select sn,opened,day,amount,qty,kind,status,coupon
+            old = db.execute("""select sn,opened,day,amount,qty,kind,status,coupon,checked
                                 from evidence.cases where mid=? and ref=?""", row[:2]).fetchone()
             if old and (tuple(old[:2]) != row[2:4] or
-                        (old['day'] is not None and tuple(old)!=row[2:7]+row[9:12])):
+                        (old['day'] is not None and old[:8]!=row[2:7]+row[9:12])):
                 raise ValueError('原售后单与跨期证据冲突')
+            if old and old['day'] is None and old['coupon'] is not None:
+                row = carry_pending_coupon(row, old['coupon'], old['checked'])
+                if row[11] != old['coupon']:
+                    raise ValueError('跨期退券金额与原售后冲突')
+                success[row[1]]['returnCouponAmount'] = row[11]
             if not old or old['day'] is None:
                 additions.append(row)
         new_refs=success.keys()-(confirmed.keys() & history)
