@@ -6,7 +6,10 @@ import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
-from urllib.request import Request, urlopen
+from http.client import HTTPConnection
+from contextlib import closing
+from urllib.parse import urlsplit
+from gateway_identity import worker_headers
 import account_manager as accounts
 
 SOCKET_DIR=Path('/run/pdd-bind-web')
@@ -56,9 +59,10 @@ def login(row,env):
 
 def first_sync(row):
     base=accounts.open_account(row['id']).rstrip('/')
-    req=Request(base+'/sync/full',method='POST',headers={'Origin':base,'X-Dashboard':'sync'})
-    with urlopen(req,timeout=15) as res:
-        if res.status!=202: raise ValueError('采集启动失败')
+    headers={'Origin':base,'X-Dashboard':'sync',**worker_headers(row['id'])}
+    with closing(HTTPConnection('127.0.0.1',urlsplit(base).port,timeout=15)) as client:
+        client.request('POST','/sync/full',headers=headers)
+        if client.getresponse().status!=202: raise ValueError('采集启动失败')
     accounts.update(row['id'],'ready','已启动首次全量采集，可在看板查看进度。')
 
 def worker(row):

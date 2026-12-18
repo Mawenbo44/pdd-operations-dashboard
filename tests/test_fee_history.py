@@ -108,12 +108,13 @@ class FeeHistory(unittest.TestCase):
         self.enterContext(patch.object(serve_dashboard,'PRIMARY',False))
         worker=serve(serve_dashboard.Handler)
         self.enterContext(patch.object(serve_dashboard,'HOST',f'127.0.0.1:{worker}'))
+        self.enterContext(patch('gateway_identity.credential',return_value='a'*64))
         gateway=serve(native_web.Gateway)
         accounts.init()
         with closing(accounts.db()) as db, db:
             db.execute("INSERT INTO accounts VALUES(?,'合成店铺',?,19001,'ready','','1','primary')",(key,worker))
         def request(body=None,role='owner',workspace='primary'):
-            headers={'Origin':native_web.ORIGIN,'X-Dashboard':'sync','X-Pdd-Gateway':'public',
+            headers={'Origin':native_web.ORIGIN,'X-Dashboard':'sync','X-Pdd-Gateway':'public','X-Pdd-Proxy-Token':'a'*64,
                      'X-Pdd-Workspace':workspace,'X-Pdd-Role':role,'X-Pdd-Fee-Owner':'forged'}
             endpoint='data' if body is None else 'save'
             with closing(HTTPConnection('127.0.0.1',gateway,timeout=4)) as conn:

@@ -1,12 +1,15 @@
 """Read-only merchant Q&A. The client never supplies facts or provider credentials."""
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as WaitTimeout
+from contextlib import closing
 import datetime as dt
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import threading
 import time
 import unicodedata
@@ -445,7 +448,35 @@ def _confirmed_model(expected,actual):
     raise ValueError('返回模型未确认')
 
 
-def call_provider(mode,question,context,*,backup=False,deadline=None,metadata=None):
+class _ProviderIO:
+    """Interrupt one request without releasing its worker's slot prematurely."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.transport=None
+        self.cancelled=False
+
+    def attach(self,transport):
+        with self.lock:
+            if self.cancelled:raise TimeoutError('回答已超时')
+            self.transport=transport
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled=True
+            transport=self.transport
+        if transport is not None:
+            # A response's makefile can retain a blocking socket even after
+            # HTTPConnection has detached it. Let the worker close the streams.
+            # Do not clear SSLSocket's TLS state from the waiting thread.
+            try:
+                if isinstance(transport,ssl.SSLSocket):
+                    socket.socket.shutdown(transport,socket.SHUT_RDWR)
+                else:
+                    transport.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+
+
+def call_provider(mode,question,context,*,backup=False,deadline=None,metadata=None,io=None):
     if deadline is None:deadline=time.monotonic()+ANSWER_SECONDS
     provider,model,env=MODELS['standard'] if backup else route_model(mode)
     key=configured_key(env) if env else ''
@@ -466,19 +497,22 @@ def call_provider(mode,question,context,*,backup=False,deadline=None,metadata=No
     sock=http.client.HTTPSConnection(host,timeout=min(5 if fallback else 40,_remaining(deadline)))
     try:
         if fallback:
-            import ssl
             try:sock.connect()
             except ssl.SSLError:raise
             except OSError as exc:raise BeforeRequestError() from exc
         else:
             sock.connect()
         # A slow DNS lookup must not cause a late POST after the client got a local answer.
-        sock.sock.settimeout(min(40,_remaining(deadline)))
+        transport=sock.sock
+        if io is not None:io.attach(transport)
+        transport.settimeout(min(40,_remaining(deadline)))
         sock.request('POST',path,json.dumps(payload,ensure_ascii=False).encode(),
                      {'Content-Type':'application/json','Authorization':'Bearer '+key})
-        response=sock.getresponse()
-        if response.status!=200:raise ValueError('模型暂不可用')
-        result=json.loads(response.read(512000))
+        transport.settimeout(min(40,_remaining(deadline)))
+        with closing(sock.getresponse()) as response:
+            if response.status!=200:raise ValueError('模型暂不可用')
+            transport.settimeout(min(40,_remaining(deadline)))
+            result=json.loads(response.read(512000))
     finally:
         sock.close()
     actual=_confirmed_model(model,result.get('model'))
@@ -733,9 +767,14 @@ def respond(base,workspace,body,fetch):
             if not permit(workspace,continuation=reserved):
                 raise Throttled
             reserved=True
+            io=_ProviderIO()
             pending=_online.submit(call_provider,route,safe_q,payload,backup=backup,
-                                   deadline=deadline,metadata=metadata)
-            text=pending.result(timeout=_remaining(deadline))
+                                   deadline=deadline,metadata=metadata,io=io)
+            try:
+                text=pending.result(timeout=_remaining(deadline))
+            except (WaitTimeout,TimeoutError):
+                if not pending.done() and not pending.cancel():io.cancel()
+                raise
             _remaining(deadline)
             return text
         try:
@@ -772,7 +811,7 @@ def respond(base,workspace,body,fetch):
             if backup:result['reason']='GPT 未连通，本次由 DeepSeek 深度思考回答'
         except Throttled:
             result['reason']='模型繁忙，已使用本地分析'
-        except WaitTimeout:
+        except (WaitTimeout,TimeoutError):
             result['reason']='模型响应超时，已使用本地分析'
         except (OSError,http.client.HTTPException,LookupError,ValueError,TypeError,AttributeError):
             result['reason']='模型暂时不可用，已使用本地分析'

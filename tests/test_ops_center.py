@@ -301,7 +301,7 @@ class CenterTests(unittest.TestCase):
     def test_http_workspace_read_and_invalid_origin_or_role(self):
         def dispatch(method,role='viewer',space=self.space,origin=native_web.ORIGIN):
             headers=Message()
-            for k,v in [('X-Pdd-Workspace',space),('X-Pdd-Role',role),('X-Pdd-Gateway','1'),
+            for k,v in [('X-Pdd-Workspace',space),('X-Pdd-Role',role),('X-Pdd-Gateway','public'),('X-Pdd-Proxy-Token','a'*64),
                         ('Origin',origin),('X-Dashboard','sync'),('Content-Type','application/json')]:
                 headers[k]=v
             raw=json.dumps(dict(op='budget',shop=self.key,mall='101',limit=100,auto=False,nonce=uuid.uuid4().hex)).encode()
@@ -309,7 +309,7 @@ class CenterTests(unittest.TestCase):
             req=Mock(command=method,headers=headers,rfile=BytesIO(raw),
                      path='/desk/v1/operations'+('?shop='+self.key if method=='GET' else ''))
             with patch.object(native_web.accounts,'BASE',self.base):
-                native_web.Gateway.dispatch(req)
+                with patch('gateway_identity.credential',return_value='a'*64):native_web.Gateway.dispatch(req)
             return req.send.call_args.args[0] if req.send.called else req.send_error.call_args.args[0]
         self.assertEqual(dispatch('GET'),200)
         self.assertEqual(dispatch('GET',space=self.outside),404)

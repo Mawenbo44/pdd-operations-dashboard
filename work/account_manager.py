@@ -2,8 +2,7 @@
 import json,os,re,socket,sqlite3,subprocess,sys,threading,time,uuid
 from contextlib import closing,contextmanager,ExitStack
 from pathlib import Path
-from urllib.request import urlopen
-
+from http.client import HTTPConnection, HTTPException
 ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'work/accounts'
 MAIN='http://127.0.0.1:18764'
@@ -361,13 +360,21 @@ def add(label=None,key=None,worker=None,workspace='primary'):
             raise ValueError('绑定任务启动失败，请重试') from None
     return key
 def open_account(key):
+    # Registry-only tools and release preflight do not load the web stack.
+    if __package__:
+        from .gateway_identity import worker_headers
+    else:
+        from gateway_identity import worker_headers
     row=get(key)
     if row['status']!='ready':raise ValueError('请先完成绑定')
     url=f"http://127.0.0.1:{row['port']}"
     def running():
         try:
-            with urlopen(url+'/account-id',timeout=.5) as r:return r.read(100).decode()==key
-        except OSError:return False
+            with closing(HTTPConnection('127.0.0.1',row['port'],timeout=.5)) as client:
+                client.request('GET','/account-id',headers=worker_headers(key))
+                with client.getresponse() as r:
+                    return r.status==200 and r.read(100).decode()==key
+        except (HTTPException,OSError,UnicodeError):return False
     with LOCK:
         if not running():
             proc=subprocess.Popen([sys.executable,'-X','utf8',str(ROOT/'work/serve_dashboard.py')],cwd=ROOT,env=environment(row),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

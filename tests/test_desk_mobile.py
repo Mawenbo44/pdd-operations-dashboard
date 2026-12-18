@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'work'))
 from native_web import Gateway
@@ -11,10 +11,10 @@ from native_web import Gateway
 
 class MobileDeskTests(unittest.TestCase):
     def get(self, url, viewer=True):
-        gateway = Mock(command='GET', path=url, headers={'X-Pdd-Gateway': '1'})
+        gateway = Mock(command='GET', path=url, headers={'X-Pdd-Gateway': 'public', 'X-Pdd-Proxy-Token': 'a'*64})
         if viewer:
             gateway.headers.update({'X-Pdd-Workspace': 'a' * 32, 'X-Pdd-Role': 'viewer'})
-        Gateway.dispatch(gateway)
+        with patch('gateway_identity.credential',return_value='a'*64):Gateway.dispatch(gateway)
         return gateway
 
     def test_home_screen(self):

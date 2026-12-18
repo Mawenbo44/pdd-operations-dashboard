@@ -1,13 +1,46 @@
 """Source selection must never modify other export preferences or add personal fields."""
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 
 import payment_export as pe
 
 
 class OrderExport(unittest.TestCase):
+    def test_offline_report_helpers_need_no_browser_package(self):
+        # Use a fresh interpreter so an earlier UI test cannot hide an eager import.
+        subprocess.run([sys.executable, '-E', '-B', '-S', '-c',
+                        'import payment_export, profit_refresh'],
+                       cwd=Path(pe.__file__).parent, check=True, timeout=20)
+
+    def test_browser_required_only_for_actual_refresh(self):
+        import profit_refresh
+        with patch.dict(sys.modules,{'playwright':None,'playwright.sync_api':None}), \
+             patch.object(profit_refresh.CM,'find_shop',return_value={'mall_id':7}), \
+             patch.object(profit_refresh,'connect_shop') as connect, \
+             patch('business_ledger.mark') as mark:
+            with self.assertRaises(ModuleNotFoundError):
+                profit_refresh.refresh()
+            connect.assert_not_called()
+            mark.assert_called_once_with(profit_refresh.DATA,7,'order_export','error','官方订单报表：加载浏览器组件未通过。')
+
+    def test_browser_timeout_keeps_stage_and_original_exception(self):
+        import profit_refresh
+        from types import SimpleNamespace
+        class BrowserTimeout(Exception):
+            pass
+        api=SimpleNamespace(TimeoutError=BrowserTimeout)
+        with patch.dict(sys.modules,{'playwright.sync_api':api}), \
+             patch.object(profit_refresh.CM,'find_shop',return_value={'mall_id':7}), \
+             patch.object(profit_refresh,'_refresh',side_effect=BrowserTimeout), \
+             patch('business_ledger.mark') as mark:
+            with self.assertRaises(BrowserTimeout):
+                profit_refresh.refresh()
+            mark.assert_called_once_with(profit_refresh.DATA,7,'order_export','error','官方订单报表：核对店铺身份超时。')
+
     def test_both_dialog_versions_and_no_persistent_template_edit(self):
         for text in ('配置字段','添加报表字段'):
             self.assertTrue(pe.CONFIG.fullmatch(text))

@@ -15,7 +15,9 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http_limits import BoundedHTTPServer, BodyError, read_body, read_json
+from gateway_identity import allow_dashboard
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,11 +260,16 @@ def account_page(name):
     return template.replace('<h1>','<h1>'+label+' · ',1).encode()
 
 class Handler(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','same-origin')
+        super().end_headers()
+
     def reply(self,code,body,kind):
         self.send_response(code)
         self.send_header('Content-Type',kind)
         self.send_header('Cache-Control','no-store')
-        self.send_header('X-Frame-Options','DENY')
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -274,6 +281,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        if not allow_dashboard(self):return self.send_error(403)
         if not self.registered():return self.send_error(410)
         if self.headers.get('Host')!=HOST: return self.send_error(403)
         if self.path=='/account-id':return self.reply(200,os.environ.get('PDD_ACCOUNT_ID','main').encode(),'text/plain')
@@ -308,15 +316,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/profit': return self.reply(200,account_page('profit'),'text/html; charset=utf-8')
         if self.path=='/status':
             with LOCK: snapshot=dict(state)
+            if PRIMARY and os.environ.get('PDD_MANAGED_DESKTOP')=='1':
+                return self.reply(200,json.dumps({'busy':snapshot['busy']}).encode(),'application/json')
             visible=status_view(snapshot,os.getenv('PDD_ACCOUNT_DIR'))
             with LOCK:
                 body=json.dumps(visible if state==snapshot else state).encode()
             return self.reply(200,body,'application/json')
         self.send_error(404)
     def do_POST(self):
+        if not allow_dashboard(self):return self.send_error(403)
         try:
             with account_manager.writing():
                 return self.submit()
+        except BodyError as exc:
+            return self.reply(exc.status,json.dumps({'error':str(exc)}).encode(),'application/json')
         except account_manager.MaintenanceBusy as exc:
             return self.reply(503,json.dumps({'error':str(exc)}).encode(),'application/json')
 
@@ -326,18 +339,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         if self.path.startswith('/accounts/'):
             if not PRIMARY:return self.send_error(403)
+            body=read_json(self,2047)
             try:
-                n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<2048:raise ValueError('请求大小无效')
-                body=json.loads(self.rfile.read(n))
                 result={'url':account_manager.open_account(body.get('id'))} if self.path.endswith('/open') else {'id':account_manager.add(body.get('label'),body.get('id'))}
                 return self.reply(200,json.dumps(result).encode(),'application/json')
             except (ValueError,TypeError,AttributeError) as e:return self.reply(400,json.dumps({'error':str(e)}).encode(),'application/json')
         if self.path=='/profit/save':
+            obj=read_json(self,8191)
             try:
-                n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<8192: raise ValueError('输入过长')
-                obj=json.loads(self.rfile.read(n))
                 if not isinstance(obj,dict):raise ValueError('操作格式错误')
                 with account_manager.account_operation(os.getenv('PDD_ACCOUNT_DIR')):
                     mid=None
@@ -358,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,KeyError,TypeError,InvalidOperation) as e:
                 msg=str(e) if isinstance(e,ValueError) else '请填写完整有效的金额、日期和数量'
                 return self.reply(400,json.dumps({'error':msg}).encode(),'application/json')
+        read_body(self,8192,allow_empty=True)
         with LOCK:
             if state['busy']:
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
@@ -381,6 +391,6 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(202,b'{}','application/json')
 
 if __name__=='__main__':
-    with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as server:
+    with BoundedHTTPServer(('127.0.0.1',PORT),Handler) as server:
         resume()
-        server.serve_forever()
+        server.serve_until_stopped()
