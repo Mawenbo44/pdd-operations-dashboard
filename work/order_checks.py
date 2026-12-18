@@ -4,7 +4,8 @@ import datetime as dt
 
 from marketing_subsidies import COUPON, PLATFORM, flow_family, flow_kind, identifier
 from profit_import import UNDATED
-from receivable_check import UNVERIFIED, missing_success
+from receivable_check import UNVERIFIED, missing_success, OPEN_PAID, OPEN_RETURN, OPEN_PARTIAL
+from refund_links import ACCRUAL_NOTE
 
 FIELDS = (
     '核对日 订单号 核验状态 差异原因 成交日 买家实付¥ 订单回款¥ 回款差额¥ 平台优惠¥ 券入账¥ 券差额¥ '
@@ -73,7 +74,7 @@ def _postings(entries, counts, coverage, pending):
     return sums, unknown
 
 
-def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, today, disputed):
+def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, today, disputed, open_reason):
     pending, differences, waiting = [], [], []
     sold = sale[0] if sale else None
     buyer, discount, income = sale[6:9] if sale else (None, None, None)
@@ -112,7 +113,13 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     sums, unknown = _postings(entries, counts, proof, pending)
     covered = sale_verified and day > last_gap and not (disputed or intraday or early or issue)
     count = len(claims) if claims or (covered and not missing_claim) else None
-    if count is None or disputed or bad_refs:
+    accrued = (covered and count == 1 and not entries and not vouchers and not bad_refs
+               and claims[0][14] == ACCRUAL_NOTE and claims[0][17] == 0
+               and claims[0][6] is None and claims[0][7] is None
+               and _valid(claims[0][5]) and _valid(buyer) and 0 < claims[0][5] < buyer)
+    if accrued:
+        principal, coupon = claims[0][5], 0
+    elif count is None or disputed or bad_refs:
         principal = coupon = None
     else:
         principal, coupon = _refund_basis(claims, vouchers, pending,
@@ -132,7 +139,9 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
             elif covered and expected == 0:
                 actual = 0
             elif expected:
-                if label in LEGS[:2]:
+                if accrued and label == REFUND:
+                    waiting.append('退款已冲减应收，未见资金扣账')
+                elif label in LEGS[:2]:
                     waiting.append('未见' + label)
                 else:
                     pending.append('未见' + label + '扣账')
@@ -144,7 +153,27 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     if not unknown.intersection(PLATFORM) and any(k in sums for k in PLATFORM):
         credit, debit = (sums[k] for k in PLATFORM)
         subsidy = [credit, debit, credit - debit]
-    if differences and covered:
+    # Do not report an intraday receipt as final or use it to fill a cash delta.
+    # Only recognise the exact, independently checked open-day components.
+    open_day = False
+    if (intraday and _valid(buyer) and _valid(discount) and _valid(income) and sale_verified and last_gap < day < today and not differences and not disputed
+            and not bad_refs and not vouchers and all(r[0] == today for r, _ in entries)
+            and all(r[16] == today and r[17] == 0 for r in claims)):
+        errors = []
+        observed, invalid = _postings(entries, counts, {today: {'bills': True}}, errors)
+        if not errors and not invalid:
+            expected = Counter({RECEIPT: buyer, COUPON[0]: discount})
+            if open_reason == OPEN_PAID and not claims:
+                open_day = observed == expected
+            elif open_reason == OPEN_RETURN and count == 1 and claims[0][5] == income:
+                expected[REFUND] = income
+                open_day = observed == expected
+            elif open_reason == OPEN_PARTIAL and count == 1 and not entries:
+                open_day = _valid(claims[0][5]) and 0 < claims[0][5] < buyer
+    if open_day:
+        state, action = '待日终', '以日终资金账单复核，未计为已结算'
+        pending, waiting = [open_reason], []
+    elif differences and covered:
         state, action = '有差异', '按订单号复核差异分项与对账编号'
     elif pending:
         state, action = '待核', '补齐订单、售后及入账凭据后复核'
@@ -189,6 +218,8 @@ def build(days, tables, *, today, conflicts=()):
             claims[str(r[2])].append(r)
     for r in rows('ordercoupons'):
         vouchers[str(r[1])].append(r)
+    open_reasons = {r[1]:r[11] for r in rows('pending') if r[8]=='一致'
+                    and r[11] in (OPEN_PAID, OPEN_RETURN, OPEN_PARTIAL)}
     counts = Counter(identifier(r[8]) for r in rows('cash'))
     counts.update(identifier(r[5]) for r in rows('moves'))
     for r in rows('cash'):
@@ -208,6 +239,6 @@ def build(days, tables, *, today, conflicts=()):
         day = min(r[0] for r in orders) if orders else min(
             [r[0] for r in cases] + [r[0] for r, _ in entries])
         out.append(_compare(sn, day, orders[0] if len(orders) == 1 else None, cases, entries,
-                            vouchers[sn], counts, proof, last_gap, today, sn in conflicts))
+                            vouchers[sn], counts, proof, last_gap, today, sn in conflicts, open_reasons.get(sn)))
     out.sort(key=lambda r: (r[0], r[1]))
     return dict(title='逐单对账', fields=FIELDS.copy(), rows=out)

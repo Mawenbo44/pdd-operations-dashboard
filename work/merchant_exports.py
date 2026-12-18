@@ -41,15 +41,37 @@ def provenance(db,mid,kind,start,end,file,n):
 
 
 def parse_promotion(rows,start,end):
-    require(len(rows)>2 and rows[0][:2]==['日期','花费(元)'] and rows[-1][0]=='总计','推广报表表头或总计不符')
+    require(len(rows)>2 and rows[0] and rows[0][0]=='日期' and rows[-1] and rows[-1][0]=='总计',
+            '推广报表表头或总计不符')
+    header=rows[0]
+    # New reports include settlement coupons in total marketing cost.
+    # Only the promotion component corresponds to the ad account.
+    split=('总营销花费(元)','推广花费(元)','结算券花费(元)')
+    if any(k in header for k in split):
+        require('花费(元)' not in header and all(header.count(k)==1 for k in split),'营销花费拆分不完整')
+        columns=[header.index(k) for k in split]
+    else:
+        require(header[1:2]==['花费(元)'] and header.count('花费(元)')==1,'推广报表花费列不明确')
+        columns=[1]
+    def amounts(row):
+        require(len(row)>max(columns),'推广花费字段不全')
+        values=[]
+        for i in columns:
+            text=str(row[i]).strip()
+            require(re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]{1,2})?',text),
+                    '推广花费格式错误')
+            values.append(cash(text.replace(',','')))
+        require(len(values)==1 or values[0]==values[1]+values[2],'总营销花费与推广、结算券不符')
+        return values
     parsed={}
     for row in rows[1:-1]:
+        require(row and isinstance(row[0],str),'推广报表日期缺失')
         day=str(dt.date.fromisoformat(row[0]))
         require(day not in parsed,'推广报表日期重复')
-        parsed[day]=cash(str(row[1]).replace(',',''))
+        parsed[day]=amounts(row)
     require(set(parsed)==set(dates(start,end)),'推广分天报表不完整')
-    require(sum(parsed.values())==cash(str(rows[-1][1]).replace(',','')),'推广分天合计与总额不符')
-    return parsed
+    require([sum(col) for col in zip(*parsed.values())]==amounts(rows[-1]),'推广分天合计与总额不符')
+    return {d:v[1] if len(v)>1 else v[0] for d,v in parsed.items()}
 
 
 def parse_performance(rows):

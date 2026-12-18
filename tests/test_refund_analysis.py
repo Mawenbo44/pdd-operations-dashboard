@@ -23,6 +23,26 @@ def epoch(day, clock):
     return int(dt.datetime.fromisoformat(day+' '+clock).replace(tzinfo=ledger.TZ).timestamp())
 
 
+class OpenReturn(unittest.TestCase):
+    def test_verified_open_return_classifies_without_inventing_cash(self):
+        import refund_analysis
+        day='2026-01-05'
+        claim=[day,'r','a','x',1,250,None,None,None,'退款','退款成功','',1,'','',day,day,0]
+        facts={'r':dict(stage='已发货未收货',buyerPaid=500)}
+        tables=dict(marketingflows=dict(rows=[]),marketing=dict(coverage={}),returns=dict(rows=[claim]))
+        d=dict(day=day,available={'refunds':True},refundCases=1,reportedRefundOrders=1,
+               detailRefund=250,debited=0,refundCoupon=0,receivableRefund=250)
+        def run():
+            return refund_analysis.build([d],tables,facts,reductions={day:{'r':('a',250)}})
+        report=run()
+        link,=report['refundlinks']['rows']
+        self.assertEqual(link[1],'已发货部分退款')
+        self.assertEqual(link[5:9],[None,None,500,250])
+        self.assertIn('冲减应收',report['refundstages']['rows'][0][-1])
+        d['receivableRefund']=249
+        self.assertEqual(run()['refundlinks']['rows'][0][1],'待核')
+
+
 class RefundAnalysis(unittest.TestCase):
     def setUp(self):
         f = self.f = test_refund_profit.RefundProfit()

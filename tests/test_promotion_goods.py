@@ -19,6 +19,15 @@ class Promotion(unittest.TestCase):
     def parse(self,*lines):
         return g.parse([*lines,self.total,self.note],self.start,self.start,{str(self.start):967})
 
+    def test_split_marketing_cost_does_not_double_count_coupon(self):
+        for r in (self.row,self.total):
+            r['推广花费(元)']=r.pop('花费(元)')
+            r['总营销花费(元)']='10.17'
+            r['结算券花费(元)']='0.50'
+        self.assertEqual(self.parse(self.row)[str(self.start)][0][5],967)
+        self.row['结算券花费(元)']='0.49'
+        with self.assertRaises(ValueError):self.parse(self.row)
+
     def test_product_report(self):
         rows=self.parse(self.row)
         self.assertEqual(rows[str(self.start)][0][5:7],(967,2030))

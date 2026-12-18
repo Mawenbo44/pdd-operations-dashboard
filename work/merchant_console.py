@@ -14,6 +14,7 @@ import aftercare
 import operations_status
 import payment_reconciliation
 import reconciliation_review
+from refund_links import ACCRUAL_NOTE
 import profit_store
 from profit_calc import yuan
 
@@ -43,6 +44,12 @@ def payment_view(proof,trade,verified_sales,row):
     if diagnostics['orderDelta']:
         status='单数及金额待核' if diagnostics['amountDelta'] else '支付单数待核'
         reason+='。先核对支付订单清单及付款时间范围。'
+    elif confirmed and diagnostics['amountDelta']:
+        status='营销优惠已核对'
+        diagnostics.update({k:proof[k] for k in ('goodsTotal','marketingDiscount','multiDiscount','thresholdDiscount')})
+        diagnostics['remainingDelta']=diagnostics['amountDelta']+proof['marketingDiscount']
+        reason=('商品总价扣除满件折扣、满减后等于日报金额，再扣商家营销优惠等于订单实收。'
+                '利润已按实收核算，营销优惠不再扣减。')
     elif diagnostics['amountDelta']:
         status='单数相符，金额待核' if diagnostics['orderDelta']==0 else '支付金额待核'
         reason+='。请核对优惠券、平台优惠与日报统计口径，差额不入账。'
@@ -51,19 +58,19 @@ def payment_view(proof,trade,verified_sales,row):
 
 
 def payment_table(days):
-    fields='日期 核验状态 支付单数 当日支付当日成团 当日支付后续成团 未成交退款 待成交 状态未知 以前支付当日成团 当日成交单数 成交缺支付时间 日报支付额¥ 订单实收¥ 核验说明 采集时间 明细支付单数 支付单数差额 按支付时间订单合计¥ 支付金额差额¥'.split()
+    fields='日期 核验状态 支付单数 当日支付当日成团 当日支付后续成团 未成交退款 待成交 状态未知 以前支付当日成团 当日成交单数 成交缺支付时间 日报支付额¥ 订单实收¥ 核验说明 采集时间 商家营销优惠¥ 核对后差额¥ 明细支付单数 支付单数差额 按支付时间订单合计¥ 支付金额差额¥'.split()
     rows=[]
     for day in days:
         p=day['payment']
         rows.append([day['day'],p['status'],day['reportedOrders'],p['sameDay'],p['laterDeals'],
                      p['noDealRefunds'],p['pending'],p['other'],p['priorPaid'],day['detailOrders'],
                      p['missingPayment'],p['reportedAmount'],day['income'],p['reason'],p['checked'],
-                     p['paidOrders'],p['orderDelta'],p['paidAmount'],p['amountDelta']])
+                     p.get('marketingDiscount'),p.get('remainingDelta'),p['paidOrders'],p['orderDelta'],p['paidAmount'],p['amountDelta']])
     return dict(title='支付与成交核对',fields=fields,rows=rows)
 
 
 def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_proof=None, *,
-              unmatched_posting=None, sale_conflict=False):
+              unmatched_posting=None, sale_conflict=False, reductions=None):
     """A cash posting never becomes sale-day revenue. Missing evidence stays missing."""
     d=audit[0]
     row=selected.get(d,{})
@@ -103,13 +110,19 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     # case. Do not publish profit until that posting is accounted for.
     if unmatched_posting is None:  # Older audit snapshots do not carry a structured flag.
         unmatched_posting='退款扣账待核' in (audit[1] or '').split('；')
-    if unmatched_posting or inc.get('refundGap') or (item['debited']==0 and
+    reductions=reductions or {}
+    aligned=reductions==inc.get('receivableRefunds',{})
+    reduction=sum(v for _,v in reductions.values()) if aligned else 0
+    if unmatched_posting or inc.get('refundGap') or (item['debited']==0 and not reduction and
             (trade[5:7]!=[0,0] or trade[9:11]!=[0,0])):
         item['debited']=None
-    unresolved=(trade[12] or inc.get('refundGap') or conflict or unmatched_posting or
+    unresolved=(not aligned or trade[12] or inc.get('refundGap') or conflict or unmatched_posting or
                 (any((trade[5],trade[6],trade[9],trade[10])) and item['debited'] is None) or
-                (item['debited'] is not None and any(v is not None and v!=item['debited']
+                (item['debited'] is not None and any(v is not None and v!=item['debited']+reduction
                                                      for v in (trade[5],item['refund']))))
+    item['receivableRefund']=None if unresolved or item['debited'] is None else reduction
+    if reduction and not unresolved:
+        item['refundBasis']='退款本金含未回款订单的应收冲减'
     if unresolved:
         item['refund']=None
         for gap in inc.get('gaps',()):
@@ -288,6 +301,7 @@ def refund_views(days,tables):
         if case[10]=='退款成功':
             if case[16]:claims[case[16]].append(case)
             if not case[16]:note='退款完成日待核'
+            elif case[14]==ACCRUAL_NOTE:note='退款冲减应收，后续结算不重复扣减'
             elif type(case[5]) is not int or type(case[6]) is not int:note='售后金额或商家扣账待核'
             else:
                 delta=case[5]-case[6]
@@ -308,13 +322,13 @@ def refund_views(days,tables):
         row['unallocatedCouponCases']=sum(unallocated(r) for r in group) if row['refundCases'] is not None else None
         row['refundCoupon']=None
         if (row['detailRefundOrders']==len({r[2] for r in group}) and row['debited'] is not None
-                and all(type(r[7]) is int for r in group)):
-            row['refundCoupon']=sum(r[7] for r in group)
+                and all(type(r[7]) is int or r[14]==ACCRUAL_NOTE for r in group)):
+            row['refundCoupon']=sum(r[7] for r in group if r[7] is not None)
         if any(r[6] is not None and r[7] is None and not unallocated(r) for r in group):
             row['refund']=row['profit']=row['beforeCost']=None
             row['available']['debits']=False
             if '退券扣账待核' not in row['gaps']:row['gaps'].append('退券扣账待核')
-    return sum(r[10]=='退款成功' and (r[6] is None or not r[16] or (r[7] is None and not unallocated(r)))
+    return sum(r[10]=='退款成功' and r[14]!=ACCRUAL_NOTE and (r[6] is None or not r[16] or (r[7] is None and not unallocated(r)))
                for r in tables['returns']['rows'])
 
 
@@ -404,6 +418,7 @@ def build(folder,mid,label):
             proof=dict(proof,verified=False,reason='支付与成交核验来源待更新')
         days.append(day_model(data['selected'],inc,byday['trade'][d],audit,byday['ads'][d],
                               report.get('saleTotals',{}).get(d),proof,
+                              reductions=report.get('receivableRefunds',{}).get(d),
                               sale_conflict=report['availability'][d].get('dealConflict'),
                               unmatched_posting=report['availability'][d].get('unmatchedRefundPosting')))
     for row in days:
@@ -446,7 +461,8 @@ def build(folder,mid,label):
     tables.update(marketing_subsidies.build(days,tables))
     disputed.update(sn for group in data['incremental'].get('saleConflicts',{}).values() for sn in group)
     disputed.update(report['disputedOrders'])
-    tables.update(refund_analysis.build(days,tables,report['refundFacts'],conflicts=disputed))
+    tables.update(refund_analysis.build(days,tables,report['refundFacts'],conflicts=disputed,
+                                        reductions=report.get('receivableRefunds')))
     # Retain private identifiers only in the internal cache, not in the summary.
     data['orderCheckConflicts']=disputed
     state={}

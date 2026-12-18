@@ -9,14 +9,16 @@ from trade_display import FIELDS
 from source_identity import matches_mall
 
 
-def resolve(raw,markers,uv,empty_orders,empty_refunds):
+def resolve(raw,markers,uv,empty_orders,empty_refunds,*,zero_export=False):
     """Fill only whole, empty metric groups with independent business evidence."""
     if not isinstance(raw,dict) or not isinstance(markers,str) or len(markers)!=6 or set(markers)-{'-','V'}:return None
     if any((raw.get(k) is None)!=(m=='-') for k,m in zip(FIELDS,markers)):return None
     effective=dict(raw)
     updates=[]
     if empty_orders and markers[:3]=='---' and type(uv) is int:
-        if (uv==0 and raw.get('payUvRto') is None) or (uv>0 and raw.get('payUvRto')==0):
+        if ((uv==0 and raw.get('payUvRto') is None)
+                or ((uv>0 or (uv==0 and zero_export)) and type(raw.get('payUvRto')) in (float,int)
+                    and raw['payUvRto']==0)):
             effective.update({k:0 for k in FIELDS[:3]})
             updates.append('无成交')
     if empty_refunds and markers[4:]=='--':
@@ -75,7 +77,11 @@ def derive(main,db,mid):
     if 'payment_orders' in tables:
         paid.update(d for d, in db.execute(
             "select distinct substr(paid_at,1,10) from payment_orders where mid=? and paid_at is not null",(mid,)))
+    zero_days=set()
     if 'payment_days' in tables:
+        if 'payment_orders' in tables:
+            zero_days={r[0] for r in db.execute('''select day from payment_days where mid=? and paid_n=0
+                and deal_n=0 and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')''',(mid,))}
         paid.update(d for d, in db.execute(
             "select day from payment_days where mid=? and paid_n is not 0",(mid,)))
     cases=list(db.execute("select * from cases where mid=? and status='退款成功'",(mid,)))
@@ -100,7 +106,7 @@ def derive(main,db,mid):
         pay=day in orders and covered('orders',day) and day not in sales and day not in paid
         ref=(day in refunds and covered('refunds',day) and None not in successful and day not in successful
              and day not in unknown)
-        item=resolve(raw,display[day],uv.get(day),pay,ref)
+        item=resolve(raw,display[day],uv.get(day),pay,ref,zero_export=day in zero_days)
         if item:proof[day]=item
     return proof
 

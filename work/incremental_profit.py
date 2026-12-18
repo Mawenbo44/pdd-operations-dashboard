@@ -297,9 +297,11 @@ def summarize(cache, db, *, pending_orders=None):
             if coupon:matches[coupon]-=1
         if coupon:
             amount -= coupon
+        accrued=(sn not in confirmed and not coupon and not r.get('conflict') and
+                 cache.get('accrued_refunds',{}).get(r['ref'])==(sn,closed,amount))
         missing=(closed in closed_days and
-                 (official.get(str(r['ref']))!=(sn,closed,r['cents']) or sn not in confirmed))
-        if (not missing and sn and sn not in confirmed and amount is not None
+                 (official.get(str(r['ref']))!=(sn,closed,r['cents']) or (sn not in confirmed and not accrued)))
+        if (not accrued and not missing and sn and sn not in confirmed and amount is not None
                 and amount>0 and not r.get('conflict')):
             live_cases[sn,amount].append(closed)
         if closed in days:
@@ -313,6 +315,8 @@ def summarize(cache, db, *, pending_orders=None):
                 d['refundGap'] = True
             else:
                 d['refund'] += amount
+                if accrued:
+                    d.setdefault('receivableRefunds',{})[r['ref']]=(sn,amount)
                 d['refund_coupon'] += coupon
             d['refunds'] += 1
 

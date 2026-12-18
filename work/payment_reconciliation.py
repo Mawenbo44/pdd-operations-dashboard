@@ -14,6 +14,17 @@ def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
             'priorPaid','noDealRefunds','pending','other','missingPayment')
     values=(paid_orders,paid_amount,deal_orders,deal_income)
     if any(type(v) is not int or v<0 for v in values+tuple(row.get(k) for k in fields)):return False
+    if 'receiptCandidate' in row:
+        # Recheck both equations on every consumer's snapshot. A nonzero
+        # difference alone can never become an inferred marketing coupon.
+        gross,marketing,multi,threshold=(row.get(k) for k in
+            ('goodsTotal','marketingDiscount','multiDiscount','thresholdDiscount'))
+        if (any(type(v) is not int or v<0 for v in (gross,marketing,multi,threshold,row['receiptCandidate']))
+                or not marketing or not paid_orders==deal_orders==row['sameDay']>0
+                or paid_amount!=row['receiptCandidate'] or paid_amount!=gross-multi-threshold
+                or deal_income+marketing!=paid_amount):
+            return False
+        values=(paid_orders,deal_income,deal_orders,deal_income)
     return (values==tuple(row[k] for k in fields[:4])
             and row['pending']==row['other']==row['missingPayment']==0
             and paid_orders==row['sameDay']+row['laterDeals']+row['noDealRefunds']
@@ -88,12 +99,24 @@ def read_checked(folder,mid,ledger,cache=None):
                 conflicts.update(t[:10] for t in (paid,deal) if t)
     today=dt.datetime.now(TZ).date().isoformat()
     result={}
+    from discount_evidence import proof
+    covered=set((cache or {}).get('order_days',()))
+    closed=(cache or {}).get('stamp','')[:10]
     for day,info in source.items():
         paid=daily.get(day)
         reason=None
         if day>=today or not paid:reason='支付日报尚未核实'
         elif not any(lo and hi and lo<=day<=hi for lo,hi in spans):reason='原成交报表覆盖待核'
         elif day in conflicts:reason='增量与成交报表订单冲突'
+        elif info.get('receiptCandidate') is not None:
+            reason='商家营销优惠与日报差额待逐单核对'
+            if day in covered and day<closed:
+                amounts=proof(ledger,mid,day,counts[day],totals[day])
+                if amounts:
+                    candidate=dict(info,**amounts,verified=True,paymentVerified=True)
+                    if matches(candidate,*paid,counts[day],totals[day]):
+                        info=dict(candidate,reason='商家营销优惠已逐单核实，日报与订单金额已对平')
+                        reason=None
         elif not matches(info,*paid,counts[day],totals[day]):
             reason=info.get('reason') if not info.get('verified') else '支付与成交证据不一致'
             reason=reason or '支付与成交证据待核'

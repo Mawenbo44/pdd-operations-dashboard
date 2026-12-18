@@ -35,6 +35,9 @@ def refund_totals(cases,links,order_only):
 
 
 UNVERIFIED='回款凭据待核'
+OPEN_PAID='当日回款分项相符，等待日终结算'
+OPEN_RETURN='当日回款及全额退回相符，等待日终结算'
+OPEN_PARTIAL='当日部分退回，尚未回款，等待日终结算'
 
 
 def receipt_evidence(order,entries,settled):

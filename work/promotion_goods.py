@@ -35,7 +35,27 @@ def number(v):
     return int(value)
 
 
+def promotion_spend(rows):
+    # The new workbook splits paid promotion from coupons on every line.
+    headers=('总营销花费(元)','推广花费(元)','结算券花费(元)')
+    if not rows or not any(k in rows[0] for k in headers):
+        return rows
+    require('花费(元)' not in rows[0] and set(headers)<=set(rows[0]),'营销商品花费字段不明确')
+    result=[]
+    for r in rows:
+        if not r['日期'].startswith('注：'):
+            values=[r[k].strip() for k in headers]
+            if '-' not in values:
+                total,spend,coupon=[cash(v.replace(',','')) for v in values]
+                require(total==spend+coupon,'商品推广与结算券合计不符')
+            else:
+                require(r.get('推广场景')=='全店托管' and values[1]=='-' and r['日期']!='总计','商品营销花费缺失')
+        result.append({**r,'花费(元)':r.get('推广花费(元)','')})
+    return result
+
+
 def parse(rows,start,end,expected):
+    rows=promotion_spend(rows)
     require(rows and set(COLUMNS)<=set(rows[0]),'推广商品报表字段变化')
     days=dates(start,end)
     require(all(d in expected for d in days),'推广消耗分天数据未齐')
@@ -150,9 +170,10 @@ def collect(folder,cdp,mid,port,first,last):
                     # Refresh recent attribution when yesterday is first collected.
                     if end==last and (end-start).days<6 and set(dates(max(first,end-dt.timedelta(days=6)),end))<=available:
                         start=max(first,end-dt.timedelta(days=6))
-                    title=f'商品推广_分天数据_{start:%Y%m%d}至{end:%Y%m%d}'
-                    def report_row(title=title):
-                        return p.locator('tbody tr').filter(has_text=title).filter(has_text='推广商品').first
+                    titles=[f'{prefix}_分天数据_{start:%Y%m%d}至{end:%Y%m%d}' for prefix in ('商品推广','商品营销')]
+                    def report_row(titles=titles):
+                        matches=p.get_by_text(titles[0],exact=True).or_(p.get_by_text(titles[1],exact=True))
+                        return p.locator('tbody tr').filter(has=matches).filter(has_text='推广商品').first
                     resolve_mall_id(cdp,[],mid)
                     if not report_row().count():generate(p,start,end)
                     for attempt in range(6):

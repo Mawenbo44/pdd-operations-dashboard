@@ -194,6 +194,64 @@ class PaymentReconciliation(unittest.TestCase):
                 if bad and bad[0]==self.b:self.assertFalse(report['paymentProof'][self.b]['verified'])
                 for data in (settled,estimated):self.assertIsNone(data[self.a]['profit'])
 
+    def test_higher_daily_gmv_does_not_replace_independently_verified_receipts(self):
+        self.seed([(2,2)])
+        with self.db:
+            self.db.execute("update detail_daily set payload=json_set(payload,'$.payOrdrAmt',2.77)")
+        cache=dict(mid=1,since=self.a,through=self.a,stamp=ledger.stamp(),
+                   sales={f'case-0-{i}':[self.a,120,'1','red',1] for i in range(2)},
+                   bills={},refunds={},order_days=[self.a],refund_days=[],bill_days=[])
+        def save(**changes):
+            incremental_profit.save_cache(self.root,dict(cache,**changes))
+        save()
+        import discount_evidence as discounts
+        with self.aux:
+            self.aux.execute('update parts set total=145')
+        self.assertIsNone(self.reports()[1][self.a]['profit'])
+        discounts.init(self.aux)
+        discounts.save(self.aux,1,'case-0-0',self.a,145,120,dict(marketing=20,multi=5,threshold=0))
+        self.assertIsNone(self.reports()[1][self.a]['profit'])
+        discounts.save(self.aux,1,'case-0-1',self.a,145,120,dict(marketing=17,multi=0,threshold=8))
+        report,settled,estimated=self.reports()
+        proof=report['paymentProof'][self.a]
+        self.assertTrue(proof['verified'])
+        self.assertTrue(report['availability'][self.a]['paymentProof'])
+        self.assertTrue(report['availability'][self.a]['orders'])
+        self.assertTrue(payment_reconciliation.matches(proof,2,277,2,240))
+        for inputs in ((2,278,2,240),(2,277,2,239),(1,277,2,240)):
+            self.assertFalse(payment_reconciliation.matches(proof,*inputs))
+        for rows in (settled,estimated):
+            row=rows[self.a]
+            self.assertTrue(row['paymentVerified'])
+            self.assertEqual((row['income'],row['profit']),(240,200))
+        import merchant_console
+        import merchant_exports
+        merchant_exports.init(self.aux)
+        with self.aux:
+            ledger.record(self.aux,1,'ad_account',{self.a:0})
+            self.aux.execute('insert into promotion_report values(1,?,0,?,?)',(self.a,ledger.stamp(),'proof'))
+        info,tables,_=merchant_console.build(self.root,1,'test')
+        row=next(r for r in info['days'] if r['day']==self.a)
+        self.assertEqual((row['payment']['amountDelta'],row['profit']),(-37,200))
+        self.assertEqual((row['payment']['marketingDiscount'],row['payment']['remainingDelta']),(37,0))
+        self.assertTrue(row['profitConfirmed'],row['profitPendingReason'])
+        self.assertTrue(row['payment']['verified'])
+        for changes in (dict(order_days=[]),dict(stamp=self.a+'T23:59:59+08:00'),
+                        dict(sales={'case-0-0':cache['sales']['case-0-0']}),
+                        dict(sales={'case-0-0':[self.a,119,'1','red',1],'case-0-1':[self.a,121,'1','red',1]})):
+            save(**changes)
+            report,settled,estimated=self.reports()
+            self.assertFalse(report['availability'][self.a]['orders'])
+            for rows in (settled,estimated):self.assertIsNone(rows[self.a]['profit'])
+        save()
+        with self.db:self.db.execute('delete from p_cost')
+        self.assertIsNone(self.reports()[1][self.a]['profit'])
+        # Equal totals cannot hide buyer and voucher errors on separate orders.
+        with self.aux:
+            for table,column in [('payment_orders','buyer'),('parts','paid')]:
+                self.aux.execute(f"update {table} set {column}=case when sn='case-0-0' then 99 else 101 end")
+        self.assertFalse(self.reports()[0]['availability'][self.a]['orders'])
+
     def test_partial_proof_and_malformed_counts_never_authorize_a_difference(self):
         self.seed([(2,1)])
         good=payment_evidence.read(self.root,1)[self.a]

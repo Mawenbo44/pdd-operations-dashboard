@@ -15,6 +15,7 @@ import merchant_exports
 import statement_sync
 import promotion_goods
 import trade_display
+import discount_evidence
 import receivable_check
 import competition
 import ops_sourcing
@@ -74,6 +75,12 @@ def run():
             except Exception:
                 failed=True
                 ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
+        # Partial discount checks do not unlock a day. Retry only missing rows.
+        try:
+            if discount_evidence.collect(folder,cdp,mid,port):
+                ledger.mark(folder,mid,'order_discounts','ok','已采集店铺优惠明细。')
+        except Exception:
+            ledger.mark(folder,mid,'order_discounts','error','订单优惠明细待补，未核对的金额保留待核。')
         # Optional pricing evidence must never invalidate an accounting job.
         try:
             competition.collect(folder,cdp,mid,port)

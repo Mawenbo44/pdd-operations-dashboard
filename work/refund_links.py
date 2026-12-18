@@ -248,3 +248,63 @@ def reconcile(cases,bills,verified):
             unique=all(len({b['bid'] for b in group})<=1 for group in (candidates,discounts))
             save(r,candidates[:1],discounts[:1],'多次售后逐笔匹配' if unique else '同单等额扣账',unique,order_only)
     return result
+
+
+ACCRUAL_NOTE='退款成功，已冲减应收，尚未见资金扣账'
+
+
+def successful_claims(source, mid, *, attached=False):
+    """Require the independent profit source to agree with the official case."""
+    if source is None:return {}
+    schema='mainshop' if attached else 'main'
+    if not source.execute(f"select 1 from {schema}.sqlite_master where type='table' and name='p_ref'").fetchone():
+        return {}
+    return {ref:(sn,day,cents,kind) for ref,sn,day,cents,kind in source.execute(
+        f"select ref,sn,day,cents,kind from {schema}.p_ref where mid=? and status='退款成功'",(mid,))}
+
+
+def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, claims):
+    """A completed partial refund reduces an open receivable, never creates a cash posting.
+
+    Require a unique successful case, shipped unreceived sale, original payment,
+    fresh order recheck and a continuous closed cash ledger. Any receipt, reversal
+    or refund posting returns the order to normal cash reconciliation.
+    """
+    from datetime import date, timedelta
+    tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+    if not {'order_recheck','payment_orders','parts'} <= tables:
+        return {}
+    blocked={r['sn'] for r in bills if r['kind'] in ('退款','交易收入','优惠券结算') or r['detail']=='退款退优惠券'}
+    blocked.update(sn for _,sn,_,kind,detail,_ in (cached or {}).values()
+                   if kind in ('退款','交易收入','优惠券结算') or detail=='退款退优惠券')
+    successful=[r for r in cases if r['status']=='退款成功']
+    count=Counter(r['sn'] for r in successful)
+    result={}
+    for r in successful:
+        sn,day,value=r['sn'],r['day'],r['amount']
+        if (not sn or sn in blocked or count[sn]!=1 or not day or day not in settled
+                or claims.get(r['ref'])!=(sn,day,value,r['kind'])
+                or r['kind'] not in ('退款','退货退款') or r['coupon']!=0
+                or not r['opened'] or r['opened']>day or type(value) is not int or value<=0):
+            continue
+        rows=list(db.execute("""select p.day,p.paid,p.platform,p.received,p.status,
+            o.deal_at,o.shipped,o.received,o.buyer,o.platform,o.income,o.status,
+            q.status,q.received,q.checked
+            from parts p join payment_orders o using(mid,sn) join order_recheck q using(mid,sn)
+            where p.mid=? and p.sn=?""",(mid,sn)))
+        if len(rows)!=1:continue
+        sold,buyer,coupon,gross,state,deal,shipped,received,paid,promo,income,status,latest,amount,checked=rows[0]
+        if (not sold or not deal or not shipped or received or not checked or checked[:10]<=day
+                or not sold==deal[:10]<=r['opened'] or not deal<=shipped or shipped[:10]>day
+                or not state==status==latest=='已发货，退款成功'
+                or any(type(v) is not int or v<0 for v in (buyer,coupon,gross,paid,promo,income,amount))
+                or not value<buyer==paid==r['order_amount'] or coupon!=promo
+                or not buyer+coupon==gross==income==amount
+                or (payments or {}).get(sold,{}).get('verified') is not True):
+            continue
+        try:start=date.fromisoformat(sold)
+        except ValueError:continue
+        n=(date.fromisoformat(today)-start).days
+        if 0<n<=90 and all(str(start+timedelta(days=i)) in settled for i in range(n)):
+            result[r['ref']]=(sn,day,value)
+    return result

@@ -4,6 +4,7 @@ from contextlib import closing
 import datetime as dt
 from pathlib import Path
 
+from receivable_check import OPEN_PAID,OPEN_RETURN
 from business_ledger import connect
 from profit_import import NO_DEAL_REFUND
 
@@ -113,6 +114,9 @@ def details(days,tables,today,products):
             else:
                 add(d,'支付','缺资料',p.get('reason') or '日报或支付订单未齐。','待核',
                     '等待日报更新并补采含支付时间的订单报表。')
+        elif p.get('marketingDiscount') and p.get('remainingDelta')==0:
+            add(d,'支付','已解释',f"日报 {money(p['reportedAmount'])}，减商家营销优惠 {money(p['marketingDiscount'])}，"
+                f"等于订单实收 {money(p['paidAmount'])}。",'核对后差额 ¥0.00','按商家实收核算，优惠不重复扣除。')
         elif any(p.get(k) for k in ('priorPaid','laterDeals','noDealRefunds')):
             add(d,'支付','已解释',f"当日支付后续成团 {p['laterDeals']} 笔，未成交退款 {p['noDealRefunds']} 笔，"
                 f"此前支付当日成团 {p['priorPaid']} 笔。",f"支付 {p['paidOrders']} 笔，成交 {day['detailOrders']} 笔",
@@ -134,6 +138,9 @@ def details(days,tables,today,products):
             add(d,'退券','已解释',f'{len(included)} 笔售后原值 {money(total)} 已包含退券。'
                 f'其中资金退款本金 {money(principal)}，退券 {money(coupon)}。',
                 '原值含券 '+money(coupon),'只对这几笔拆分，退款按本金核算，退券在资金日单列一次。')
+        if day.get('receivableRefund'):
+            add(d,'退款','已解释','已发货未回款的部分退款，按退款成功日冲减应收，实际资金流水单独核对。',
+                '冲减应收 '+money(day['receivableRefund']),'资金结算后核销，不重复扣减。')
         if not a.get('debits') or not a.get('refunds') or a.get('unmatchedRefundPosting'):
             missing=[r for r in group if r[6] is None]
             no_receipt=sum(r[2] in pending and r[2] not in cash_orders and pending[r[2]][3] is None for r in missing)
@@ -185,6 +192,10 @@ def details(days,tables,today,products):
         reviewed=(age>=15 or '已收货' in state or '确认收货' in state or
                   any(k in reason for k in ('待核','变化','差异','退款')) or
                   any(r[8]=='金额有变化' for r in group))
+        if reason in (OPEN_PAID,OPEN_RETURN):
+            add(d,'回款','待结算',f'{state}。{reason}。',f'{len(group)} 笔，已见回款 '+money(sum(r[3] for r in group)),
+                '日终账单生成后核实，当前金额不计为已结算。')
+            continue
         value='金额待核'
         if not reason.startswith('回款凭据待核') and all(type(r[2]) is int for r in group):
             value='原单实收 '+money(sum(r[2] for r in group))

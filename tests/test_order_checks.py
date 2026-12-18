@@ -49,6 +49,7 @@ class OrderChecks(unittest.TestCase):
             day.update(detailOrders=len(sold), income=sum(r[8] for r in sold))
         tables = dict(orders=dict(rows=self.orders), returns=dict(rows=self.claims),
                       cash=dict(rows=self.cash), ordercoupons=dict(rows=self.vouchers))
+        tables['pending']=dict(rows=getattr(self,'pending',[]))
         if hasattr(self, 'audit'):
             tables['daily'] = dict(rows=self.audit)
         tables.update(marketing_subsidies.build(self.days, tables))
@@ -58,6 +59,26 @@ class OrderChecks(unittest.TestCase):
         rows = table['rows']
         self.assertEqual(len(rows), len({r[1] for r in rows}))
         return {r[1]: dict(zip(table['fields'], r, strict=True)) for r in rows}
+
+    def test_accrual_keeps_unseen_debit_empty(self):
+        self.sale(status='已发货，退款成功')
+        self.claim(amount=300,debit=None,returned=None)
+        self.claims[0][14]=order_checks.ACCRUAL_NOTE
+        row=self.read()['a']
+        self.assertEqual(row['核验状态'],'待回款')
+        self.assertEqual(row['对照本金¥'],300)
+        self.assertIsNone(row['退款扣账¥'])
+        self.assertIsNone(row['本金差额¥'])
+        self.assertEqual(self.read({'a'})['a']['核验状态'],'待核')
+
+    def test_matched_open_posting_requires_independent_components(self):
+        self.sale()
+        self.pay(day=TODAY)
+        self.pending=[[A,'a',1000,1000,None,'已收货','已收货',None,'一致',None,None,order_checks.OPEN_PAID]]
+        self.assertEqual(self.read()['a']['核验状态'],'待日终')
+        self.cash[0][4]-=1
+        self.cash[1][4]+=1
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
 
     def test_offsetting_errors_across_orders_and_legs_are_both_visible(self):
         for sn, cash, coupon in [('a', 905, 95), ('b', 895, 105)]:

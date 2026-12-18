@@ -266,3 +266,12 @@ dialog::backdrop,#shade{background:#14263b52}
 #profitReview .profit-gap a:first-of-type{border-top:0}
 #profitReview .profit-gap a:last-child{padding-bottom:0}
 #profitReview details+h3{margin-top:12px}
+.banner.balanced{background:var(--soft);border-color:var(--line);color:var(--ink)}
+.banner.balanced .text{color:var(--blue)}
+#paymentDetails{margin:12px 0 20px}
+#paymentDetails[hidden]{display:none}
+#paymentDetails a{align-items:flex-start;gap:12px}
+#paymentDetails span{min-width:0;overflow-wrap:anywhere}
+#paymentDetails small{display:block;margin-top:5px;color:var(--sub);line-height:1.6}
+#paymentDetails strong{white-space:nowrap}
+@media(max-width:600px){#paymentDetails a{flex-direction:column;gap:6px}}

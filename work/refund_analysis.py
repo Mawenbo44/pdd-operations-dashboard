@@ -77,7 +77,7 @@ def _total(rows, column):
         return sum(values)
 
 
-def _summary(day, label, rows, complete, today, verified):
+def _summary(day, label, rows, complete, today, verified, reductions):
     if not complete and not rows:
         return [day, label, None, None, None, None, None, '今日未结' if today else '售后待核']
     notes = []
@@ -87,7 +87,10 @@ def _summary(day, label, rows, complete, today, verified):
         notes.append('含分类待核')
     orders = len({r[2] for r in rows}) if all(r[2] for r in rows) else None
     # A single unknown debit must not become a partial, seemingly final sum.
-    amounts = [_total(rows, i) for i in (4, 5, 6)]
+    posted = [r for r in rows if r[3] not in reductions]
+    amounts = [_total(rows, 4), _total(posted, 5), _total(posted, 6)]
+    if len(rows) != len(posted):
+        notes.append(f'{len(rows)-len(posted)} 笔已冲减应收，另列实际扣账')
     for index, known in enumerate(verified, 1):
         if not known:
             amounts[index] = None
@@ -96,7 +99,7 @@ def _summary(day, label, rows, complete, today, verified):
     return [day, label, len(rows), orders, *amounts, '；'.join(notes) or '已核']
 
 
-def build(days, tables, facts, *, conflicts=()):
+def build(days, tables, facts, *, conflicts=(), reductions=None):
     """One row per successful case. An order can contribute to more than one bucket."""
     groups = defaultdict(list)
     funds = _linked_funds(tables)
@@ -126,14 +129,31 @@ def build(days, tables, facts, *, conflicts=()):
             and _total(items, 4) == d['detailRefund']
         )
         coverage[day] = {'refunds': complete}
-        verified = tuple(type(d.get(key)) is int and _total(items, index) == d[key]
+        # A verified reduction identifies a partial refund before collection.
+        # Keep the absent cash amounts empty on the case and sum posted rows separately.
+        offsets = (reductions or {}).get(day, {})
+        if offsets:
+            candidates = [r for r in items if r[3] in offsets]
+            if (not complete or len(candidates)!=len(offsets)
+                    or len({r[3] for r in candidates})!=len(offsets)
+                    or any(offsets[r[3]]!=(r[2],r[4]) or r[5:7]!=[None,None]
+                           or r[9]!='已发货未收货' or type(r[7]) is not int
+                           or type(r[4]) is not int or not 0<r[4]<r[7] for r in candidates)
+                    or _total(candidates,4)!=d.get('receivableRefund')):
+                offsets = {}
+            else:
+                for row in candidates:
+                    row[1], row[8], row[10] = category(row[9],'部分'), row[4], '部分'
+                    row[18] = '已发货未收货，唯一成功退款低于买家实付，按成功日冲减应收'
+        posted = [r for r in items if r[3] not in offsets]
+        verified = tuple(type(d.get(key)) is int and _total(posted, index) == d[key]
                          for key, index in (('debited', 5), ('refundCoupon', 6)))
-        totals.append(_summary(day, '合计', items, complete, today, verified))
+        totals.append(_summary(day, '合计', items, complete, today, verified, offsets))
         buckets = defaultdict(list)
         for row in items:
             buckets[row[1]].append(row)
         for label in CATEGORIES:
-            totals.append(_summary(day, label, buckets[label], complete, today, verified))
+            totals.append(_summary(day, label, buckets[label], complete, today, verified, offsets))
     return {
         'refundstages': dict(title='退款分类', fields=STAGE_FIELDS, rows=totals, coverage=coverage),
         'refundlinks': dict(title='退款订单关联', fields=LINK_FIELDS, rows=links),

@@ -68,11 +68,14 @@ def failure(db,mid,source,start,end):
 def bill_match_key(when,sn,amount,kind,detail,description):
     """Compare signed postings without rewriting the original ledger or its IDs.
 
-    The statement omits the live income subtype on a positive, orderless
-    shop-deposit transfer. Both descriptions identify a non-operating transfer.
+    Only these signed, explicitly described entries omit their live subtype
+    on statements. Preserve the order key, cents, date and original label.
     """
     if (sn=='' and type(amount) is int and amount>0 and kind=='其他'
             and detail=='其他收入' and description=='转账-店铺保证金'):
+        detail='其他'
+    if (isinstance(sn,str) and sn.strip() and type(amount) is int and amount<0 and kind=='其他'
+            and detail=='其他支出' and description=='售后费用-小额打款'):
         detail='其他'
     return when,sn,amount,kind,detail,description
 
@@ -536,7 +539,11 @@ def enrich(cache,folder,mid,*,sales_db=None):
         out['pending_refund_orders'].update(r['sn'] for r in incomplete if r['sn'])
         # Inspect retained postings even outside the live profit window. An
         # absent charge is not proof of how much the platform or shop bore.
-        out['refund_without_receipt']={r['day'] for r in cases if r['sn'] and r['day'] in complete
+        from refund_links import receivable_refunds,successful_claims
+        accrued=receivable_refunds(db,mid,cases,evidence,old['bills'],complete,out['payment_proof'],str(today),
+                                    successful_claims(sales_db,mid))
+        out['accrued_refunds']=accrued
+        out['refund_without_receipt']={r['day'] for r in cases if r['ref'] not in accrued and r['sn'] and r['day'] in complete
                 and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}
         out['uncertain_refund_coupons']={r['day'] for r in cases if r['coupon']
                 and r['sn'] not in out['principal_orders']}
@@ -578,6 +585,6 @@ def enrich(cache,folder,mid,*,sales_db=None):
                     parts,matched,reviews(folder,mid),complete,closed_orders,closed_applications,
                     stages=stages,disputed=disputes)
         out['care']=care
-        out['unmatched_refunds']={r['day'] for r in cases if r['day'] in complete and r['sn'] not in out['principal_orders']}
+        out['unmatched_refunds']={r['day'] for r in cases if r['ref'] not in accrued and r['day'] in complete and r['sn'] not in out['principal_orders']}
         out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
         return out

@@ -214,6 +214,7 @@ def _proof(db, mid, scope, folder):
     closed = _closed_orders(db, mid)
     expected, cross = {}, {}
     inconsistent = set()
+    invalid_receipts = set()
     for row in db.execute("select * from facts.payment_orders where mid=?", (mid,)):
         pay = (row['paid_at'] or '')[:10]
         deal = (row['deal_at'] or '')[:10]
@@ -225,6 +226,11 @@ def _proof(db, mid, scope, folder):
         if pay in days:
             item = days[pay]
             item['paidOrders'] += 1
+            if (not row['sn'] or any(type(row[k]) is not int or row[k] < 0
+                                     for k in ('buyer', 'platform', 'income'))
+                    or row['buyer'] + row['platform'] != row['income']
+                    or not deal or row['paid_at'] > row['deal_at']):
+                invalid_receipts.add(pay)
             # The platform's payment amount includes platform coupons. Do not add instant
             # payment discounts, subtract successful refunds or substitute merchant receipts.
             item['paidAmount'] = _sum(_sum(item['paidAmount'], row['buyer']), row['platform'])
@@ -275,6 +281,12 @@ def _proof(db, mid, scope, folder):
                 or item['dealOrders'] != item['sameDay'] + item['priorPaid']):
             if not issues:
                 issues.append('支付与成交分流待核')
+        # This is only a candidate. A second, independent order feed is
+        # mandatory for using receipts when the platform metric differs.
+        if (issues == ['支付金额不符'] and d not in invalid_receipts
+                and item['sameDay'] == n == item['dealOrders'] and n > 0
+                and item['dealIncome'] == item['paidAmount'] < amount):
+            item['receiptCandidate'] = amount
         item['verified'] = not issues
         item['reason'] = '；'.join(issues) or '支付日报、逐单成交与跨日分流已核实'
     return days

@@ -268,11 +268,17 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 
 单店经营概览的 `days[].payment` 和「支付与成交核对」表使用同店、同日的[支付凭据](PAYMENT_EVIDENCE.md)。`reportedAmount` 为交易日报支付额，`paidAmount` 为按支付日去重的订单合计，`amountDelta` 按明细减日报计算，单位均为分。对应单数为 `reportedOrders`、`paidOrders`、`orderDelta`。任意一侧缺失时相应差额为 `null`。只在 `verified` 为真时展示跨日分流，不得将摘要的支付单数作为当天成交单数。商品流量表在原列后增加订单支付件数、支付日差异和核验说明。商品未披露且无对应交易时保留空值。
 
+仅在商家营销优惠与整日订单及日报核对通过时，payment 增加商品总价 goodsTotal、满件折扣 multiDiscount、满减 thresholdDiscount、商家营销优惠 marketingDiscount 和核对后差额 remainingDelta，均为整数分。amountDelta 保留原值。缺少逐单依据时不能把差额当作营销优惠，核对后差额留空。
+
 ## 日报发布时间与同步状态
 
 北京时间 03:00 前，只有昨日日报和可能尚未结清的今日日报待发布，且商品、推广和其他采集步骤均无失败时，任务状态返回 `waiting=true`、`ok=false`、`failed=[]`。页面提示 05:00 自动采集。该状态不会授予日报完整覆盖。旧日期缺失、权限受限、采集异常或其他步骤失败必须分别保留。支付金额差异采用逐日绝对值求和，只作核查提示，不计入收支。
 
 ## 退款完成日与资金扣账日
+
+单店摘要的 `days[].receivableRefund` 是已计入核算退款的应收冲减，单位为分。来源不足或两套核算结果不一致时为 `null`。已核算日满足 `refund = debited + receivableRefund`。资金日支出仍以实际账单为准。未入账时 `returns`、`refundlinks` 和 `orderchecks` 的实际退款扣账与流水编号留空。退款分类只对已核实的单次应收冲减使用成功退款金额判定部分退款，分类汇总中的已核本金和退券只统计已匹配扣账的记录，核验列另列冲减笔数。
+
+逐单对账新增「待日终」状态，表示可核对的当日回款或当日退款尚未日结。已核实的未回款部分退款在「待回款」下注明冲减应收。均不作实际入账确认。
 
 单店概览的 `days[].refundTiming` 用于解释跨期退款。返回空数组表示该日期没有跨日扣款，返回 `null` 表示暂不能完成逐笔核对。数组按售后完成日 `completed` 和资金扣账日 `posted` 合并，金额 `principal` 和 `coupon` 以分计，`principalCount` 和 `couponCount` 统计各自的流水条数。条目同时出现在取数窗口内的两个相关日期。计算选定期间的期前扣款只取扣账日一侧，计算期后扣款只取完成日一侧。跨日但两端均落在选定期间内的记录不调整期间总额。该字段不返回订单号或流水号。
 

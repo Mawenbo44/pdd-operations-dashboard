@@ -82,6 +82,13 @@ class DailyReconciliation(unittest.TestCase):
         self.t='2026-06-17'
         self.assertEqual('待核',self.rows()[0][2])
 
+    def test_matching_live_postings_are_not_overdue(self):
+        row=[self.d,'PRIVATE',800,800,None,'已收货','已收货',None,'一致',None,None,'当日回款分项相符，等待日终结算']
+        self.tables['pending']=dict(rows=[row])
+        self.assertEqual('待结算',self.rows()[0][2])
+        row[-1]='回款凭据待核，入账日账单未结或不完整'
+        self.assertEqual('待核',self.rows()[0][2])
+
     def test_unclosed_bill_cannot_be_receivable(self):
         row=[self.d,'PRIVATE',800,100,None,'已收货',None,None,None,None,None,'回款凭据待核，入账日账单未结或不完整']
         header,aging=backlog(dict(rows=[row]),self.t)

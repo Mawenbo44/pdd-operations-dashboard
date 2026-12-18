@@ -51,6 +51,20 @@ class ReceiptCoverage(unittest.TestCase):
         self.rows={k:t['rows'] for k,t in self.report['tables'].items()}
         self.recheck=receivable_check.candidates(self.db,1,self.day(89))
 
+    def test_same_day_exact_components_are_open_not_settled(self):
+        self.sale(status='已收货')
+        receivable_check.init(self.db)
+        self.db.execute("insert into order_recheck values(1,'a',?,'已收货',1000)",(ledger.stamp(),))
+        self.bill('p',0,940)
+        self.bill('c',0,60,kind='优惠券结算',detail='优惠券补贴')
+        self.close()
+        self.load()
+        self.assertEqual(self.rows['pending'][0][-1],'当日回款分项相符，等待日终结算')
+        self.assertIsNone(self.rows['receipts'][0][6])
+        self.db.execute("update bills set amount=case bid when 'p' then 939 else 61 end")
+        self.load()
+        self.assertIn('待核',self.rows['pending'][0][-1])
+
     def test_legacy_daily_owner_mismatch_invalidates_only_affected_day(self):
         for age,owner in ((4,2),(5,1)):
             d=self.day(age)

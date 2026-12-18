@@ -96,6 +96,13 @@ class PaymentEvidence(unittest.TestCase):
             self.assertEqual(json.loads(db.execute("select payload from detail_daily where state_date=?", (A,)).fetchone()[0]), raw)
             self.assertEqual(db.execute("select status from detail_coverage where day=?", (A,)).fetchone()[0], 'partial')
 
+    def test_explicit_zero_rate_without_traffic_needs_full_empty_export(self):
+        self.partial_day(uv=0,markers='---V--',payUvRto=0)
+        self.assertTrue(self.proof()[A]['verified'])
+        with closing(ledger.connect(self.folder)) as db,db:
+            db.execute('update payment_days set paid_n=1 where day=?',(A,))
+        self.assertFalse(self.proof()[A]['verified'])
+
     def test_positive_product_payment_blocks_zero_when_traffic_is_incomplete(self):
         import morning_review
         self.partial_day(uv=10, markers='---V--', payUvRto=0)

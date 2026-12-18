@@ -66,6 +66,21 @@ class BillIdentityTests(unittest.TestCase):
         self.assertEqual(saved[0][2:8],tuple(row))
         self.assertEqual(json.loads(saved[0][-1])['platformBillId'],'one')
 
+    def test_small_after_sale_payout_is_one_signed_order_payment(self):
+        row=[str(self.d),'order',-250,'其他','其他','售后费用-小额打款']
+        live=row.copy()
+        live[4]='其他支出'
+        self.seed('导出-1',row,self.export)
+        for i,value in [(1,''),(1,'other'),(2,250),(2,-251),(3,'其他支出'),(5,'售后费用-其他')]:
+            changed=live.copy()
+            changed[i]=value
+            self.reject({'one':changed})
+        self.reject({'one':live},{'one':{'createdAt':self.at+1}})
+        self.save({'one':live})
+        self.save({'one':live})
+        self.assertEqual(len(self.snapshot()[0]),1)
+        self.assertEqual(self.snapshot()[0][0][2:8],tuple(row))
+
     def test_similar_labels_cannot_clear_other_transactions(self):
         d=str(self.d)
         for sn,amount,desc in [('order',100,'转账-店铺保证金'),('',-100,'转账-店铺保证金'),

@@ -66,6 +66,45 @@ class RefundProfit(unittest.TestCase):
         data=profit_store.data(self.root,1)
         return data['incremental']['days'],data['selected']
 
+    def test_approved_partial_refund_reduces_open_receivable_until_real_posting(self):
+        import payment_evidence, receivable_check
+        from refund_links import receivable_refunds,successful_claims
+        self.report(self.b,90,1)
+        self.case('one',self.b,90)
+        payment_evidence.init(self.ledger)
+        receivable_check.init(self.ledger)
+        status='已发货，退款成功'
+        with self.ledger:
+            self.ledger.execute('update cases set order_amount=300')
+            self.ledger.execute("insert into parts(mid,sn,day,line,paid,platform,received,status,qty) values(1,'a',?,1,300,30,330,?,1)",(self.a,status))
+            self.ledger.execute("""insert into payment_orders(mid,sn,deal_at,shipped,buyer,platform,income,status)
+                                 values(1,'a',?,?,300,30,330,?)""",(self.a+' 09:00:00',self.a+' 11:00:00',status))
+            self.ledger.execute("insert into order_recheck values(1,'a',?,?,330)",(ledger.stamp(),status))
+        today=str(dt.date.fromisoformat(self.c)+dt.timedelta(days=1))
+        cases=list(self.ledger.execute('select * from cases'))
+        def read(bills=(),live=None,days=None):
+            return receivable_refunds(self.ledger,1,cases,bills,live,set(days or self.days),
+                                       {self.a:dict(verified=True)},today,successful_claims(self.db,1))
+        self.assertEqual(read(),{'one':('a',self.b,90)})
+        with self.db:self.db.execute("update p_ref set cents=91")
+        self.assertFalse(read())
+        with self.db:self.db.execute("update p_ref set cents=90")
+        self.assertFalse(read(days=[self.b,self.c]))
+        self.assertFalse(read(live={'paid':[self.a,'a',300,'交易收入','交易收入','']}))
+        self.assertFalse(read([dict(sn='a',kind='退款',detail='退款')]))
+        with self.ledger:
+            ledger.record(self.ledger,1,'bills',{str(dt.date.fromisoformat(today)+dt.timedelta(days=n)):0 for n in (0,1)})
+        with patch('payment_reconciliation.read_checked',return_value={self.a:dict(verified=True)}):
+            before=self.results()[0][self.b]
+            self.assertEqual(before['receivableRefunds'],{'one':('a',90)})
+            self.assertEqual(before['refund'],90)
+            self.bill('new',self.c,-90)
+            after=self.results()[0][self.b]
+            self.assertEqual(after['refund'],90)
+            self.assertNotIn('receivableRefunds',after)
+        with self.ledger:self.ledger.execute('update order_recheck set received=329')
+        self.assertFalse(read())
+
     def test_older_principal_posts_with_distinct_coupon_during_window(self):
         prior=str(dt.date.today()-dt.timedelta(days=95))
         self.case('prior',prior,2000)

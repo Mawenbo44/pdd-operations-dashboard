@@ -94,6 +94,16 @@ class OfficialFiles(unittest.TestCase):
         for r in (rows[:-1],rows[:2]+rows[1:],rows[:2]+[['总计','2.33']]):
             with self.assertRaises(ValueError):parse_promotion(r,self.date,self.date)
 
+    def test_new_promotion_layout_only_books_ad_account_spend(self):
+        header=['日期','总营销花费(元)','推广花费(元)','其他','结算券花费(元)']
+        day=[str(self.date),'3.01','2.34','0','0.67']
+        total=['总计',*day[1:]]
+        self.assertEqual(parse_promotion([header,day,total],self.date,self.date),{str(self.date):234})
+        for invalid in (header[:-1],header+['推广花费(元)'],header+['花费(元)']):
+            with self.assertRaises(ValueError):parse_promotion([invalid,day,total],self.date,self.date)
+        for invalid in (day[:-1],day[:-1]+['0.68'],day[:-1]+['-'],[day[0],'3.00','2.34','0','0.66']):
+            with self.assertRaises(ValueError):parse_promotion([header,invalid,total],self.date,self.date)
+
     def test_historical_order_with_current_receipt(self):
         import sqlite3
         import collect_phase,collection_report

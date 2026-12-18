@@ -744,6 +744,36 @@ class DeskBrowser(unittest.TestCase):
         p.locator('#results .empty').filter(has_text='售后明细与汇总版本不同').wait_for()
         self.assertEqual(summary.count(),0)
 
+    def test_payment_difference_resolved_single_and_mixed_stores(self):
+        p=self.page
+        p.set_viewport_size({'width':390,'height':850})
+        date=dt.datetime.now(ledger.TZ).date()
+        a,b=[str(date-dt.timedelta(days=n)) for n in (2,1)]
+        verified=dict(verified=True,orderDelta=0,reportedOrders=2,paidOrders=2,reportedAmount=277,paidAmount=240,
+                      amountDelta=-37,goodsTotal=290,multiDiscount=5,thresholdDiscount=8,marketingDiscount=37,remainingDelta=0)
+        self.days=[dict(day=a,payment=verified,profitConfirmed=True,profit=187,gaps=[]),
+                   dict(day=b,payment=dict(verified,verified=False,amountDelta=12,paidAmount=289),profitConfirmed=False,
+                        profitPendingReason='退款金额待核',gaps=[])]
+        self.open(f'page=sales&shop={self.a}&from={a}&to={a}')
+        self.assertIn('1 天的订单已对平',p.locator('#info').inner_text())
+        self.assertNotIn('店铺日',p.locator('#info').inner_text())
+        p.locator('#showPayments').click()
+        panel=p.locator('#paymentDetails')
+        for t in ('¥0.37','已对平 ¥0.00','已确认利润 ¥1.87','满件折扣 ¥0.05','满减 ¥0.08'):
+            self.assertIn(t,panel.inner_text())
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        url=panel.locator('a').first.get_attribute('href')
+        self.assertIn('shop='+self.a,url)
+        self.assertIn('from='+a,url)
+        p.locator('#showPayments').click()
+        self.assertTrue(panel.is_hidden())
+        self.open(f'page=sales&from={a}&to={b}')
+        self.assertIn('2 家店共涉及 2 天',p.locator('#info').inner_text())
+        self.assertIn('明细高出 ¥0.24',p.locator('#info').inner_text())
+        p.locator('#showPayments').click()
+        self.assertIn('退款金额待核',panel.inner_text())
+        self.assertEqual(panel.locator('a').count(),4)
+
     def test_confirmed_profit_subtotal_excludes_estimates_and_unverified_days(self):
         p=self.page
         p.set_viewport_size({'width':390,'height':850})
