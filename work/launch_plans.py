@@ -399,8 +399,7 @@ def _suggest(p,mode,n,obs,rates):
         if form['ad'] is None:
             room=0
             if reference and reference>promo:
-                receipt=reference-promo
-                room=receipt-ceil(receipt*fee,BPS)-base-fixed-ceil(receipt*form['targetBps'],BPS)
+                room=product._ad_limit(base+fixed,fee,form['targetBps'],reference,promo) or 0
             form['ad']=max(room,0)*mode[3]//100
             if p['daily']==0:
                 form['ad']=0
@@ -432,9 +431,7 @@ def _suggest(p,mode,n,obs,rates):
         receipt=price-promo
         net=receipt-ceil(receipt*fee,BPS)-total
         required=fixed+ceil(receipt*form['targetBps'],BPS)
-        limit=form['ad']+net-required
         discount=price-(target-promo)
-        roi=ceil(receipt*100,limit)/100 if limit else None
         if peer and peer>promo:
             # Stress-test a displayed price, never treat another account's coupon as our receipt.
             receipt_at_peer=peer-promo
@@ -464,6 +461,9 @@ def _suggest(p,mode,n,obs,rates):
         # A higher single-order quote can land in a different rounding gap.
         single_floor,_=product._offer_window(total+fixed,fee,form['targetBps'],single,discount)
         single=max(single,single_floor)
+        limit=min(product._ad_limit(base+fixed,fee,form['targetBps'],value,promo)
+                  for value in (price,single))
+        roi=ceil(receipt*100,limit)/100 if limit else None
     if price>product.MAX_FEN or single>product.MAX_FEN:
         raise ValueError('售价超出范围，请调整进货成本、目标或费率')
     form['price']=price

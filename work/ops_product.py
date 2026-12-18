@@ -77,6 +77,8 @@ def _offer_window(total,fee,goal,price,promo):
     """
     first=_floor_price(total,fee,goal)
     if first is None:return None,None
+    # A free order has no margin denominator and cannot pass publication.
+    first=max(1,first)
     # ceil(a)+ceil(b) <= ceil(a+b)+1. Above this bound every receipt
     # qualifies, so even a very large price/discount costs <= 10000 checks.
     end=_ceil((total+1)*BPS,BPS-fee-goal) if fee and goal else first
@@ -92,6 +94,21 @@ def _offer_window(total,fee,goal,price,promo):
         if x-_ceil(x*fee,BPS)-total<_ceil(x*goal,BPS):
             lowest=x+1
     return lowest+promo,limit
+
+
+def _ad_limit(base,fee,goal,price,promo):
+    """Largest per-order spend meeting the goal at *every* permitted checkout price."""
+    if None in (base,fee,goal,price,promo) or fee+goal>=BPS or price<=promo:return None
+    receipt=price-promo
+    reserve=receipt-_ceil(receipt*fee,BPS)-_ceil(receipt*goal,BPS)
+    if reserve<base:return None
+    if promo and fee and goal:
+        # Two ceilings differ from a single ceiling by at most one fen.
+        # The single-ceiling remainder never decreases as receipt rises.
+        # So the worst case is this reserve or exactly one fen lower.
+        _,cap=_offer_window(reserve,fee,goal,price,None)
+        if cap is None or cap<promo:reserve-=1
+    return reserve-base if reserve>=base else None
 
 
 def covers_offer(p,pricing,single,*,fixed=0):
@@ -123,13 +140,13 @@ def _pricing(p,checks):
     even=_floor_price(total,rate,0)
     break_even=None if None in (even,promo) else even+promo
     target,max_promo=_offer_window(total,rate,goal,price,promo)
-    if target is not None and target>_floor_price(total,rate,goal)+promo:
+    if target is not None and target>max(1,_floor_price(total,rate,goal))+promo:
         checks.append('平台费和目标利润分别向上取整。目标标价与优惠上限已避开不达标的金额，优惠从零起逐分核验。')
-    max_ad=None
-    if None not in (base,fee,goal) and receipt and rate+goal<BPS:
-        available=receipt-fee-base-_ceil(receipt*goal,BPS)
-        if available>=0:max_ad=available
-        else:checks.append('按当前优惠，即使取消推广也达不到目标利润率，请复核售价和履约成本。')
+    max_ad=_ad_limit(base,rate,goal,price,promo)
+    if max_ad is None and None not in (base,fee,goal) and receipt and rate+goal<BPS:
+        checks.append('即使取消推广，当前优惠范围内仍有价格达不到目标利润率，请复核售价和履约成本。')
+    elif max_ad is not None and ad is not None and ad>max_ad and margin is not None and margin>=goal:
+        checks.append('用足优惠时达标，但部分优惠金额下无法达标，请降低推广费或重新定价。')
     if None not in (rate,goal) and rate+goal>=BPS:
         checks.append('平台费率与目标利润率合计达到或超过 100%，无法给出可靠的目标价。')
     if receipt==0:checks.append('优惠后金额为零，无法计算利润率。')

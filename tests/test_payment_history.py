@@ -71,6 +71,15 @@ class PaymentHistory(unittest.TestCase):
         self.save(delivered)
         self.assertFalse(import_conflicts.pending_payments(f.ledger, 1))
         self.assertIsNotNone(history()[1])
+        # The order now proves dispatch, while the claim still explicitly
+        # says pre-dispatch. A payment-only correction cannot clear both.
+        rows=self.fixture.read()
+        self.assertIsNone(rows[f.a]['cost'])
+        self.assertIsNone(rows[f.a]['profit'])
+        self.assertIsNone(rows[f.b]['profit'])
+        with f.ledger,f.db:
+            f.ledger.execute("update cases set kind='退款'")
+            f.db.execute("update p_ref set kind='退款'")
         self.assertEqual(self.fixture.read()[f.a]['cost'], 500)
         with self.assertRaises(ValueError):
             payment_evidence.save(f.root, 1, [dict(delivered, 确认收货时间='')], f.a, f.a)

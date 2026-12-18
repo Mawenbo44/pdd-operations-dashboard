@@ -294,6 +294,7 @@ class ProfitTests(unittest.TestCase):
             self.db.execute('delete from p_cost')
         day = profit_store.data()['selected'][self.day]
         self.assertTrue(day['omit'])
+        self.assertFalse(day['estimated'])
         self.assertEqual(day['before_cost'], 680)
         self.assertIsNone(day['cost'])
         self.assertIsNone(day['profit'])

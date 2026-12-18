@@ -361,6 +361,11 @@ def reconcile_sales(db,mid,parts,closed,*,attached=False):
             seen[sn]=d
             result[d][sn]=(value,*identity)
         return result
+    import order_bundles
+    bundles=order_bundles.load(db,mid,schema)
+    if bundles:
+        projected=order_bundles.project((r for _,r in parts),bundles)
+        parts=((r['sn'],r) for r in projected)
     source=index((sn,r['day'],r['received'],r['status'] if 'status' in r.keys() else None,
                   *(r['gid' if k=='goods_id' else k] for k in fields)) for sn,r in parts)
     projection=','.join(['sn','day','income','status' if 'status' in columns else 'NULL',*fields])
@@ -551,7 +556,17 @@ def enrich(cache,folder,mid,*,sales_db=None):
         for orders in rejected['refunds'].values():
             out['pending_refund_orders'].update(orders)
         out['sale_conflicts']=rejected['orders']
-        parts=list(db.execute("select * from parts where mid=?",(mid,)))
+        import order_bundles
+        bundles=order_bundles.load(sales_db,mid) if sales_db is not None else {}
+        parts=list(order_bundles.project(db.execute("select * from parts where mid=?",(mid,)),bundles))
+        if bundles:
+            # An actual-cost override must never revive a lost raw line or payment.
+            matched={r['sn'] for r in parts if 'bundle' in r.keys()}
+            invalid=order_bundles.payment_mismatches(db,mid,bundles)
+            invalid.update(order_bundles.quick_mismatches(bundles,old))
+            for sn,b in bundles.items():
+                if sn in invalid or sn not in matched or b['day'] not in closed_orders:
+                    out['sale_conflicts'].setdefault(b['day'],set()).add(sn)
         out['split_expenses']=set()
         if sales_db is not None:
             # Cost overrides and their previews are available for all retained
@@ -592,5 +607,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
                     prior=prior_unshipped(db,sales_db,mid,start,cases,parts))
         out['care']=care
         out['unmatched_refunds']={r['day'] for r in cases if r['ref'] not in accrued and r['day'] in complete and r['sn'] not in out['principal_orders']}
-        out['multi_days']={r[0] for r in db.execute('select day from parts where mid=? group by day,sn having count(*)>1',(mid,))}
+        tallies=defaultdict(int)
+        for row in parts:tallies[row['day'],row['sn']]+=1
+        out['multi_days']={d for (d,sn),n in tallies.items() if n>1}
         return out

@@ -495,18 +495,19 @@ function profitScope(){
   costDays:need.length,missingOrders,onlyReversed,total:verified.length+pending.length,unit:shops.length===1?'天':'个店铺日'}
 }
 function reviewAction(reason){
- if(/退款|退券|售后|发货|扣回/.test(reason))return ['查退款','returns','exceptions'];
- if(/成本|SKU/.test(reason))return ['核对成本','profit','costGaps'];
- if(/推广/.test(reason))return ['核对推广','ads','ads'];
- if(/资金|费用|扣款/.test(reason))return ['核对流水','funds','cash'];
- if(/支付|成交|订单/.test(reason))return ['查订单','funds','orderchecks'];
- return ['查差异','health','reconciliation']
+ if(/退款|退券|售后|发货|扣回/.test(reason))return ['查看退款','returns','exceptions'];
+ if(/整单实际成本/.test(reason)&&state.role==='owner')return ['补整单成本','costs','orders'];
+ if(/成本|SKU/.test(reason))return ['查看成本','profit','costGaps'];
+ if(/推广/.test(reason))return ['查看推广','ads','ads'];
+ if(/资金|费用|扣款/.test(reason))return ['查看流水','funds','cash'];
+ if(/支付|成交|订单/.test(reason))return ['查看订单','funds','orderchecks'];
+ return ['查看原因','health','reconciliation']
 }
 function accountingGuide(scope){
  const sources=chosen().map(shop=>byShop.get(shop.id)?.accountingRules);
  const catalog=sources[0];
  if(!catalog?.version||!sources.every(c=>c?.version===catalog.version))return '';
- const guide=Object.values(catalog.domains).filter(({page,tab})=>Object.hasOwn(tabs[page]||{},tab))
+ const guide=Object.values(catalog.domains).filter(({page,tab})=>(page!=='costs'||state.role==='owner')&&Object.hasOwn(tabs[page]||{},tab))
   .map(({label,page,tab,basis})=>'<a href="'+esc(href(page,tab))+'#report"><span>'+esc(basis)+'</span><strong>'+esc(label)+' ›</strong></a>').join('');
  const snapshots=scope.verified.filter(x=>x.row.receivableAsOf&&x.row.receivableRefund);
  const asOf=snapshots.length?'<details><summary>查看应收冲减及核对时间</summary>'+note('部分退款按上次账单冲减应收，结算后再核对实际扣款。')+
@@ -527,8 +528,9 @@ function profitReview(scope){
   if(rules&&stops?.length)for(const item of stops){
    const rule=rules.domains?.[item.domain];
    if(!rule||!Object.hasOwn(tabs[rule.page]||{},rule.tab)||!item.reason)continue;
-   const label='查'+rule.label;
-   if(!actions.has(label))actions.set(label,{page:rule.page,tab:rule.tab,items:[]});
+   const readOnly=rule.page==='costs'&&state.role!=='owner';
+   const label=(rule.page==='costs'&&!readOnly?'补':'查看')+rule.label;
+   if(!actions.has(label))actions.set(label,{page:readOnly?'profit':rule.page,tab:readOnly?'orderMargin':rule.tab,items:[]});
    actions.get(label).items.push([rules.kinds?.[item.kind],item.reason].filter(Boolean).join(' · '))
   }
   if(!actions.size)for(const reason of reasons){
@@ -538,9 +540,11 @@ function profitReview(scope){
   }
   const links=[...actions].map(([label,{page,tab,items}])=>{
    const url=href(page,tab,{ids:[shop.id],lo:day,hi:day});
-   return `<a href="${esc(url)}#report"><span>${esc(items.join('、'))}</span><strong>${label} ›</strong></a>`
+   return `<a href="${esc(url)}#report"><span>${esc(items.join('、'))}</span><strong>${esc(label)} ›</strong></a>`
   }).join('');
-  return `<div class="profit-gap"><b>${esc(shop.label)} · ${esc(day)}</b>${links}</div>`
+  const reference=row?.accounting?.state==='blocked'&&row.accounting.reference;
+  const detail=reference?`<p class="profit-reference">${esc(reference)}</p>`:'';
+  return `<div class="profit-gap"><b>${esc(shop.label)} · ${esc(day)}</b>${detail}${links}</div>`
  });
  const rest=list.length>2?`<details><summary>另有 ${list.length-2} ${unit}待核</summary>${list.slice(2).join('')}</details>`:'';
  const kind=scope.onlyReversed?'已核 '+verified.length+' '+unit+'净收支':'已确认利润小计';
@@ -553,7 +557,10 @@ function profitReview(scope){
   if(sold)why.push(sold+' '+unit+'共 '+fmt(unshipped)+' 单，均在发货前全额退款');
   why.push('这些日期无需计商品成本，仍会发生推广费、平台费用或跨日退款。仅凭这部分收支无法判断整个区间的盈亏')
  }
- const action=scope.costDays&&chosen().length===1&&state.role==='owner'?drill('去补成本','costs','missing'):'';
+ const whole=pending.some(x=>x.row?.accounting?.stops?.some(s=>s.domain==='orderCost'));
+ const editable=scope.costDays&&chosen().length===1&&state.role==='owner';
+ const needSku=pending.some(x=>x.row?.missingCostOrders>0&&(!x.row.accounting?.stops?.some(s=>s.domain==='orderCost')||x.row.accounting.stops.some(s=>s.domain==='cost')));
+ const action=editable?((needSku?drill('去补成本','costs','missing'):'')+(whole?drill('补整单成本','costs','orders'):'')):'';
  const needed=scope.costDays?'<div class="cost-link"><span>'+scope.costDays+' '+unit+'共 '+fmt(scope.missingOrders)+
   ' 单缺少商品成本，未按零成本计算。</span>'+action+'</div>':'';
  const context=(why.length?note(why.join('。')+'。'):'')+needed;
@@ -1091,19 +1098,19 @@ function fullRows(d,k,daily){
   }).sort((a,b)=>b[1]-a[1])}
  }
  const perOrder=group(success,r=>r[2]),costs=active.filter(r=>!ok(r[11]));
- if(k==='costGaps')return {fields:['SKU','商品','规格','涉及件数','订单数','首单日期','最近成交日'],rows:[...group(costs,r=>JSON.stringify([r[2],r[3],r[5]]))].map(([_,v])=>{
-  const dates=v.map(r=>r[0]).sort();return [v[0][3],v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
+ if(k==='costGaps')return {fields:['SKU','商品','规格','涉及件数','订单数','首单日期','最近成交日'],rows:[...group(costs,r=>JSON.stringify([r[2],r[3],r[5],r[3]?'':r[1]]))].map(([_,v])=>{
+  const dates=v.map(r=>r[0]).sort();return [v[0][3]||(v[0][4]?.startsWith('整单 · ')?'整单 '+v[0][1]:'待补充'),v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
  }).sort((a,b)=>b[3]-a[3])};
  if(k==='orderMargin')return {fields:['成交日','订单号','商品','订单实收¥','已关联退款扣账¥','退券¥','售后净成本¥','商品成本¥','商品毛利¥','核算说明','其中售后补偿¥','应收冲减¥'],
   rows:active.map(r=>[r[0],r[1],r[4],r[10],r[14],r[15],r[16],r[11],orderMargin(r),r[17],r[18],accrued(r)||null])};
- const groups=group(active,r=>k==='top'?r[2]||'商品待核':JSON.stringify([r[2],r[3]||r[5]]));
+ const groups=group(active,r=>!r[2]?'order:'+r[1]:k==='top'?r[2]:JSON.stringify([r[2],r[3]||r[5]]));
  const result=[];
  for(const [,rows] of groups){
   const r=rows[0],orderIds=new Set(rows.map(x=>x[1])),refunds=[...orderIds].flatMap(sn=>perOrder.get(sn)||[]);
   const posted=rows.filter(x=>!accrued(x));
   const charged=add(posted,14),coupon=add(posted,15),extra=add(rows,16),received=add(rows,10),cost=add(rows,11),claims=new Set(refunds.map(x=>x[2])).size;
   const margin=sum(rows.map(orderMargin));
-  result.push([r[2]?r[4]:'商品待核',r[2],...(k==='top'?[]:[r[3],r[5]]),add(rows,6),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,sum(rows.map(accrued)),margin])
+  result.push([r[2]||r[4]?.startsWith('整单 · ')?r[4]:'商品待核',r[2],...(k==='top'?[]:[r[3],r[5]]),add(rows,6),orderIds.size,received,claims,ratio(claims,orderIds.size),charged,coupon,extra,cost,sum(rows.map(accrued)),margin])
  }
  return {fields:['商品名称','商品ID',...(k==='top'?[]:['SKU','规格']),'成交件数','订单数','订单实收¥','关联退款单数','退款率%','已核退款扣账¥','退券¥','售后净成本¥','成本¥','应收冲减¥','商品毛利¥'],rows:result.sort((a,b)=>(b.at(-9)??-1)-(a.at(-9)??-1))}
 }

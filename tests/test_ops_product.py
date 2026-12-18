@@ -22,8 +22,12 @@ class Pricing(unittest.TestCase):
     def test_units_and_merchant_discount_once(self):
         self.assertEqual(ops.build(product())['pricing'],
             dict(purchase=2400,total=3000,receipt=4000,fee=40,net=960,marginBps=2400,
-                 breakEven=3131,target=3672,maxAd=460,maxPromo=528))
+                 breakEven=3131,target=3672,maxAd=459,maxPromo=528))
         self.assertEqual(ops.build(product(ad=460))['pricing']['marginBps'],1500)
+        self.assertLess(ops.build(product(ad=460,promo=99))['pricing']['marginBps'],1500)
+        self.assertIn('用足优惠时达标',str(ops.build(product(ad=460))['checks']))
+        for promo in range(101):
+            self.assertGreaterEqual(ops.build(product(ad=459,promo=promo))['pricing']['marginBps'],1500)
         self.assertLess(ops.build(product(ad=461))['pricing']['marginBps'],1500)
         self.assertGreaterEqual(ops.build(product(promo=528))['pricing']['marginBps'],1500)
         self.assertLess(ops.build(product(promo=529))['pricing']['marginBps'],1500)
@@ -58,8 +62,8 @@ class Pricing(unittest.TestCase):
         for total,fee,goal in [(0,1,1),(0,0,0),(3,4970,5000),(472,60,500),(16,7600,950),
                                (1,4999,5000),(7,0,9998),(499,560,0),(5,9000,950)]:
             def ok(x,*,f=fee,g=goal,c=total):
-                return (x>0 or not g) and (x-c-(x*f+9999)//10000)*10000>=x*g
-            first=ops._floor_price(total,fee,goal)
+                return x>0 and (x-c-(x*f+9999)//10000)*10000>=x*g
+            first=max(1,ops._floor_price(total,fee,goal))
             for price in (first-1,first,first+1,first+10,first+378,first+10020):
                 if price<0:continue
                 expected=next((x+1 for x in range(price,first-1,-1) if not ok(x)),first)
@@ -73,6 +77,26 @@ class Pricing(unittest.TestCase):
         self.assertEqual(ops._offer_window(472,60,500,ops.MAX_FEN,ops.MAX_FEN-502),
                          (ops.MAX_FEN,ops.MAX_FEN-502))
 
+    def test_max_ad_respects_every_discount_and_never_requires_free_checkout(self):
+        raw=product(cost=471,units=1,shipping=0,pack=0,ad=0,risk=0,feeBps=60,
+                    targetBps=500,price=501,promo=1)
+        self.assertEqual(ops.build(raw)['pricing']['maxAd'],0)
+        for discount,rate in [(0,499),(1,500)]:
+            self.assertEqual(ops.build(dict(raw,ad=1,promo=discount))['pricing']['marginBps'],rate)
+        self.assertIsNone(ops.build(dict(raw,cost=472))['pricing']['maxAd'])
+        free=ops.build(dict(raw,price=10,cost=0,feeBps=0,targetBps=0,promo=0))['pricing']
+        self.assertEqual((free['target'],free['maxPromo']),(1,9))
+        for base,fee,goal in [(0,0,0),(471,60,500),(1,4999,5000),(8,8000,300),(0,3800,0)]:
+            for price in (1,17,499,500,501,504,10003,30003):
+                for promo in (0,1,3,75,price):
+                    if price<=promo:
+                        limit=None
+                    else:
+                        limit=min(v-(v*fee+9999)//10000-(v*goal+9999)//10000-base
+                                  for v in range(price-promo,price+1))
+                        if limit<0:limit=None
+                    self.assertEqual(ops._ad_limit(base,fee,goal,price,promo),limit)
+
     def test_null_and_zero_are_distinct(self):
         p=ops.build(dict(name='测试品'))['pricing']
         self.assertTrue(all(v is None for v in p.values()))
@@ -82,7 +106,7 @@ class Pricing(unittest.TestCase):
         self.assertIsNone(p['maxAd'])
         self.assertEqual(p['fee'],40)
         p=ops.build(product(ad=None))['pricing']
-        self.assertEqual(p['maxAd'],460)
+        self.assertEqual(p['maxAd'],459)
         self.assertIsNone(p['net'])
         p=ops.build(product(price=100,promo=100,stock=1))
         self.assertIsNone(p['pricing']['marginBps'])

@@ -63,7 +63,7 @@ def payment_units(db,mid,parts,payments,sale_totals,days):
         sale=sales.get(sn)
         if (not sn or not pay or not entry or not sale
                 or entry['day']!=deal or sale['day']!=deal
-                or not (entry['gid'] or '').strip() or entry['gid']!=sale['goods_id']
+                or (not (entry['gid'] or '').strip() and 'bundle' not in entry.keys()) or entry['gid']!=sale['goods_id']
                 or (entry['sku'] or '')!=(sale['sku'] or '')
                 or type(entry['qty']) is not int or entry['qty']<=0 or entry['qty']!=sale['qty']
                 or any(type(row[k]) is not int or row[k]<0 for k in ('buyer','platform'))
@@ -74,7 +74,10 @@ def payment_units(db,mid,parts,payments,sale_totals,days):
             invalid.update((pay,deal))
             continue
         if pay in days:
-            units[pay][entry['gid']]+=entry['qty']
+            if 'bundle' in entry.keys():
+                for item in entry['bundle']:units[pay][item['goods_id']]+=item['qty']
+            else:
+                units[pay][entry['gid']]+=entry['qty']
             totals[pay]['paidOrders']+=1
             totals[pay]['paidAmount']+=row['buyer']+row['platform']
             totals[pay]['noDealRefunds' if not deal else 'sameDay' if pay==deal else 'laterDeals']+=1
@@ -221,6 +224,10 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                     missing[d].append('订单件数待核')
                 elif counter[key] is not None:counter[key]+=r['qty']
             order_lines[d]+=1
+    import order_bundles
+    # Unit counts above use the actual lines. The following money, refund,
+    # order-count and settlement checks each need just one verified order.
+    order_bundles.collapse(parts,order_bundles.load(db,mid,'mainshop'))
     refunds=defaultdict(list)
     by_sn=defaultdict(list)
     broken_receipts=set()

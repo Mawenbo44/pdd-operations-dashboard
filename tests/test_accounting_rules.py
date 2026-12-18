@@ -65,6 +65,46 @@ class DailyPolicy(unittest.TestCase):
                          {('collect','payment'),('owner','cost'),('owner','care')})
         self.assertIn('13',row['profitPendingReason'])
 
+    def test_balance_only_when_every_non_cost_input_is_proved(self):
+        sample=self.sample()
+        sample.update(cost=None,profit=None,beforeCost=720,gaps=['2 件缺成本'],missingCostOrders=1)
+        row=copy.deepcopy(sample)
+        info=self.check(row)
+        self.assertIn('仅缺 1 单',info['reference'])
+        self.assertIn('扣商品成本前余额 ¥7.20',info['reference'])
+        self.assertFalse(row['profitConfirmed'])
+        self.assertIsNone(row['profit'])
+        for field in ('beforeCost','fee','extra','subsidy','other','income','reportedRefund','adReport',
+                      'detailOrders','gmv','adAccount','spend','debited','receivableRefund'):
+            row=copy.deepcopy(sample)
+            row[field]+=1
+            with self.subTest(field=field):self.assertNotIn('reference',self.check(row))
+        for field in ('trade','orders','refunds','debits','bills','ads','paymentProof'):
+            row=copy.deepcopy(sample)
+            row['available'][field]=False
+            with self.subTest(field=field):self.assertNotIn('reference',self.check(row))
+        row=copy.deepcopy(sample)
+        row.update(fee=755,beforeCost=-5)
+        self.assertIn('-¥0.05',self.check(row)['reference'])
+        row['gaps'].append('回收价值与额外成本待核')
+        self.assertNotIn('reference',self.check(row))
+
+    def test_compare_both_ad_sources_without_picking_a_profit_or_tolerance(self):
+        for delta,word in ((1,'多'),(-1,'少'),(123,'多'),(-100,'少')):
+            row=self.sample()
+            row.update(profit=None,gaps=['推广支出差异'],adAccount=100+delta,adDelta=delta)
+            row['available']['ads']=False
+            info=self.check(row)
+            self.assertFalse(row['profitConfirmed'])
+            self.assertIsNone(row['profit'])
+            self.assertIn('分天报表 ¥1.00',info['reference'])
+            self.assertIn('账户'+word,info['reference'])
+            if abs(delta)==1:self.assertIn('¥0.01',info['reference'])
+            row['adDelta']*=-1
+            self.assertNotIn('reference',self.check(row))
+            row['adAccount']=None
+            self.assertNotIn('reference',self.check(row))
+
     def test_verification_cannot_be_bypassed_by_a_stale_availability_flag(self):
         row=self.sample()
         row['available']['paymentProof']=False

@@ -29,6 +29,9 @@ window.showCosts=async function(nonce){
  const spec=(r={})=>[r.name,r.spec].filter(Boolean).join(' · ')||'未命名商品';
  const catalog=book.catalog.map(r=>({...r,since:version(r.sku),rate:rates(r.sku)}));
  const bySku=new Map(catalog.map(r=>[r.sku,r]));
+ const bundleItems=r=>Array.isArray(r.items)?r.items:[];
+ const bundleLabel=r=>bundleItems(r).map(i=>
+  `<small>${esc(spec(bySku.get(i.sku)||{name:i.goods,spec:i.spec}))} · SKU ${esc(i.sku)} × ${esc(i.qty)}</small>`).join('');
  const missing=catalog.filter(r=>r.missing);
  // Filtering preserves the server's product order. Never split a product at a page boundary.
  function groups(rows){
@@ -123,7 +126,8 @@ window.showCosts=async function(nonce){
  function draw(){
   const rows=tab==='orders'?orders:tab==='history'?log:tab==='missing'?missing:catalog;
   const query=filter.toLowerCase().trim();
-  filtered=rows.filter(r=>!query||(tab==='history'?[r.memo,labels[r.kind],...r.changes.map(c=>c[0].join(' '))].join(' '):[r.sn,r.sku,bySku.get(r.sku)?.goods_id,bySku.get(r.sku)?.name,bySku.get(r.sku)?.spec].join(' ')).toLowerCase().includes(query));
+  filtered=rows.filter(r=>!query||(tab==='history'?[r.memo,labels[r.kind],...r.changes.map(c=>c[0].join(' '))].join(' '):[r.sn,r.sku,bySku.get(r.sku)?.goods_id,bySku.get(r.sku)?.name,bySku.get(r.sku)?.spec,
+   ...bundleItems(r).flatMap(i=>[i.sku,i.goods_id,i.goods,i.spec])].join(' ')).toLowerCase().includes(query));
   const products=inventory?groups(filtered):[],pages=batches(products,30);
   const max=Math.max(1,inventory?pages.length:Math.ceil(filtered.length/30));
   pg=Math.max(0,Math.min(pg,max-1));
@@ -141,7 +145,9 @@ window.showCosts=async function(nonce){
    if(tab==='orders'){
     const over=r.override;
     const basis=over?('total' in over?'整单实际成本':'发货日 '+over.dispatch):'成交日';
-    return '<tr>'+cell(esc(r.day)+'<small>'+esc(r.sn)+'</small>')+cell(bySku.has(r.sku)?skuLabel(bySku.get(r.sku)):'待核')+cell(esc(r.qty??'—'))+cell(money(r.cost))+cell(esc(r.locked||(over&&r.cost==null?'覆盖记录待核':basis)))+cell(r.locked?'—':button('order','设置成本',at))+'</tr>'
+    const items=bundleItems(r);
+    const label=items.length?'<b>整单 · '+items.length+' 个 SKU</b>'+bundleLabel(r):bySku.has(r.sku)?skuLabel(bySku.get(r.sku)):'待核';
+    return '<tr>'+cell(esc(r.day)+'<small>'+esc(r.sn)+'</small>')+cell(label)+cell(esc(r.qty??'—'))+cell(money(r.cost))+cell(esc(r.locked||r.costReason||(over&&r.cost==null?'覆盖记录待核':basis)))+cell(r.locked?'—':button('order',items.length?'设置整单成本':'设置成本',at))+'</tr>'
    }
    return '<tr>'+cell(esc(r.stamp.slice(0,19).replace('T',' ')))+cell(esc(labels[r.kind]||r.kind)+' #'+r.id+(r.undo?' → #'+r.undo:''))+cell(r.changes.length)+cell(r.impact.orders??'—')+cell(`<span class="cb-product" title="${esc(r.memo)}">${esc(r.memo||'—')}</span>`)+cell(button('log','详情',at)+(r.canUndo?button('undo','撤销',at):''))+'</tr>'
   };
@@ -280,7 +286,9 @@ window.showCosts=async function(nonce){
    })
  }
  function order(r){
-  const f=form('设置订单成本',`<strong>${esc(r.sn)}</strong><p>${esc(spec(bySku.get(r.sku)))} · ${r.qty} 件<br>成交日 ${r.day}　原合计 ${money(r.cost)}</p>
+  const mixed=bundleItems(r).length>0;
+  const f=form(mixed?'设置整单成本':'设置订单成本',`<strong>${esc(r.sn)}</strong><p>${mixed?bundleLabel(r):esc(spec(bySku.get(r.sku)))} · ${r.qty} 件<br>成交日 ${r.day}　原合计 ${money(r.cost)}</p>
+   ${mixed?'<p>默认逐个规格按件计算，同一笔整单运费或包装费只计一次。填写实际总额后整单只扣一次，保留各 SKU 原有单价。</p>':''}
    <label>核算依据<select name="mode"><option value="actual">实际整单总成本</option><option value="ship">按实际发货日</option><option value="default">恢复按成交日</option></select></label>
    <label id="cbActual">整单金额（元）${num('total',yuan(r.override?.total))}</label>
    ${dateBox(r.override?.dispatch||'','dispatch','实际发货日')}

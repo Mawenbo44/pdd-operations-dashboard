@@ -221,6 +221,9 @@ def _sales(db, mid, days, expected):
     """Check both official ledgers by order ID, business date and amount, including boundary orders."""
     missing = set()
     unmatched = set()
+    import order_bundles
+    bundles=order_bundles.load(db,mid)
+    unmatched.update(order_bundles.payment_mismatches(db,mid,bundles,'facts') & expected.keys())
     for schema, table, values, fields in (
             ('facts', 'parts', 'paid,platform,received', 3),
             ('main', 'p_sale', 'income', 1)):
@@ -228,7 +231,12 @@ def _sales(db, mid, days, expected):
         status = 'status' if 'status' in columns else 'NULL'
         sql = f'select sn,day,{status},{values} from {schema}.{table} where mid=? and day is not null'
         seen = set()
-        for sn, day, state, *amounts in db.execute(sql, (mid,)):
+        rows=db.execute(sql,(mid,))
+        if bundles and table=='parts':
+            raw=db.execute("select * from facts.parts where mid=? and day is not null",(mid,))
+            rows=((r['sn'],r['day'],r['status'],r['paid'],r['platform'],r['received'])
+                  for r in order_bundles.project(raw,bundles))
+        for sn, day, state, *amounts in rows:
             if day not in days and sn not in expected:
                 continue
             row = expected.get(sn)
@@ -253,12 +261,15 @@ def _term_conflicts(db,mid):
     if (not db.execute("select 1 from facts.sqlite_master where name='payment_terms'").fetchone()
             or not db.execute("select 1 from facts.payment_terms where mid=? limit 1",(mid,)).fetchone()):
         return set()
+    import order_bundles
+    bundles=order_bundles.load(db,mid)
     rejected=set()
-    for paid,deal,total,freight,discount,income in db.execute("""
-        select o.paid_at,o.deal_at,p.total,t.freight,t.discount,o.income
+    for sn,paid,deal,total,freight,discount,income in db.execute("""
+        select o.sn,o.paid_at,o.deal_at,p.total,t.freight,t.discount,o.income
         from facts.payment_terms t join facts.payment_orders o using(mid,sn)
         left join facts.parts p using(mid,sn)
         where t.mid=? and o.deal_at is not null and t.freight is not null and t.discount is not null""",(mid,)):
+        if sn in bundles:total=bundles[sn]['total']
         if (not all(type(v) is int and v>=0 for v in (total,freight,discount,income))
                 or total+freight-discount!=income):
             rejected.update(x[:10] for x in (paid,deal) if x)
@@ -459,6 +470,16 @@ def missing_export(db,mid,days,tables):
             if not p or p>d:return True
             deals[d]+=1
     if any(records[d]!=(paid[d],deals[d]) for d in days):return True
+    import order_bundles
+    bundles=order_bundles.load(db,mid,'mainshop')
+    if bundles:
+        relevant={sn:b for sn,b in bundles.items() if b['day'] in records or b['paid_at'][:10] in records}
+        if order_bundles.payment_mismatches(db,mid,relevant):return True
+        receipts={r[0]:tuple(r[1:]) for r in db.execute("""select sn,substr(deal_at,1,10),income,buyer,platform
+                from payment_orders where mid=?""",(mid,))}
+        raw=db.execute('select * from parts where mid=? and day between ? and ?',(mid,days[0],days[-1]))
+        return any(receipts.get(r['sn'])!=(r['day'],r['received'],r['paid'],r['platform'])
+                   for r in order_bundles.project(raw,bundles))
     return bool(db.execute("""select 1 from parts p left join payment_orders o using(mid,sn)
         where p.mid=? and p.day between ? and ? and (o.sn is null or p.day is not substr(o.deal_at,1,10)
             or o.income is not p.received or o.buyer is not p.paid or o.platform is not p.platform) limit 1""",

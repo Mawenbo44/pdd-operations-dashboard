@@ -17,7 +17,7 @@ import reconciliation_review
 import reconciliation_rules
 from refund_links import ACCRUAL_NOTE,verified_offset
 import profit_store
-from profit_calc import yuan
+from profit_calc import yuan, cost_gap, SKU_COST_GAP
 
 
 def payment_view(proof,trade,verified_sales,row):
@@ -212,8 +212,8 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
             item['missingCostOrders']=missing_cost
             if missing_cost:
                 item['cost']=None
-                if not any(g.endswith('件缺成本') or g=='SKU 成本或件数待核' for g in item['gaps']):
-                    item['gaps'].append('SKU 成本或件数待核')
+                if not any(cost_gap(g) for g in item['gaps']):
+                    item['gaps'].append(SKU_COST_GAP)
     if ad[5] not in (None,0):item['gaps'].append('推广支出差异')
     # Verify the result against the six displayed ledger components in fen.
     # Net other already includes coupons, recoveries and compensation.
@@ -226,7 +226,7 @@ def day_model(selected, flows, trade, audit, ad, verified_sales=None, payment_pr
     if item['gaps']:item['profit']=None
     item['beforeCost']=None
     amounts=[item[k] for k in ('income','refund','spend','fee','other')]
-    noncost=[g for g in item['gaps'] if not (g.endswith('件缺成本') or g=='SKU 成本或件数待核')]
+    noncost=[g for g in item['gaps'] if not cost_gap(g)]
     if not noncost and all(type(v) is int for v in amounts):
         item['beforeCost']=amounts[0]-sum(amounts[1:])
     return item
@@ -689,6 +689,9 @@ def item_tables(folder,mid,tables,data):
         sale=sales.get(str(sn),{})
         unique=len(purchased[sn])==1
         label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
+        bundle=rates.bundle(sn,sku,d,qty) if unique else None
+        if bundle:
+            label='整单 · '+'、'.join(f"{i['goods']} {i['spec']} ×{i['qty']}" for i in bundle['items'])
         if not d and x[9] in UNDATED:
             # Preserve evidence of payment, without implying a completed sale,
             # a merchant debit, a zero margin or a missing SKU cost.
@@ -704,7 +707,7 @@ def item_tables(folder,mid,tables,data):
         cost=rates.resolve(sn,sku,d,qty) if unique else None
         waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
         if waived:cost=0
-        if sn in pending_cost:cost=None
+        if sn in pending_cost or sn in disputed:cost=None
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']
         evidence=reported[sn]

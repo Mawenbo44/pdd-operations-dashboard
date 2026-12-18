@@ -127,6 +127,8 @@
 
 `op` 还支持 `adjust` 按 `percent` 调整全部成本或采购价，`order` 按订单号指定 `actual`、`ship` 或 `default`，`undo` 按 `event` 撤销允许撤销的记录，`import` 批量导入。成本请求体上限 1,000,000 字节，导入文件解码后上限 700,000 字节，每批最多 2,000 行。
 
+多规格订单在 `orders` 中返回一条记录，`sku` 为空，`qty` 为合计件数。可选 `items[]` 仅列 `goods_id`、`goods`、`sku`、`spec` 和 `qty`。`missingSkus` 列出缺少有效单价的规格，`costReason` 说明何时需整单总额。整单按 `op=order`、`sn`、`mode=actual`、`total`（元字符串）登记，`mode=ship` 提交 `dispatch` 选择发货日版本，`mode=default` 恢复默认。预览和保存均验证同店订单、组成与履约证据。`locked` 非空时禁止修改。缺失单价和显式零成本分开处理。
+
 ### 成本表下载与回传
 
 `GET /shop/{id}/desk/costs` 返回的 `catalog` 已按商品和规格排序。每个 SKU 附带字符串 `goods_id`、展示分组键 `group`、缺成本的订单数 `missing`、件数 `qty` 和最早缺项日期 `first`。没有缺项时日期为空。展示键不能作为成本写入键。
@@ -292,6 +294,9 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 | `state` | `verified` 为利润确认，`open` 为当日未结，`blocked` 为缺少依据或凭据不符。统计时仍使用 `profitConfirmed`，禁止把部分日期小计当成整期利润。 |
 | `paymentBasis` | `direct` 为支付直接核实，`discount` 为逐单营销优惠解释差额，`settlement` 为逐单回款核实经营实收，`legacy` 为历史成交依据，`unverified` 为支付未核实。支付已核实的日期仍可能缺少商品成本。 |
 | `stops[]` | `domain` 指向核对领域，`kind` 区分 `collect` 同步补采、`platform` 平台处理、`owner` 商家补充、`conflict` 凭据不符，`reason` 给出该店该日的具体原因。同日可有多项。 |
+| `reference` | 可选说明。仅缺商品成本时，可列出已核的扣成本前余额。两个推广来源金额冲突时，列出两者金额及相差方向。只供解释，严禁汇入利润或估算缺失成本。经营日报在末列同步导出「核算参考」。 |
+
+`orderCost` 指向整单成本，只有店铺管理员可编辑。其他成员可查看订单核算明细。今日快照缺少完整资金与售后明细时，`before` 只含实收减已见退款和推广，`other`、`before_cost`、`profit` 均为 `null`。旧版手填平台费用时 `balanceBeforeOther` 仅表示扣除其他经营净扣款之前的参考余额。
 
 `days[].cashIssues` 按原因给出未归类笔数，费用日报新增待分类收入与支出两列，支出为负。两者同时存在时原待分类净额留空。`receivableAsOf` 和 `cashCheckAsOf` 分别表示应收冲减、逐单回款沿用的有效观察时点，均不授予未结日整日覆盖。推广消耗核验和经营日报可展示 `marketingSpend` 总营销花费与 `settlementCoupons` 结算券花费，原文件未提供拆分时留空。经营日报另列支付分流金额、平台补贴退回、规则版本、处理类别与核对事项。新增列保留原列顺序。
 
@@ -354,6 +359,8 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 新方案及其草稿用 `sizeVersion=2` 标记整份数量解析规则。选品中 `specConflict=true` 表示历史品名、规格缺失或不一致，当前规格销量 `skuUnits` 留空。已向平台提交的正式商品，申请和批准测款时均须与本店已通过的商品号及审核回执对应。普通任务、测款申请和新品测款重试保持原范围、参数及各店 `nonce`。每店 300 份上限只统计活动草稿，历史回执仍参与防重。详见[商品建议与问答复核](OPS_CHECKS.md)及[发品与审核](PUBLISH.md)。
 
 `GET /desk/v1/launch-photo?shop=<登记编号>&key=<摘要>` 只读本店已缓存图片，不接收外部 URL。具备上传权限时，店主可确认 `POST /desk/v1/launch-upload?shop=<登记编号>&mall=<店铺号>&run=<方案编号>`。同源、`X-Dashboard: sync`、`X-Confirm-Upload: yes`、`image/jpeg`，每张不超过 1 MiB。仅允许已选定且未保存草稿的非演练方案。平台未确认时先核实图片空间，不自动重试。
+
+新方案用 `priceVersion=2` 标记逐分校验。旧方案返回 `historicalPricing=true` 供回看，沿用前需重新验证。优惠上限 `maxPromo` 表示从零到上限之间的每一分都满足目标。`maxAd` 是按当前优惠范围逐分测算的单笔推广上限，新品方案取拼单和单买都能满足的金额。两项上限不可同时套用。`sampleOrders` 是首款计划观察单数，`budgetOrders` 是本方案按单笔建议和日上限可覆盖的单数，不保证成交。金额和单数仍取原字段单位。非预设品类只纳入名称及规格一致的参考资料，筛选限制见 `market.gaps`。
 
 ## 对账、问答与商品运营的兼容字段
 

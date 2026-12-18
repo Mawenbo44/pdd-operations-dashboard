@@ -1,5 +1,6 @@
 """One shop, one source snapshot. Explanations never create balancing entries."""
 from collections import Counter, defaultdict
+from profit_calc import ORDER_COST_GAP
 from contextlib import closing
 import datetime as dt
 from pathlib import Path
@@ -196,6 +197,8 @@ def details(days,tables,today,products):
             add(d,'推广','缺资料',day['adStatus'],'总额已核','补充分商品推广报表再看归因。')
         gaps=[g for g in day.get('gaps',[]) if '件缺成本' in g or 'SKU 成本' in g]
         if gaps:add(d,'成本','缺资料','、'.join(gaps),'利润待核','按成交日补充有效的 SKU 成本。')
+        if ORDER_COST_GAP in day.get('gaps',[]):
+            add(d,'成本','缺资料',ORDER_COST_GAP,'利润待核','在成本管理的订单成本中填写实际整单总额。')
         if costs[d]:
             add(d,'售后成本','缺资料','退货回收价值或售后额外成本未核实。',f'{costs[d]} 笔',
                 '核对退货入库、补寄及运费，避免重复扣款。')

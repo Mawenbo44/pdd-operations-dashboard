@@ -94,7 +94,11 @@ def snapshot():
             continue
         if sn in exact and no_fulfilment(care.get('exempt',{}),sn,day,amount,qty):
             continue
-        if not sku or type(qty) is not int or qty <= 0:
+        if sn in exact and costs.bundle(sn,sku,day,qty):
+            total=costs.resolve(sn,sku,day,qty)
+            if total is None:unmatched+=1
+            else:cost+=total
+        elif not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
         elif (total:=costs.resolve(sn,sku,day,qty)) is None:
             missing += qty

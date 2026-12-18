@@ -77,15 +77,16 @@ class LaunchPlans(unittest.TestCase):
             for goal_type in ['amount','rate']:
                 p=dict(self.full,feeBps=fee,promo=56,ad=22,goalType=goal_type,goal=rate,specs=[3])
                 sku=self.balanced(lp.build(self.path,41,p))
-                def spare(price,*,p=p,rate=rate,goal_type=goal_type,fee=fee):
-                    receipt=price-p['promo']
+                def spare(price,promo=p['promo'],*,rate=rate,goal_type=goal_type,fee=fee):
+                    receipt=price-promo
                     goal=rate if goal_type=='amount' else lp.ceil(receipt*rate,10000)
                     return receipt-lp.ceil(receipt*fee,10000)-(3*200+440+22)-goal
                 self.assertGreaterEqual(spare(sku['price']),0)
                 self.assertGreaterEqual(spare(sku['target']),0)
                 self.assertLess(spare(sku['target']-1),0)
                 self.assertEqual(sku['maxPromo'],sku['price']-sku['target']+56)
-                self.assertEqual(sku['maxAd'],22+spare(sku['price']))
+                self.assertEqual(sku['maxAd'],22+min(spare(price,promo)
+                    for price in (sku['price'],sku['singlePrice']) for promo in range(p['promo']+1)))
 
     def test_only_explicitly_verified_sku_quantity_used(self):
         result=self.fixture()
@@ -107,6 +108,8 @@ class LaunchPlans(unittest.TestCase):
                 self.assertEqual((sku['price'],sku['target'],sku['maxPromo']),(price,target,limit))
                 manual=lp.product.build(dict(sku['productInput'],name='白砂糖'))['pricing']
                 self.assertEqual((manual['target'],manual['maxPromo']),(target,limit))
+                self.assertEqual(sku['maxAd'],min(x-(x*60+9999)//10000-(x*500+9999)//10000-472
+                    for value in (price,sku['singlePrice']) for x in range(value-promo,value+1)))
                 for value in (price,sku['singlePrice']):
                     for discount in range(limit+1):
                         receipt=value-discount

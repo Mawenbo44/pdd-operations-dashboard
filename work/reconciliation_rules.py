@@ -1,5 +1,6 @@
 """One release decision per shop and Beijing business day. All values are integer fen."""
 from payment_reconciliation import matches,settled_matches
+from profit_calc import ORDER_COST_GAP, cost_gap
 
 VERSION='pdd-daily-v3'
 
@@ -11,6 +12,7 @@ _DOMAINS={
     'cash':('资金','funds','cash','回款和充值不增加利润。退券、补偿和服务费按入账日计算，申诉补回及独立补贴按方向冲抵。'),
     'ads':('推广','ads','ads','按消耗日核对已结推广账户与官方分天花费。充值和结算券不重复算作推广花费。'),
     'cost':('商品成本','profit','costGaps','按成交日、规格和件数匹配生效成本。缺少成本不按零元计算。'),
+    'orderCost':('整单成本','costs','orders','多规格订单按各规格件数计成本。按单费用不一致时，用实际整单成本替换，保留变更记录。'),
     'care':('售后成本','returns','care','按确认的实际回收价值和额外支出核算。未发货全退需有履约凭据才免成本。'),
     'profit':('经营利润','health','reconciliation','订单实收减商品成本、退款本金、推广消耗、平台净费用和其他经营净扣款。逐店逐日核对到分。'),
 }
@@ -29,6 +31,13 @@ def profit_pending_reason(row, today):
     if row['day']>=today:return '当日未结'
     if row.get('profitConfirmed') is False:return row.get('profitPendingReason') or '利润待核'
     if row.get('gaps'):return '、'.join(row['gaps'])
+    reason=_coverage(row)
+    if reason:return reason
+    if type(row.get('profit')) is not int:return '利润待核'
+    return None
+
+
+def _coverage(row):
     available=row.get('available',{})
     if (available.get('dealConflict') or not available.get('trade') or not available.get('orders')
             or row.get('reportedOrders')!=row.get('orders') or row.get('gmv') is None
@@ -39,7 +48,6 @@ def profit_pending_reason(row, today):
     if not all(available.get(k) for k in ('refunds','debits','bills')):
         return '退款与资金待核'
     if row.get('estimated') or row.get('incomeEstimated'):return '仅有预估数据'
-    if type(row.get('profit')) is not int:return '利润待核'
     return None
 
 
@@ -67,7 +75,7 @@ def _paid(row,p):
     return matches(receipt,count,paid,row['detailOrders'],row['income'])
 
 
-def _check(row):
+def _check_inputs(row):
     """No daily or multi-store aggregate can clear a one-fen disagreement."""
     p=row.get('payment') or {}
     if ((row['available'].get('paymentProof') or p.get('verified') or p.get('checked')) and
@@ -83,11 +91,38 @@ def _check(row):
     if (any(type(row.get(k)) is not int for k in parts)
             or row['otherGross']+row['extra']-row['recovery']-row['cashback']-row['subsidy']!=row['other']):
         return 'cash','其他净扣款与经营扣款、售后成本及补回金额不一致'
+    return None
+
+
+def _check(row):
+    failure=_check_inputs(row)
+    if failure:return failure
     legs=('income','cost','refund','spend','fee','other')
     if (any(type(row.get(k)) is not int for k in legs) or min(row['income'],row['cost'])<0
             or row['income']-sum(row[k] for k in legs[1:])!=row['profit']):
         return 'profit','利润与六项收支合计不符'
     return None
+
+
+def _reference(row,stops):
+    """Display just the substantiated facts of a blocked day. Never estimate a missing leg."""
+    def money(fen):
+        return ('-' if fen<0 else '')+f'¥{abs(fen)//100:,}.{abs(fen)%100:02d}'
+    account,report,delta=(row.get(k) for k in ('adAccount','adReport','adDelta'))
+    if (all(type(v) is int for v in (account,report,delta)) and min(account,report)>=0
+            and delta and account-report==delta):
+        return (f'推广账户 {money(account)}，分天报表 {money(report)}，'
+                f'账户{"多" if delta>0 else "少"} {money(abs(delta))}。系统随同步复核，当天未计入利润。')
+    count=row.get('missingCostOrders')
+    if (not stops or any(s['domain'] not in ('cost','orderCost') for s in stops)
+            or not all(cost_gap(g) for g in row.get('gaps',()))
+            or type(count) is not int or type(row.get('detailOrders')) is not int
+            or not 0<count<=row['detailOrders'] or row.get('cost') is not None
+            or _coverage(row) or _check_inputs(row)):return None
+    legs=[row.get(k) for k in ('income','refund','spend','fee','other')]
+    before=row.get('beforeCost')
+    if (all(type(v) is int for v in [before,*legs]) and legs[0]>=0 and before==legs[0]-sum(legs[1:])):
+        return f'仅缺 {count} 单商品成本。扣商品成本前余额 {money(before)}，未计入利润。'
 
 
 def _stops(row,reason):
@@ -132,7 +167,8 @@ def _stops(row,reason):
         add('ads',mode,note)
     for gap in row.get('gaps',()):
         if '回收价值' in gap or '额外成本' in gap:add('care','owner',gap)
-        elif gap.endswith('件缺成本') or 'SKU 成本' in gap:add('cost','owner',gap)
+        elif gap==ORDER_COST_GAP:add('orderCost','owner',gap)
+        elif cost_gap(gap) or 'SKU 成本' in gap:add('cost','owner',gap)
         elif '资金流水有待分类' in gap and not issues:add('cash','conflict',gap)
         elif '增量与资金流水' in gap or '净费用' in gap:add('cash','conflict',gap)
         elif '退款' in gap or '售后' in gap:
@@ -169,3 +205,6 @@ def certify(row,today):
     state='verified' if reason is None else 'open' if row['day']>=today else 'blocked'
     row.update(profitConfirmed=reason is None,profitPendingReason=reason,
                accounting=dict(state=state,paymentBasis=basis,stops=stops))
+    if state=='blocked':
+        reference=_reference(row,stops)
+        if reference:row['accounting']['reference']=reference

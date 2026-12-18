@@ -175,6 +175,8 @@ class DeskLedger(unittest.TestCase):
                 daily=next(x for x in rows if x['日期']==f.a)
                 self.assertEqual(daily['经营利润（元）'],'5.00' if ready else '')
                 self.assertEqual(daily['核算状态'],'已核算' if ready else row['profitPendingReason'])
+                self.assertEqual(daily['核算参考'],row['accounting'].get('reference',''))
+            return row
 
         check(False)  # Complete zero-spend listing, no account or daily report.
         with f.ledger:
@@ -185,7 +187,11 @@ class DeskLedger(unittest.TestCase):
                                  [(d,ledger.stamp(),'proof') for d in f.days])
         check(True)
         with f.ledger:f.ledger.execute('update promotion_report set amount=1 where day=?',(f.a,))
-        check(False)
+        row=check(False)
+        self.assertIn('推广账户 ¥0.00，分天报表 ¥0.01，账户少 ¥0.01',row['accounting']['reference'])
+        self.assertIsNone(row['profit'])
+        with f.ledger:f.ledger.execute('update promotion_report set amount=0 where day=?',(f.a,))
+        self.assertNotIn('reference',check(True)['accounting'])
 
 
 CHROME=shutil.which('chromium') or shutil.which('google-chrome') or shutil.which('chromium-browser')
@@ -730,6 +736,39 @@ class DeskBrowser(unittest.TestCase):
         self.assertIn('暂无完整数据', p.locator('.plot-empty').inner_text())
         self.assertNotRegex(chart.inner_html(), 'NaN|Infinity')
 
+    def test_pending_day_facts_do_not_look_like_profit_or_link_members_to_owner_costs(self):
+        import reconciliation_rules
+        import test_accounting_rules
+        import profit_calc
+        p=self.page
+        p.set_viewport_size(dict(width=360,height=800))
+        today=dt.datetime.now(ledger.TZ).date()
+        d,e=[str(today-dt.timedelta(days=i)) for i in (2,1)]
+        self.rules=reconciliation_rules.catalog()
+        example=test_accounting_rules.DailyPolicy()
+        self.days=[dict(example.sample(),day=d,profit=None,adReport=101,adDelta=-1,gaps=['推广支出差异']),
+                   dict(example.sample(),day=e,profit=None,cost=None,missingCostOrders=1,beforeCost=720,
+                        gaps=[profit_calc.ORDER_COST_GAP])]
+        self.days[0]['available']['ads']=False
+        for day in self.days:reconciliation_rules.certify(day,str(today))
+        for self.role in ('owner','viewer'):
+            self.open(f'page=profit&tab=profits&shop={self.a}&from={d}&to={e}')
+            panel=p.locator('#profitReview')
+            self.assertEqual(panel.locator('.profit-reference').count(),2)
+            for text in ('仅缺 1 单商品成本','扣商品成本前余额 ¥7.20','账户少 ¥0.01','未计入利润'):
+                self.assertIn(text,panel.inner_text())
+            self.assertNotIn('¥2.20',p.locator('#view').inner_text())
+            if self.role=='owner':
+                url=panel.locator('.profit-gap a[href*="tab=orders"]').get_attribute('href')
+                self.assertIn('shop='+self.a,url)
+                self.assertIn('page=costs',url)
+                self.assertIn('from='+e,url)
+                self.assertNotIn('tab=missing',panel.inner_html())
+            else:
+                self.assertNotIn('page=costs',panel.inner_html())
+                self.assertIn('tab=orderMargin',panel.inner_html())
+            self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+
     def test_rules_and_blockers_link_to_the_selected_shop_and_day(self):
         import reconciliation_rules
         p=self.page
@@ -867,7 +906,7 @@ class DeskBrowser(unittest.TestCase):
         self.items=dict(snapshot='test',items=dict(rows=[]),catalog=dict(rows=[]),
                         returns=dict(rows=[r,[day,'r2',*r[2:5],300,300,0,*r[8:]]]))
         self.open('shop='+self.a)
-        p.locator('#profitReview').get_by_text('核对成本').click()
+        p.locator('#profitReview').get_by_text('查看成本').click()
         p.wait_for_url('**tab=costGaps**')
         self.assertIn('shop='+self.a,p.url)
         p.goto('http://offline.invalid/desk?page=returns&tab=causes&shop='+self.a)
@@ -1042,7 +1081,7 @@ class DeskBrowser(unittest.TestCase):
         self.assertIn('SKU 成本或件数待核',p.locator('#info').inner_text())
         p.locator('#seeProfitGaps').click()
         self.assertIn('待核算',p.locator('[data-metric=cost]').first.inner_text())
-        for name,tab in [('核对成本','costGaps'),('查退款','exceptions'),('核对流水','cash')]:
+        for name,tab in [('查看成本','costGaps'),('查看退款','exceptions'),('查看流水','cash')]:
             link=review.locator('a').filter(has_text=name).get_attribute('href')
             for part in ('tab='+tab,'shop='+self.a,'from='+blocked,'to='+blocked):
                 self.assertIn(part,link)

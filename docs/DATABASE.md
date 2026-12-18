@@ -30,6 +30,7 @@
 | `detail_goods`、`detail_skus` | 商品和规格的当前记录，含库存、单买价与拼团价。商品含在售状态、近 30 天销量。主键没有快照日期 |
 | `detail_orders`、`detail_promotion`、`promotion_day` | 订单明细、按日推广计划、推广日完整性标记 |
 | `p_sale` | `(mid, line)` 成交行。`sn` 是订单号，`day`、`sku`、`qty`、`income` 为核算依据。同一订单可能有多行 |
+| `p_sale_bundle` | `(mid, sn)` 已核多规格订单。首次合格导入时创建，`body` 保存白名单商品行、两类时点、履约、金额和采用的报表格式，`digest` 为规范 JSON 的 SHA-256。读接口不建表 |
 | `p_ref`、`p_return` | 退款按 `(mid, ref)` 区分，退回件数另按关联行和日期记录 |
 | `p_loaded`、`p_check`、`p_fee` | 导入区间及行数、逐日核验记录、指定日期的平台费用 |
 | `p_fee_log` | 首次人工改费时创建。按 `(mid, day, revision)` 取最新修订。追加保存 `old_cents`、`new_cents`、`actor`、`memo`、北京时间 `stamp` 和撤销引用 `undo_of`。金额为空代表没有手工覆盖。日志与 `p_fee` 在同一事务提交 |
@@ -38,6 +39,10 @@
 | `today_snapshot`、`quick_order` | 增量快照及订单辅助信息，正式报表到达后重新核验 |
 
 重点源码为 `work/detail_store.py`、`work/profit_store.py`、`work/cost_book.py` 和 `work/quick_sync.py`。原始明细中 `*_yuan` 以元表示，不能和核算表中的整数分直接相加。原始 JSON 需要按字段转换。
+
+新多规格订单的 `p_sale` 只记一行，`line=sn`，`goods_id`、`sku` 留空，件数为全部原行之和。空 SKU 本身不授予整单成本权限。读取时校验摘要、主账、原始行和支付凭据。旧库没有组成表时，历史多行仍需由正式报表重新验证。重放原文件前先核实覆盖及差异，禁止直接用 SQL 合并成交行。
+
+`incremental-v1.json` 可选 `orderItems` 按订单号保留增量返回的组合商品行，每行只存商品 ID、SKU、规格与件数。仅用来与正式报表对照，不能单独产生实收。整单成本覆盖的 `composition` 摘要绑定同店订单、成交日、实收及排序后的每个商品、规格和件数。回退时还原同一备份中的两库及增量快照，旧代码无法识别组合订单。
 
 ## collection.db
 

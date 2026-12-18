@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
+from profit_calc import ORDER_COST_GAP, SKU_COST_GAP, cost_gap
 from profit_store import has_table
 from payment_reconciliation import accounting_matches as payment_matches
 from source_identity import matches_mall
@@ -424,8 +425,21 @@ def summarize(cache, db, *, pending_orders=None):
             d['fulfilmentGap']=True
             continue
         price = costs.resolve(sn,sku,date,qty)
+        if official and costs.bundle(sn,sku,date,qty):
+            if price is not None:
+                d['cost']+=price
+            else:
+                d['omit']=True
+                d['missingCostOrders']+=1
+                missing=costs.missing_items(sn,date)
+                if not missing:
+                    d['missingOrderTotals']=d.get('missingOrderTotals',0)+1
+                for item in missing:
+                    if item['sku'] not in d['unpriced']:d['unpriced'].append(item['sku'])
+            continue
         if not sku or price is None or type(qty) is not int or qty <= 0:
             d['omit'] = True
+            d['skuGap']=True
             if sku and price is None and type(qty) is int and qty>0:
                 d['missingCostOrders']+=1
             if sku and price is None and sku not in d['unpriced']:
@@ -462,7 +476,8 @@ def summarize(cache, db, *, pending_orders=None):
             gaps.append('商家实收待核')
         if d['omit']:
             d['cost'] = None
-            gaps.append('SKU 成本或件数待核')
+            if d.get('missingOrderTotals'):gaps.append(ORDER_COST_GAP)
+            if d.get('skuGap') or d['unpriced']:gaps.append(SKU_COST_GAP)
         if d.get('fulfilmentGap'):
             d['cost']=None
             gaps.append('发货前退款履约凭据待核')
@@ -575,7 +590,7 @@ def summarize(cache, db, *, pending_orders=None):
             d['other']+=d['extra']-d['recovery']-d['appeal']-d['subsidy']
         d['before_cost'] = None
         d['profit'] = None
-        if (not any(g!='SKU 成本或件数待核' for g in gaps)
+        if (all(cost_gap(g) for g in gaps)
                 and None not in (d['income'], d['refund'], d['spend'], d['fee'], d['other'])):
             d['before_cost'] = d['income'] - d['refund'] - d['spend'] - d['fee'] - d['other']
             if not gaps:
@@ -591,12 +606,19 @@ def financials(db,mid,directory,cache=None,proof=None):
         raise ValueError('店铺缓存身份不符')
     from business_ledger import enrich
     augmented=enrich(cache,directory,mid,sales_db=db)
+    conflicts=(augmented or {}).get('sale_conflicts',{})
+    if 'sale_conflicts' not in (augmented or {}):
+        # An old or missing collection database cannot substantiate a mixed cart.
+        import order_bundles
+        for sn,b in order_bundles.load(db,mid).items():
+            conflicts.setdefault(b['day'],set()).add(sn)
+        if augmented and conflicts:augmented=dict(augmented,sale_conflicts=conflicts)
     if augmented and proof:augmented=dict(augmented,trade_proof=proof)
     pending={sn for sn in (augmented or {}).get('pending_refund_orders',()) if sn}
     days=summarize(augmented,db,pending_orders=pending) if augmented else {}
     return dict(days=days,care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
                 billConflictDays=sorted((augmented or {}).get('bill_conflicts',())),
-                saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in (augmented or {}).get('sale_conflicts',{}).items()},
+                saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in conflicts.items()},
                 rejectedRefundDays=sorted((augmented or {}).get('rejected_refunds',{})),
                 pendingRefundOrders=sorted(pending),
                 error=status.get('error','') if status.get('mid')==mid else '')

@@ -58,7 +58,10 @@ def schema(db):
 
 
 def settings(db,mid):
+    import order_bundles
     result={'details':{},'orders':{}}
+    bundles=order_bundles.load(db,mid)
+    if bundles:result['bundles']=bundles
     if has_table(db,'p_cost_detail'):
         for sku,day,raw in db.execute('SELECT sku,since,body FROM p_cost_detail WHERE mid=?',(mid,)):
             result['details'].setdefault(str(sku),{})[day]=json.loads(raw)
@@ -73,6 +76,7 @@ class Rates:
         options=options or {}
         self.prices=defaultdict(dict)
         self.orders=dict(options.get('orders',{}))
+        self.bundles=options.get('bundles',{})
         for row in prices:
             sku,day=str(row['sku']),row['since']
             detail=options.get('details',{}).get(sku,{}).get(day)
@@ -91,17 +95,45 @@ class Rates:
         key=max((d for d in versions if d<=day),default=None)
         return key,versions.get(key)
 
+    def bundle(self,sn,sku,day,qty):
+        b=self.bundles.get(sn)
+        if b and sku=='' and (day,qty)==(b['day'],b['qty']):
+            return b
+
+    def missing_items(self,sn,day):
+        override=self.orders.get(str(sn),{})
+        if 'total' in override:return []
+        effective=override.get('dispatch',day)
+        return [i for i in self.bundles[sn]['items'] if not self.version(i['sku'],effective)[1]]
+
+    def _mixed_cost(self,items,day):
+        units=0
+        once={}
+        for i in items:
+            _,rate=self.version(i['sku'],day)
+            if not rate or type(rate['unit'])!=int or rate['unit']<0:return None
+            units+=rate['unit']*i['qty']
+            for k in rate.get('once',()):
+                charge=rate['parts'][k]
+                if once.setdefault(k,charge)!=charge:return None
+        return units+sum(once.values())
+
     def resolve(self,sn,sku,day,qty):
         """An override must still describe this same order. A missing rate remains unknown."""
-        if not sku or not day or type(qty)!=int or qty<=0:
+        bundle=self.bundle(sn,sku,day,qty)
+        if (not sku and not bundle) or not day or type(qty)!=int or qty<=0:
             return None
         override=self.orders.get(str(sn))
         if override:
             if (str(sku),day,qty)!=(override['sku'],override['day'],override['qty']):
                 return None
+            import order_bundles
+            if override.get('composition')!=(order_bundles.identity(bundle) if bundle else None):
+                return None
             if 'total' in override:
                 return override['total']
             day=override['dispatch']
+        if bundle:return self._mixed_cost(bundle['items'],day)
         _,rate=self.version(sku,day)
         if not rate or type(rate['unit'])!=int or rate['unit']<0:
             return None
@@ -188,17 +220,24 @@ def cost_orders(data,rates):
     counts=Counter(r['sn'] for r in sold)
     for x in sold:
         sn,sku,qty,d=x['sn'],str(x.get('sku') or ''),x.get('qty'),x['day']
+        bundle=rates.bundle(sn,sku,d,qty)
         waived=counts[sn]==1 and x.get('status')!='成交估算' and no_fulfilment(exempt,sn,d,x.get('income'),qty)
         conflict=sn in disputed or (d in conflicts and not conflicts[d])
         locked=('成交凭据冲突，待核' if conflict else
                 '发货前退款履约凭据待核' if sn in pending_cost else
                 '发货前全额退款' if waived else '多行订单待分摊' if counts[sn]>1 else
-                'SKU 或件数待核' if not sku or type(qty)!=int or qty<=0 else
+                'SKU 或件数待核' if (not sku and not bundle) or type(qty)!=int or qty<=0 else
                 '待官方报表' if x.get('status')=='成交估算' else '')
         override=rates.orders.get(sn)
         total=0 if waived else rates.resolve(sn,sku,d,qty)
         if counts[sn]>1 or conflict or sn in pending_cost:total=None
-        yield x,dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
+        order=dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
+        if bundle:
+            order['items']=[{k:i[k] for k in ('goods_id','goods','spec','sku','qty')} for i in bundle['items']]
+            order['missingSkus']=[i['sku'] for i in rates.missing_items(sn,d)]
+            if total is None and not locked and not order['missingSkus']:
+                order['costReason']='整单运费或包装费不一致，请填写实际整单成本'
+        yield x,order
 
 
 def _natural(text):
@@ -218,7 +257,8 @@ def product_catalog(data,orders,history=()):
     catalog={}
     ids=defaultdict(set)
     names={}
-    for x in chain(data.get('catalog',()),data['sales']):
+    extra=(i for o in orders for i in o.get('items',()))
+    for x in chain(data.get('catalog',()),data['sales'],extra):
         if not x.get('sku'):continue
         sku=str(x['sku'])
         entry=catalog.setdefault(sku,dict(sku=sku,name='',spec=''))
@@ -240,10 +280,12 @@ def product_catalog(data,orders,history=()):
         r['group']='sku:'+sku if len(candidates)>1 else product_group(r)
         groups[r['group']].append(r)
     for o in orders:
-        r=catalog.get(o['sku'])
-        if (r and o['cost'] is None and o['locked'] in ('','待官方报表') and not o['override']):
+        if o['cost'] is not None or o['locked'] not in ('','待官方报表') or o['override']:continue
+        for item in o.get('items',[o]):
+            r=catalog.get(item['sku'])
+            if not r or ('items' in o and item['sku'] not in o['missingSkus']):continue
             r['missing']+=1
-            r['qty']+=o['qty']
+            r['qty']+=item['qty']
             r['first']=min(r['first'] or o['day'],o['day'])
     def priority(rows):
         return (-sum(r['missing'] for r in rows),_natural(rows[0]['name']),rows[0]['group'])
@@ -276,14 +318,21 @@ def changes_for(payload,book,rates):
     if action=='order':
         sn=payload.get('sn')
         order=next((r for r in book['orders'] if r['sn']==sn),None)
-        require(order and not order['locked'],'仅可核算已匹配且有正式报表的单行订单')
+        require(order and not order['locked'],'仅可核算已匹配且有正式报表的订单')
         new=dict(sku=order['sku'],qty=order['qty'],day=order['day'])
+        if order.get('items'):
+            import order_bundles
+            new['composition']=order_bundles.identity(rates.bundles[sn])
         if payload.get('mode')=='actual':
             new['total']=money(payload.get('total'))
         elif payload.get('mode')=='ship':
             dispatch=valid_date(payload.get('dispatch'))
             require(order['day']<=dispatch<=book['today'],'发货日须在成交日和今天之间')
-            require(rates.version(order['sku'],dispatch)[1],'发货日没有可用成本，请先补录')
+            if order.get('items'):
+                require(rates._mixed_cost(order['items'],dispatch) is not None,
+                        '发货日缺少规格成本或整单费用冲突，请补成本或填写整单金额')
+            else:
+                require(rates.version(order['sku'],dispatch)[1],'发货日没有可用成本，请先补录')
             new['dispatch']=dispatch
         else:
             require(payload.get('mode')=='default','请选择核算依据')

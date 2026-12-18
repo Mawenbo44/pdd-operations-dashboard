@@ -8,6 +8,12 @@ from profit_store import cash
 from payment_reconciliation import accounting_matches as payment_matches
 
 TZ = dt.timezone(dt.timedelta(hours=8))
+ORDER_COST_GAP='多规格订单需补整单实际成本'
+SKU_COST_GAP='SKU 成本或件数待核'
+
+
+def cost_gap(reason):
+    return reason in (ORDER_COST_GAP,SKU_COST_GAP) or reason.endswith('件缺成本')
 
 
 def cents(value, *, signed=False):
@@ -117,10 +123,21 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append('商家实收待核')
     from aftercare import no_fulfilment
     cost = missing = unmatched = 0
+    need_total=False
     exempt=(inc or {}).get('exempt',{})
     for row in sales:
         if no_fulfilment(exempt,row['sn'],day,row['income'],row['qty']):continue
         sku, qty = row['sku'], row['qty']
+        if costs.bundle(row['sn'],sku,day,qty):
+            amount=costs.resolve(row['sn'],sku,day,qty)
+            if amount is None:
+                missing_lines=costs.missing_items(row['sn'],day)
+                if missing_lines:
+                    missing+=sum(i['qty'] for i in missing_lines)
+                else:
+                    need_total=True
+            else:cost+=amount
+            continue
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
             continue
@@ -133,7 +150,8 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append(f'{unmatched} 单的 SKU 或件数待核')
     if missing:
         gaps.append(f'{missing} 件缺成本')
-    if missing or unmatched or not all(orders) or len(orders)!=len(sales):
+    if need_total:gaps.append(ORDER_COST_GAP)
+    if need_total or missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
     if (inc or {}).get('fulfilmentGap'):
         cost=None
@@ -223,6 +241,17 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
                 gaps=list(dict.fromkeys(gaps)))
 
 
+def _confirmed_before_cost(row,inc):
+    """A missing unit cost does not turn verified historic receipts into estimates."""
+    if (row['cost'] is not None or not row['gaps'] or not all(cost_gap(g) for g in row['gaps'])
+            or not inc.get('omit') or not inc.get('missingCostOrders') or not inc.get('bill_ready')
+            or inc.get('exact')!=row['orders'] or not all(cost_gap(g) for g in inc.get('gaps',()))
+            or any(type(row.get(k)) is not int or type(inc.get(k)) is not int or row[k]!=inc[k]
+                   for k in ('orders','income','refund','spend','fee','other'))):
+        return False
+    return inc.get('before_cost')==row['income']-sum(row[k] for k in ('refund','spend','fee','other'))
+
+
 def reconcile(data, today=None):
     """One result per observed day. The UI flags unobserved days in the range."""
     today = today or dt.datetime.now(TZ).date().isoformat()
@@ -283,5 +312,8 @@ def reconcile(data, today=None):
         day = row['day']
         if row['profit'] is not None or day not in incremental:
             selected[day] = row
+        elif _confirmed_before_cost(row,incremental[day]):
+            # Keep detail, omissions and the authenticated subtotal. Never fill cost or profit.
+            selected[day]=dict(incremental[day],**row)
     return dict(today=today, reconciliation=summaries, selected=selected, pending_refunds=len(pending),
                 pending_amount=known_sum(cents(r['cents']) for r in pending))

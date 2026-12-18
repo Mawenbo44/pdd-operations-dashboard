@@ -183,6 +183,7 @@ def collect_orders(cdp,cache,start,end):
              groupStartTime=midnight(low),groupEndTime=min(int(time.time()),midnight(end)+86399),
              hideRegionBlackDelayShipping=False),'pageItems','totalItemNum','order_sn',20,mid=cache['mid'])
     quick = {r['sn']:r for r in cache.get('quick',[])}
+    compositions=dict(cache.get('orderItems',{}))
     sales = {}
     for sn,r in orders.items():
         verify_mall(r, cache['mid'])
@@ -194,7 +195,11 @@ def collect_orders(cdp,cache,start,end):
         if not day or not str(start)<=day<=str(end):continue
         keys = ('goods_amount','shipping_amount','merchant_discount')
         amount = None
-        if all(type(r.get(k)) is int for k in keys) and not (r.get('extraGoodsList') or r.get('supplementItems')):
+        compositions.pop(sn,None)
+        if r.get('extraGoodsList') or r.get('supplementItems'):
+            from order_bundles import quick_items
+            compositions[sn]=quick_items(r,cache['mid'])
+        elif all(type(r.get(k)) is int for k in keys):
             amount = r[keys[0]]+r[keys[1]]-r[keys[2]]
         sales[sn] = [day,amount,str(r['goods_id']),str(r.get('spec') or ''),r.get('goods_number')]
         if sn in cache['sales']:
@@ -202,6 +207,7 @@ def collect_orders(cdp,cache,start,end):
             require(day==prior[0] and (prior[1] is None or amount is not None),'订单字段缺失或日期变化')
     require(all(k in sales for k,v in cache['sales'].items() if str(start)<=v[0]<=str(end)), '已成交订单缺失')
     cache['sales'].update(sales)
+    if compositions or 'orderItems' in cache:cache['orderItems']=compositions
     cache['quick'] = sorted(quick.values(),key=lambda v:(v['ordered'],v['sn']),reverse=True)[:100]
 
 

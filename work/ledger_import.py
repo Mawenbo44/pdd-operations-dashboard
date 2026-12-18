@@ -92,6 +92,7 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
 def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     """Persist all uncontested orders. A bad order can only invalidate its related days."""
     import payment_evidence
+    import order_bundles
 
     scope = set(ledger.dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi)))
     if covered is not None:
@@ -107,8 +108,13 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     payment_rows = payment_evidence.prepare(mid, singles) if payments else {}
     terms = payment_evidence.price_terms(singles) if payments else {}
     with transaction(folder, mid, payments=payments) as db:
+        bundles=order_bundles.certify(db,mid,groups,rows,multi,payment_rows,scope) if payments else {}
+        for sn,bundle in bundles.items():
+            sales[sn],payment_rows[sn],term=order_bundles.projections(bundle)
+            if term!=(None,None):terms[sn]=term
+        unresolved=multi-bundles.keys()
         issues = evidence.part_conflicts(db, mid, groups, scope)
-        issues.extend(profit_import.sale_conflicts(db, mid, sales, scope, multi))
+        issues.extend(profit_import.sale_conflicts(db, mid, sales, scope, unresolved))
         if payments:
             issues.extend(payment_evidence.conflicts(db, mid, payment_rows, terms))
         else:
@@ -130,9 +136,10 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
             # Rolling exports still reveal explicit conflicts on retained days.
             # Only insert rows from independently confirmed business days.
             blocked.update(sn for sn, lines in groups.items() if lines[0][3] not in scope)
-        # Keep each multi-line item, but never allocate an order-level payment
-        # to individual lines, or mark its business day as fully covered.
-        affected = {sn: {groups[sn][0][3]} for sn in multi}
+        # Keep the source lines even when the order-level amount is ambiguous.
+        # An unverified re-export must not replace an accepted composition.
+        affected = {sn: {groups[sn][0][3]} for sn in unresolved}
+        if unresolved:blocked.update(unresolved.intersection(order_bundles.load(db,mid)))
         if payments and affected:
             for row in rows:
                 sn = row['订单号'].strip()
@@ -150,6 +157,7 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
         complete = scope - import_conflicts.pending_days(db, mid, 'orders')
         evidence.write_parts(db, mid, groups, complete, observed_at=observed)
         profit_import.write_sales(db, sales)
+        order_bundles.persist(db,mid,{sn:b for sn,b in bundles.items() if sn in sales})
         if payments:
             payment_evidence.write(db, mid, payment_rows, complete, terms, observed_at=observed)
         counts = dict.fromkeys(complete, 0)

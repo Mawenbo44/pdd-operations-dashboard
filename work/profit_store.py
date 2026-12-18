@@ -100,6 +100,9 @@ def save(obj,*,expected_mid=None,actor='local'):
             known = c.execute('select 1 from p_sale where mid=? and sku=? limit 1',(mid,sku)).fetchone()
             if not known and has_table(c, 'detail_skus'):
                 known = c.execute('select 1 from detail_skus where mall_id=? and sku_id=? limit 1',(mid,sku)).fetchone()
+            if not known and has_table(c,'p_sale_bundle'):
+                import order_bundles
+                known=any(i['sku']==sku for b in order_bundles.load(c,mid).values() for i in b['items'])
             if not known:
                 raise ValueError('SKU 不存在')
             import cost_book

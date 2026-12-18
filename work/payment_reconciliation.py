@@ -85,6 +85,10 @@ def _compare_sales(db,mid,days,cache):
     """Compare raw incremental sales before the historical export replaces estimates."""
     from profit_calc import cents
     sales=(cache or {}).get('sales',{})
+    import order_bundles
+    compositions=(cache or {}).get('orderItems',{})
+    if not isinstance(compositions,dict):compositions={}
+    bundles=order_bundles.load(db,mid) if sales else {}
     covered=set((cache or {}).get('order_days',()))
     stamp=(cache or {}).get('stamp','')[:10]
     conflicts=set()
@@ -111,7 +115,11 @@ def _compare_sales(db,mid,days,cache):
                 disputed.add(sn)
             continue
         date,amount,goods,variant,units=sales[sn]
-        if (date!=day or cents(amount) is None or amount!=value or str(goods)!=str(gid)
+        if sn in bundles or sn in compositions:
+            if order_bundles.same_quick(bundles.get(sn),sales[sn],compositions.get(sn)):continue
+            conflicts.update((date,day))
+            disputed.add(sn)
+        elif (date!=day or cents(amount) is None or amount!=value or str(goods)!=str(gid)
                 or str(variant or '').strip()!=str(spec or '').strip()
                 or type(units) is not int or units<=0 or units!=qty):
             conflicts.update((date,day))

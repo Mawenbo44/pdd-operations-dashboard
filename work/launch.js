@@ -124,7 +124,7 @@ window.OpsLaunch=(()=>{
       <span>${esc(p.summary)}</span><small>${list(p.skus).length} 个规格 · 日预算 ${money(p.daily)}</small></button>`).join('')}
     </div>
     <div id="lnSpecs"></div>
-    <p class="ln-caption">优惠上限指从零到该金额的每一分钱都能满足目标利润。日预算限制总消耗，单笔推广上限按目标利润计算。“—”表示数据待核或不适用。</p>
+    <p class="ln-caption">优惠上限按当前推广费逐分计算。单笔推广上限同时考虑拼单价、单买价和当前优惠范围。请勿同时套用两项上限。日预算限制总消耗。“—”表示数据待核或不适用。</p>
     ${writable()?`<div class="ln-line ln-last">
      <label class="ln-check"><input name="ai" type="checkbox">AI 优化文案排列</label>
      <button class="primary" id="lnApprove">确认方案，制作商品</button>

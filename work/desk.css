@@ -287,6 +287,7 @@ dialog::backdrop,#shade{background:#14263b52}
 #profitReview{scroll-margin-top:90px}
 #profitReview .profit-gap{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:10px;border:1px solid var(--line)}
 #profitReview .profit-gap a{padding:8px 0}
+#profitReview .profit-reference{margin:8px 0 2px;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #profitReview .profit-gap a:first-of-type{border-top:0}
 #profitReview .profit-gap a:last-child{padding-bottom:0}
 #profitReview details+h3{margin-top:12px}
