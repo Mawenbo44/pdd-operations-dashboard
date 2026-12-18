@@ -367,7 +367,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         targets={r['sn'] for r in cases if r['status']=='退款成功' and lo<=(r['day'] or '')<=hi}
         if not refund_facts:targets.intersection_update(carts)
         facts=refund_stages.classify(
-            db,mid,[r for r in cases if r['sn'] in targets],parts,links,conflicts=disputed)
+            db,mid,[r for r in cases if r['sn'] in targets],parts,links,conflicts=disputed,
+            archive_before=lo if refund_facts else None)
         if refund_facts:
             result['disputedOrders']=disputed
             result['refundFacts']=facts

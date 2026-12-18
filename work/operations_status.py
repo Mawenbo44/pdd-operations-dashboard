@@ -206,9 +206,10 @@ def source_health(folder,mid,summary,now=None):
             summary['orderExportIssue']='已下载订单，导入后的逐日检查未通过。'
         else:
             summary['orderExportIssue']='官方订单报表未完整导入。'
-    history=sources.get('archive_sku')
-    if history and history['status'] in ('waiting','error'):
-        rows.append(['历史订单规格',None,None,None,history['stamp'][:19].replace('T',' '),history['msg']])
+    for source,label in (('archive_sku','历史订单规格'),('archive_fulfilment','历史订单履约')):
+        history=sources.get(source)
+        if history and history['status'] in ('waiting','error'):
+            rows.append([label,None,None,None,history['stamp'][:19].replace('T',' '),history['msg']])
     if window and window['status']!='ok':
         rows.append(['滚动订单导出',None,None,None,window['stamp'][:19].replace('T',' '),
                      '需核对' if window['status']=='error' else '沿用已核记录'])

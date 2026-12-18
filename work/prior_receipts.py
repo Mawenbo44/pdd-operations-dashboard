@@ -35,6 +35,8 @@ def _archived(db,mid,first,kind):
     table,fields={
         'archive_receipts':('archive_receipts',{'paid','platform','received','status'}),
         'archive_sku':('archive_lines',{'gid','sku','spec','qty'}),
+        'archive_fulfilment':('archive_fulfilment',
+                                {'paid','platform','received','status','deal_at','shipped','confirmed_at'}),
     }[kind]
     required={'mid','sn','day','checked','digest'}|fields
     if not required<={r[1] for r in db.execute(f'pragma main.table_info({table})')}:return
@@ -67,6 +69,37 @@ def specifications(db,mid,first):
 def originals(db,mid,first):
     now=stamp()
     return {r['sn']:r for r in _archived(db,mid,first,'archive_receipts') if sound(r,first,now)}
+
+
+def valid_times(day,deal,shipped,confirmed,status,checked):
+    """Only source timestamps at second precision can establish a historical sequence."""
+    events=[t for t in (deal,shipped,confirmed) if t is not None]
+    if not deal or not all(observed_stamp(t)==t for t in events):return False
+    if deal[:10]!=day or events!=sorted(events) or events[-1]>checked:return False
+    if status=='未发货，退款成功':return not shipped and not confirmed
+    if status=='已发货，退款成功':return bool(shipped and not confirmed)
+    return bool(shipped and confirmed and status in ('已收货','已收货，退款成功'))
+
+
+def fulfilments(db,mid,first):
+    """Prior fulfilment is for refund analysis only. It never proves payment-day coverage."""
+    specs=specifications(db,mid,first)
+    if not specs:return {}
+    credits=originals(db,mid,first)
+    stored=set()
+    if {'mid','sn'}<={r[1] for r in db.execute('pragma main.table_info(archive_receipts)')}:
+        stored={r[0] for r in db.execute('select sn from archive_receipts where mid=?',(mid,))}
+    now=stamp()
+    result={}
+    for r in _archived(db,mid,first,'archive_fulfilment'):
+        sn=r['sn']
+        if sn not in specs or specs[sn]['day']!=r['day'] or not sound(r,first,now):continue
+        if sn in stored and (sn not in credits or any(credits[sn][k]!=r[k] for k in ('day','paid','platform','received'))):continue
+        if not valid_times(r['day'],r['deal_at'],r['shipped'],r['confirmed_at'],r['status'],r['checked']):continue
+        result[sn]=dict(spec=specs[sn]['spec'],qty=specs[sn]['qty'],checked=r['checked'],
+                        buyer=r['paid'],platform=r['platform'],income=r['received'],status=r['status'],
+                        paid_at=None,deal_at=r['deal_at'],shipped=r['shipped'],received=r['confirmed_at'])
+    return result
 
 
 def needed(db,mid,first):

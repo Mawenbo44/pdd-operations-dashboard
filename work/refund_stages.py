@@ -227,7 +227,25 @@ def _extent(events, paid):
         i = j
 
 
-def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None):
+def _prior(db, mid, groups, parts, payments, before):
+    """Use the historical export only when no current book contains the order."""
+    if not before or not any(r[1]=='mainshop' for r in db.execute('pragma database_list')):
+        return {}
+    candidates = [sn for sn in groups if sn and not parts.get(sn) and sn not in payments]
+    if not candidates or not {'mid','sn'} <= {r[1] for r in db.execute('pragma mainshop.table_info(p_sale)')}:
+        return {}
+    import prior_receipts
+    prior = prior_receipts.fulfilments(db, mid, str(before))
+    if not prior:
+        return {}
+    sql = 'select sn from mainshop.p_sale where mid=? and sn'
+    retained = {r[0] for r in _batches(db, sql, mid, candidates)}
+    return {sn: prior[sn] for sn in candidates if sn in prior and sn not in retained and all(
+        c['spec']==prior[sn]['spec'] and type(c['qty']) is int and 0<c['qty']<=prior[sn]['qty']
+        for c in groups[sn])}
+
+
+def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None, archive_before=None):
     """Return one record per successful case using all retained orders for this shop.
 
     The caller supplies collection_report's unfiltered cases, grouped parts and
@@ -241,12 +259,13 @@ def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None):
     if not groups:
         return {}
     payments, sources = _load(db, mid, groups, source_db)
+    prior = _prior(db, mid, groups, parts, payments, archive_before)
     result = {}
     for sn, claims in groups.items():
         lines = [r for r in parts.get(sn, ()) if r['mid'] == mid and r['sn'] == sn]
         blocked = not sn or sn in conflicts
         order = (_Order(issue='同单订单或售后凭据冲突') if blocked
-                 else _order(lines, payments.get(sn)))
+                 else _order(lines, payments.get(sn, prior.get(sn))))
         events = []
         for case in claims:
             ref = case['ref']
@@ -268,6 +287,8 @@ def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None):
             if order.issue:
                 continue
             row['stage'], row['stageReason'] = _stage(order, case, closed)
+            if sn in prior:
+                row['stageReason'] = '期前订单报表 · ' + row['stageReason']
             events.append((closed, _principal(case, links.get(ref)), row))
         if len(events) == len(claims):
             _extent(events, order.paid)
