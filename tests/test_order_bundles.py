@@ -29,6 +29,9 @@ class MixedCart(unittest.TestCase):
         fixture=refunds.RefundProfit()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        # These tests import actual reports. Simulating a refund or reading a
+        # result must not issue a new order manifest with the time of the read.
+        fixture.mock_order_coverage=False
         self.fx=fixture
         self.folder,self.db,self.aux=fixture.root,fixture.db,fixture.ledger
         self.a,self.b,self.c=fixture.days
@@ -413,6 +416,9 @@ class MixedCart(unittest.TestCase):
         self.edit('order',sn='cart',mode='actual',total='5.01')
         self.closed_ads()
         for sql in ('delete from payment_orders','delete from payment_terms','delete from payment_days',
+                    "update parts set checked='old' where sku='b'","update payment_terms set checked='old'",
+                    "update payment_orders set checked='old'",
+                    "update source_days set stamp='old' where source='orders'",
                     "delete from source_days where source='orders'","delete from source_days where source='payments'",
                     "update payment_orders set paid_at=replace(paid_at,substr(paid_at,12),'00:00:01')"):
             with self.subTest(sql=sql):

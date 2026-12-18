@@ -71,6 +71,124 @@ class Onboarding(unittest.TestCase):
         ledger_import.order_snapshot(self.root,5,[],self.days[0],self.days[-1],payments=True)
         self.assertTrue(self.ready())
 
+    def test_mixed_export_requires_reimport_even_when_all_amounts_and_counts_match(self):
+        from order_windows import missing_coverage
+        lo,hi=self.days[0],self.days[-1]
+        row=dict(synthetic.order('a',lo,lo,income='12'),**{'商品总价(元)':'12','邮费(元)':'1',
+                 '店铺优惠折扣(元)':'1','多多支付立减金额(元)':'0'})
+        def save():
+            ledger_import.order_snapshot(self.root,5,[row],lo,hi,payments=True)
+        save()
+        self.assertTrue(self.ready())
+        with closing(ledger.connect(self.root)) as db:
+            old=dt.datetime.fromisoformat(db.execute('select checked from parts').fetchone()[0])
+            early=(old-dt.timedelta(seconds=1)).isoformat()
+            for tables in [('parts',),('payment_orders',),('payment_terms',),
+                           ('parts','payment_orders','payment_terms'),('orders',)]:
+                with self.subTest(tables=tables):
+                    with db:
+                        for name in tables:
+                            if name=='orders':
+                                db.execute("update source_days set stamp=? where source='orders' and day=?",(early,lo))
+                            else:
+                                db.execute(f'update {name} set checked=? where mid=5',(early,))
+                    self.assertFalse(self.ready())
+                    save()
+                    self.assertTrue(self.ready())
+                    self.assertEqual(db.execute('select o.buyer,o.platform,o.income,p.received,t.freight,t.discount '
+                        'from parts p join payment_orders o using(mid,sn) join payment_terms t using(mid,sn)'
+                        ).fetchall()[0][:],(1000,200,1200,1200,100,100))
+            with db:
+                db.execute("update parts set checked=? where mid=5",(early,))
+            ledger.mark(self.root,5,'order_request','pending','')
+            self.assertTrue(self.ready())  # respect the existing export cooldown
+            self.assertTrue(missing_coverage(self.root,5,self.today))  # but do not claim coverage
+
+    def test_standalone_lines_record_the_original_observation_not_commit_time(self):
+        lo,hi=self.days[0],self.days[-1]
+        received=f'{self.today}T00:00:01+08:00'
+        written=f'{self.today}T00:00:03+08:00'
+        with patch.object(order_evidence,'stamp',return_value=received),patch.object(
+                ledger,'stamp',return_value=written):
+            order_evidence.persist(self.root,order_evidence.parts,5,[synthetic.order('a',lo,lo)],lo,hi)
+        with closing(ledger.connect(self.root,True)) as db:
+            clocks=db.execute("""select p.checked,s.stamp,s.attempt from parts p join source_days s
+                        using(mid,day) where p.mid=5 and s.source='orders'""").fetchone()
+            self.assertEqual(clocks[:],(received,received,written))
+
+    def test_only_recheck_the_correct_shop_and_the_recoverable_order_window(self):
+        lo,hi=self.days[0],self.days[-1]
+        before=str(self.today-dt.timedelta(days=90))
+        self.enterContext(patch.object(ledger,'stamp',return_value=f'{self.today}T12:00:00+08:00'))
+        rows=[synthetic.order('a',lo,lo), synthetic.order('b',before,before),
+              synthetic.order('c',str(self.today),str(self.today))]
+        ledger_import.order_snapshot(self.root,5,rows,lo,hi,payments=True)
+        with closing(ledger.connect(self.root)) as db:
+            with db:
+                db.execute("insert into payment_terms values(6,'a',1,1,'other-shop')")
+                db.execute("update parts set checked='open' where sn='c'")
+                db.execute("update parts set checked='expired' where sn='b'")
+            self.assertTrue(self.ready())  # no terms in this older format, and no full day at either edge
+            with db:
+                db.execute("update payment_orders set deal_at=? where sn='b'",(before+'T23:59:59+08:00',))
+            self.assertFalse(self.ready())  # the same report can still recover this pre-window receipt
+            ledger_import.order_snapshot(self.root,5,[rows[0],dict(rows[1],订单成交时间=before+' 23:59:59'),
+                                         rows[2]],lo,hi,payments=True)
+            self.assertTrue(self.ready())
+
+    def test_split_data_on_unchanged_day_reimported_after_rolling_count_shift(self):
+        import order_windows
+        lo,hi=self.days[0],self.days[-1]
+        row=synthetic.order('a',lo,lo,income='12')
+        ledger_import.order_snapshot(self.root,5,[row],lo,hi,payments=True)
+        with closing(ledger.connect(self.root)) as db,db:
+            db.execute("update parts set checked='old'")
+        self.assertFalse(self.ready())
+        # A rolling count shift may only fix a day whose complete export matches the daily.
+        with patch.object(order_windows,'_daily',return_value={lo:(1,1200)}):
+            self.assertTrue(order_windows.outside_count(self.root,5,[row],lo,hi,2))
+        self.assertTrue(self.ready())
+        with closing(ledger.connect(self.root)) as db:
+            self.assertNotEqual(db.execute('select checked from parts').fetchone()[0],'old')
+            with db:db.execute("delete from source_days where source='payments' and day=?",(lo,))
+        self.assertFalse(self.ready())
+        with patch.object(order_windows,'_daily',return_value={lo:(1,1200)}):
+            self.assertTrue(order_windows.outside_count(self.root,5,[row],lo,hi,2))
+        self.assertTrue(self.ready())
+
+    def test_rolling_shift_cannot_repair_mixed_observations_against_an_unverified_day(self):
+        import order_windows
+        lo,hi=self.days[0],self.days[-1]
+        row=synthetic.order('a',lo,lo,income='12')
+        ledger_import.order_snapshot(self.root,5,[row],lo,hi,payments=True)
+        with closing(ledger.connect(self.root)) as db,db:
+            db.execute("update parts set checked='old'")
+        with patch.object(order_windows,'_daily',return_value={}):
+            self.assertTrue(order_windows.outside_count(self.root,5,[row],lo,hi,2))
+        self.assertFalse(self.ready())
+        with patch.object(order_windows,'_daily',return_value={lo:(1,1199)}),self.assertRaises(ValueError):
+            order_windows.outside_count(self.root,5,[row],lo,hi,2)
+        self.assertFalse(self.ready())
+        with closing(ledger.connect(self.root,True)) as db:
+            self.assertEqual(db.execute('select received,checked from parts').fetchone()[:],(1200,'old'))
+
+    def test_incomplete_export_cannot_recertify_old_shipping_and_discount(self):
+        lo,hi=self.days[0],self.days[-1]
+        row=dict(synthetic.order('a',lo,lo,income='12'),**{'商品总价(元)':'12','邮费(元)':'1',
+                 '店铺优惠折扣(元)':'1','多多支付立减金额(元)':'0'})
+        def save(r):
+            ledger_import.order_snapshot(self.root,5,[r],lo,hi,payments=True)
+        save(row)
+        with closing(ledger.connect(self.root)) as db:
+            with db:db.execute("update payment_terms set checked='previous'")
+            for key in ('邮费(元)','店铺优惠折扣(元)'):
+                save(dict(row,**{key:'--'}))
+                self.assertEqual(db.execute('select freight,discount,checked from payment_terms').fetchone()[:],
+                                 (100,100,'previous'))
+                self.assertFalse(self.ready())
+            save(row)
+            self.assertTrue(self.ready())
+
     def test_missing_first_71_days_and_deleted_manifests_are_recoverable(self):
         from order_windows import missing_coverage
         def missing():return missing_coverage(self.root,5,self.today)

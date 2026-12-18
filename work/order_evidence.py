@@ -91,13 +91,14 @@ def write_parts(db, mid, groups, scope, *, observed_at=None):
 
 def parts(db, mid, rows, lo, hi):
     scope = dates(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi))
-    groups = prepare_parts(mid, rows)
+    observed = stamp()
+    groups = prepare_parts(mid, rows, observed_at=observed)
     with db:
         db.execute('begin immediate')
         # Standalone line collection may add an item before the sale is sealed.
         if part_conflicts(db, mid, groups, scope, sealed=False):
             raise ValueError('历史订单商品行缺失或金额变化')
-        write_parts(db, mid, groups, scope)
+        write_parts(db, mid, groups, scope, observed_at=observed)
     return {sn for sn, g in groups.items() if len(g)>1}
 
 

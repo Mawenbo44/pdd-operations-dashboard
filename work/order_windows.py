@@ -6,7 +6,7 @@ import sqlite3
 
 import business_ledger as ledger
 import order_evidence as evidence
-from payment_evidence import _daily
+from payment_evidence import _daily, mixed_export_rows
 from profit_import import beijing_time, check_trade_date, check_scope
 
 
@@ -112,6 +112,9 @@ def outside_count(folder,mid,rows,lo,hi,expected):
             known[sn]=d
             previous[d][sn]=tuple(values)
         verified={d for d,s in ledger.verified_days(db,mid,'orders').items() if s[:10]>d}
+        has_payment = bool(rows) and all('支付时间' in row for row in rows)
+        tables={r[0] for r in db.execute("select name from main.sqlite_master where type='table'")}
+        split={d for d,_ in mixed_export_rows(db,mid,lo,hi,tables)} if has_payment else set()
         with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as main:
             raw = _daily(main, mid, lo, hi, folder)
             ledger_rows=defaultdict(dict)
@@ -132,11 +135,11 @@ def outside_count(folder,mid,rows,lo,hi,expected):
                 results['沿用'].append(d)
                 continue
             result=decide(payment_signature(previous[d]),payment_signature(new),raw.get(d),d in verified)
-            if result=='一致' and any(states.get(sn)!=r['订单状态'].strip() for sn,r in days[d].items()):
+            if result=='一致' and (d in split or any(states.get(sn)!=r['订单状态'].strip()
+                                                    for sn,r in days[d].items())):
                 result='可补'
             results[result].append(d)
     if rows or results['可补']:
-        has_payment = bool(rows) and all('支付时间' in row for row in rows)
         order_snapshot(folder, mid, rows, lo, hi, payments=has_payment, covered=results['可补'])
     unresolved=results['待核']
     retained=results['保留']+results['沿用']

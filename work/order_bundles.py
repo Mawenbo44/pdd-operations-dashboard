@@ -175,7 +175,10 @@ def payment_mismatches(db,mid,bundles,schema='main'):
     if schema not in ('main','facts'):raise ValueError('未知支付账本')
     if not bundles:return set()
     tables={r[0] for r in db.execute(f"select name from {schema}.sqlite_master where type='table'")}
-    if not {'payment_orders','payment_days','payment_terms','source_days'}<=tables:return set(bundles)
+    if not {'parts','payment_orders','payment_days','payment_terms','source_days'}<=tables:return set(bundles)
+    from payment_evidence import mixed_export_rows
+    dates=[b['day'] for b in bundles.values()]
+    split={sn for _,sn in mixed_export_rows(db,mid,min(dates),max(dates),tables,schema)}
     closed={d for d, in db.execute(f"""select p.day from {schema}.payment_days p
         join {schema}.source_days s on s.mid=p.mid and s.day=p.day and s.source='payments'
         where p.mid=? and s.status='complete' and s.n=p.paid_n and s.stamp=p.checked
@@ -186,7 +189,7 @@ def payment_mismatches(db,mid,bundles,schema='main'):
             from {schema}.payment_orders o left join {schema}.payment_terms t using(mid,sn)
             where o.mid=?""",(mid,)):
         b=bundles.get(row[0])
-        if not b or b['day'] not in closed or b['paid_at'][:10] not in closed:continue
+        if not b or row[0] in split or b['day'] not in closed or b['paid_at'][:10] not in closed:continue
         _,payment,terms=projections(b)
         if tuple(row)==payment+terms:invalid.discard(row[0])
     return invalid

@@ -17,6 +17,7 @@ import profit_store
 
 class RefundProfit(unittest.TestCase):
     def setUp(self):
+        self.mock_order_coverage=True
         workspace=tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.root=Path(workspace.name)
@@ -60,6 +61,7 @@ class RefundProfit(unittest.TestCase):
     def results(self):
         with self.ledger:
             for source,table,key in [('orders','parts','day'),('refunds','cases','opened'),('bills','bills','day')]:
+                if source=='orders' and not self.mock_order_coverage:continue
                 counts=dict.fromkeys(self.days,0)
                 counts.update(self.ledger.execute(f'select {key},count(*) from {table} where mid=1 group by {key}'))
                 ledger.record(self.ledger,1,source,counts)

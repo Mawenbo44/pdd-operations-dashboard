@@ -123,10 +123,13 @@ def write(db, mid, orders, days, terms=None, *, observed_at=None):
     db.executemany("insert or replace into payment_orders values(?,?,?,?,?,?,?,?,?,?,?,?)",
                    ((mid, *row, checked) for row in orders.values()))
     if terms:
+        # Do not mark an older postage/discount pair as observed in a file
+        # that supplied only one side. Two partial rows are not a new pair.
         db.executemany("""insert into payment_terms values(?,?,?,?,?)
            on conflict(mid,sn) do update set
-           freight=coalesce(excluded.freight,payment_terms.freight),
-           discount=coalesce(excluded.discount,payment_terms.discount),checked=excluded.checked""",
+           freight=excluded.freight,discount=excluded.discount,checked=excluded.checked
+           where (payment_terms.freight is null or excluded.freight is not null)
+             and (payment_terms.discount is null or excluded.discount is not null)""",
            ((mid,sn,*terms[sn],checked) for sn in orders if sn in terms))
     db.executemany("insert or replace into payment_days values(?,?,?,?,?)",
                    ((mid, day, paid[day], deals[day], checked) for day in days))
@@ -439,6 +442,25 @@ def read(folder, mid):
         return _proof(db, mid, scope, folder) if scope else {}
 
 
+def mixed_export_rows(db,mid,lo,hi,tables,schema='main'):
+    """Check by deal day. A prior payment day may have its own complete export."""
+    if schema not in ('main','facts'):raise ValueError('未知支付账本')
+    if not {'parts','payment_orders','payment_days','source_days'}<=tables:return
+    join=cond=''
+    if 'payment_terms' in tables:
+        join=f'left join {schema}.payment_terms t on t.mid=p.mid and t.sn=p.sn'
+        cond='or (t.sn is not null and t.checked is not p.checked)'
+    yield from db.execute(f"""select p.day,p.sn from {schema}.parts p
+        left join {schema}.payment_orders o on o.mid=p.mid and o.sn=p.sn
+        left join {schema}.payment_days d on d.mid=p.mid and d.day=p.day
+        left join {schema}.source_days s on s.mid=p.mid and s.day=p.day and s.source='orders'
+        left join {schema}.source_days v on v.mid=p.mid and v.day=p.day and v.source='payments'
+        {join} where p.mid=? and p.day between ? and ? and (p.checked is null
+            or v.status is not 'complete' or v.n is not d.paid_n or v.stamp is not d.checked
+            or p.checked is not o.checked or p.checked is not d.checked or p.checked is not s.stamp {cond})""",
+        (mid,lo,hi))
+
+
 def missing_export(db,mid,days,tables):
     """Cheap local repair preflight. A coupon difference needs detail, not a new CSV."""
     if not {'payment_days','payment_orders'}<=tables:
@@ -460,6 +482,13 @@ def missing_export(db,mid,days,tables):
             where p.mid=? and p.day between ? and ? and
             (s.status is not 'complete' or s.n is not p.paid_n or s.stamp is not p.checked) limit 1""",
             (mid,days[0],days[-1])).fetchone():return True
+    if next(mixed_export_rows(db,mid,days[0],days[-1],tables),None):return True
+    # A partial leading day can still supply an original for later credits.
+    # Never demand a whole day or re-request trades already outside the window.
+    start=dt.datetime.fromisoformat(now)-dt.timedelta(days=90)
+    if db.execute("""select 1 from parts p join payment_orders o using(mid,sn)
+            where p.mid=? and p.day=? and o.deal_at>=? and p.checked is not o.checked limit 1""",
+            (mid,str(start.date()),start.isoformat())).fetchone():return True
     paid,deals=Counter(),Counter()
     for p,d,status,buyer,coupon in db.execute("""select substr(paid_at,1,10),substr(deal_at,1,10),
             status,buyer,platform from payment_orders where mid=?""",(mid,)):
