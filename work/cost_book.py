@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 from decimal import Decimal, ROUND_HALF_UP
+from itertools import chain
 from pathlib import Path
 
 from profit_store import cash, has_table, shop
@@ -200,17 +201,59 @@ def cost_orders(data,rates):
         yield x,dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
 
 
-def build_book(data,rates,log):
+def _natural(text):
+    """Sort pack sizes like 2 and 10 naturally without converting identifiers to floats."""
+    return [int(part) if i%2 else part for i,part in enumerate(re.split(r'([0-9]{1,32})',text.casefold()))]
+
+
+def product_group(row):
+    if row.get('group'):return row['group']
+    if row.get('goods_id'):return 'id:'+str(row['goods_id'])
+    if row.get('name') and row['name']!='历史商品':return 'name:'+row['name']
+    return 'sku:'+str(row['sku'])
+
+
+def product_catalog(data,orders,history=()):
+    """One display order for the editor and downloads. Only shop + SKU identifies a rate."""
     catalog={}
-    for x in data.get('catalog',[])+data['sales']:
+    ids=defaultdict(set)
+    names={}
+    for x in chain(data.get('catalog',()),data['sales']):
         if not x.get('sku'):continue
         sku=str(x['sku'])
         entry=catalog.setdefault(sku,dict(sku=sku,name='',spec=''))
-        entry['name']=entry['name'] or x.get('name') or x.get('goods') or ''
-        entry['spec']=entry['spec'] or x.get('spec') or ''
-    for sku in rates.prices:
+        name=str(x.get('name') or x.get('goods') or '').strip()
+        gid=str(x.get('goods_id') or '').strip()
+        if gid:
+            ids[sku].add(gid)
+            if name:names.setdefault(gid,name)
+        entry['name']=entry['name'] or name
+        entry['spec']=entry['spec'] or str(x.get('spec') or '').strip()
+    for sku in history:
         catalog.setdefault(sku,dict(sku=sku,name='历史商品',spec=''))
+    groups=defaultdict(list)
+    for sku,r in catalog.items():
+        candidates=ids[sku]
+        gid=next(iter(candidates)) if len(candidates)==1 else ''
+        r.update(goods_id=gid,name=names.get(gid,r['name']),missing=0,qty=0,first=None)
+        # A conflicting identifier cannot be resolved by a matching title.
+        r['group']='sku:'+sku if len(candidates)>1 else product_group(r)
+        groups[r['group']].append(r)
+    for o in orders:
+        r=catalog.get(o['sku'])
+        if (r and o['cost'] is None and o['locked'] in ('','待官方报表') and not o['override']):
+            r['missing']+=1
+            r['qty']+=o['qty']
+            r['first']=min(r['first'] or o['day'],o['day'])
+    def priority(rows):
+        return (-sum(r['missing'] for r in rows),_natural(rows[0]['name']),rows[0]['group'])
+    return [r for rows in sorted(groups.values(),key=priority)
+            for r in sorted(rows,key=lambda r:(_natural(r['spec']),r['sku']))]
+
+
+def build_book(data,rates,log):
     rows=sorted((row for _,row in cost_orders(data,rates)),key=lambda r:(r['day'],r['sn']),reverse=True)
+    catalog=product_catalog(data,rows,rates.prices)
     touched=set()
     undone={x['undo'] for x in log if x['undo']}
     for event in log:
@@ -218,13 +261,13 @@ def build_book(data,rates,log):
         event['canUndo']=not event['undo'] and event['id'] not in undone and not keys.intersection(touched) and all(
             rates.get(key)==new for key,_,new in event['changes'])
         if not event['undo'] and event['id'] not in undone:touched.update(keys)
-    return dict(today=data['today'],catalog=list(catalog.values()),orders=rows,versions=dict(rates.prices),log=log)
+    return dict(today=data['today'],catalog=catalog,orders=rows,versions=dict(rates.prices),log=log)
 
 
 def changes_for(payload,book,rates):
     action=payload.get('op')
     require(action in ('set','import','adjust','order','undo'),'未知成本操作')
-    known={r['sku'] for r in book['catalog']}
+    known={r['sku']:r.get('goods_id','') for r in book['catalog']}
     changes=[]
     if action=='undo':
         event=next((e for e in book['log'] if e['id']==payload.get('event') and e['canUndo']),None)
@@ -255,6 +298,8 @@ def changes_for(payload,book,rates):
             require(type(row)==dict,'成本行格式错误')
             sku=row.get('sku')
             require(type(sku)==str and sku in known,'本店未找到该 SKU，请检查是否被 Excel 改为科学计数法')
+            if action=='import' and 'goods_id' in row:
+                require(row['goods_id']==known[sku],'商品 ID 与本店 SKU 不符，请重新导出核对')
             day=valid_date(row.get('day'))
             require((sku,day) not in seen,'同一 SKU 和生效日重复')
             seen.add((sku,day))
@@ -268,7 +313,9 @@ def changes_for(payload,book,rates):
             require(new['unit']+new['fixed']<=10000000000,'金额超出范围')
             if old!=new:changes.append([key,old,new])
         except ValueError as e:
-            raise ValueError(f'第 {i} 条成本记录，{e}') from e
+            line=row.get('sheet_row') if action=='import' and isinstance(row,dict) else None
+            location=f'第 {line} 行' if type(line)==int else f'第 {i} 条成本记录'
+            raise ValueError(f'{location}，{e}') from e
     require(changes,'没有需要保存的变化')
     return changes
 

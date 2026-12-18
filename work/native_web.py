@@ -73,6 +73,15 @@ def web_html(source, prefix, port, role='viewer'):
     return protect_shop_page("".join(parts))
 
 
+def hosted_costs(body,key,role):
+    # The hosted /profit/save endpoint only accepts fees. Keep the legacy controls
+    # in the DOM for the local dashboard's scripts, and show the shop-scoped editor.
+    links=('<div class="actions"><a href="/desk?page=costs&amp;shop='+key+'">按商品录入成本</a>'
+           '<a href="/desk?page=costs&amp;tab=upload&amp;shop='+key+'">Excel 导入导出</a></div>'
+           if role=='owner' else '<p>请联系管理员维护成本。</p>')
+    return body.replace('<div id="localCostEditor">',links+'<div id="localCostEditor" hidden>',1)
+
+
 def entry():
     return Path(__file__).with_name("bind_accounts.html").read_text(encoding="utf-8-sig")
 
@@ -429,8 +438,8 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(403)
         if endpoint in ('/desk/costs','/desk/costtemplate'):
             if role!='owner':return self.send_error(403)
-            if post and (endpoint!='/desk/costs' or self.headers.get('Origin')!=ORIGIN
-                         or self.headers.get('X-Dashboard')!='sync'):return self.send_error(403)
+            if post and (self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync'):
+                return self.send_error(403)
             try:
                 import cost_book,cost_sheet
                 payload=None
@@ -442,12 +451,17 @@ class Gateway(BaseHTTPRequestHandler):
                     row=accounts.get(key)
                     if row['status']!='ready' or row['workspace']!=workspace:return self.send_error(404)
                     mid=int(row['mall'])
-                    if payload and payload.get('op')=='import':
-                        payload['rows']=cost_sheet.decode(payload.pop('file',''),mid)
-                    result=cost_book.handle(folder,mid,payload)
                     if endpoint=='/desk/costtemplate':
-                        return self.send(200,cost_sheet.template(result,mid),
-                            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                        # A posted selection must never be interpreted as a cost edit.
+                        result=cost_book.handle(folder,mid)
+                    else:
+                        if payload and payload.get('op')=='import':
+                            payload['rows']=cost_sheet.decode(payload.pop('file',''),mid,with_source=True)
+                        result=cost_book.handle(folder,mid,payload)
+                # Compress and transfer the snapshot without holding the shop operation lock.
+                if endpoint=='/desk/costtemplate':
+                    return self.send(200,cost_sheet.template(result,mid,payload),
+                        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json')
             except BodyError:raise
             except (ValueError,TypeError,KeyError,OverflowError) as err:
@@ -528,10 +542,7 @@ class Gateway(BaseHTTPRequestHandler):
                 if kind.startswith("text/html") and response.status == 200:
                     body = web_html(body.decode(),"/shop/"+key,port,role)
                     if endpoint=='/profit':
-                        costs=('<a href="/desk?page=costs&amp;shop='+key+'">进入本店成本管理，查看并调整成本</a>'
-                               if role=='owner' else '<p>请联系管理员维护成本。</p>')
-                        body=body.replace('<section id="costs">',
-                            '<section id="costs"><h2>SKU 成本</h2>'+costs+'</section><section hidden>',1)
+                        body=hosted_costs(body,key,role)
                 self.send(response.status,body,kind)
             finally:
                 conn.close()

@@ -922,6 +922,59 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(len(posted),1)
         self.assertEqual((posted[0]['revision'],posted[0]['signature'],posted[0]['recovery']),(4,'source-v1',101))
 
+    def test_cost_product_paging_filter_selection_and_shop_switch(self):
+        page=self.page
+        def product(gid,count):
+            return [dict(sku=f'S{gid}-{i}',goods_id=gid,group='id:'+gid,name='商品'+gid,
+                         spec=f'{i} 件',missing=0,qty=0,first=None) for i in range(count)]
+        catalog=product('A',29)+product('B',3)+product('C',31)
+        def book(route):
+            key=urlsplit(route.request.url).path.split('/')[2]
+            return route.fulfill(json=dict(revision=key,today='2025-01-01',orders=[],versions={},log=[],
+                                           catalog=catalog if key==self.a else []))
+        page.route('**/desk/costs',book)
+        self.open('page=costs&shop='+self.a)
+        page.locator('#cbRows').wait_for()
+        boxes=page.locator('#cbRows input[data-sku]')
+        self.assertEqual(boxes.count(),29)
+        boxes.first.check()
+        self.assertTrue(page.locator('[data-product-check]').evaluate('e=>e.indeterminate'))
+        page.locator('[data-cb=next]').click()
+        self.assertEqual(boxes.count(),3)
+        page.locator('[data-product-check]').check()
+        self.assertIn('4',page.locator('[data-scope=list]').inner_text())
+        page.locator('[data-cb=daily]').click()
+        self.assertEqual(page.locator('#cbEdit .cb-price').count(),4)
+        self.assertEqual(page.locator('#cbEdit .cb-title strong').all_text_contents(),['商品A','商品B'])
+        page.keyboard.press('Escape')
+        page.locator('[data-cb=set]').first.click()
+        self.assertIn('SKU SB-0',page.locator('#cbEdit').inner_text())
+        page.keyboard.press('Escape')
+        page.locator('[data-cb=next]').click()
+        self.assertEqual(boxes.count(),31)
+        page.locator('[data-cb=clear]').click()
+        page.locator('#cbSearch').fill('商品B')
+        self.assertEqual(boxes.count(),3)
+        self.assertIn('筛选结果',page.locator('[data-scope=list]').inner_text())
+        page.locator('#cbAll').check()
+        self.assertEqual(page.locator('#cbRows input[data-sku]:checked').count(),3)
+        page.locator('#costShop').select_option(self.b)
+        page.locator('#cbTable').get_by_text('暂无记录').wait_for()
+        self.assertTrue(page.locator('[data-scope=list]').is_disabled())
+        self.assertEqual(page.locator('#cbSelected').inner_text(),'已选 0 项')
+
+    def test_large_export_keeps_whole_products_in_each_file_when_possible(self):
+        page=self.page
+        catalog=[dict(sku=f'{g}-{i}',goods_id=g,group='id:'+g,name='分组',spec=str(i))
+                 for g,size in [('a',1999),('b',3)] for i in range(size)]
+        page.route('**/desk/costs',lambda route:route.fulfill(json=dict(
+            today='2025-01-01',revision='one',orders=[],versions={},log=[],catalog=catalog)))
+        self.open('page=costs&tab=upload&shop='+self.a)
+        page.locator('[data-scope=all]').click()
+        self.assertEqual(page.locator('[data-part] span').all_text_contents(),
+                         ['第 1 批 · 1999 个 SKU','第 2 批 · 3 个 SKU'])
+        self.assertTrue(page.locator('[data-scope=missing]').is_disabled())
+
     def test_legacy_manual_fee_form_roundtrip(self):
         import test_fee_history
         fixture=test_fee_history.FeeHistory()

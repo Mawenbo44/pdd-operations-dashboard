@@ -146,7 +146,7 @@ def data(directory=None, expected_mid=None):
                     result['feeRevisions'][r['day']]=dict(revision=r['revision'],canUndo=r['undo_of'] is None)
         optional = {
             'catalog': (('detail_skus', 'detail_goods'), """
-                select s.sku_id sku,s.spec,g.goods_name name from detail_skus s
+                select s.sku_id sku,s.goods_id,s.spec,g.goods_name name from detail_skus s
                 left join detail_goods g using(mall_id,goods_id) where s.mall_id=?"""),
             'daily': (('detail_daily',), 'select state_date day,payload from detail_daily where mall_id=?'),
             'promo': (('detail_promotion',), 'select date day,spend_yuan from detail_promotion where mall_id=?'),
@@ -196,7 +196,10 @@ def data(directory=None, expected_mid=None):
         result.update(profitReferenceOnly=True,profitNote=REFERENCE_NOTE)
         # The single-shop views receive this endpoint directly and must include
         # per-order charges, dispatch dates and pre-dispatch exemptions too.
-        from cost_book import Rates,cost_orders
+        from cost_book import Rates,cost_orders,product_catalog
+        lines=[]
         for sale,line in cost_orders(result,Rates(result['costs'],result['costSettings'])):
             sale['resolvedCost']=line['cost']
+            lines.append(line)
+        result['catalog']=product_catalog(result,lines)
     return result

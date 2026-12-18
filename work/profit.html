@@ -129,6 +129,8 @@ section p:not(:empty){margin-top:12px}
 td input{width:108px}
 #catalog :is(td,th):first-child{white-space:normal;min-width:180px;max-width:340px;overflow-wrap:anywhere}
 #catalog td button{color:var(--jade);border-color:#275862}
+#costs .actions{display:flex;gap:10px 24px;flex-wrap:wrap}
+#catalog .product-start td{border-top:2px solid #27576b}
 @media(max-width:1060px){#reload{margin-left:0}}
 @media(max-width:760px){
   .bar{gap:8px}
@@ -217,7 +219,7 @@ html[data-static] *,html[data-static] *::before,html[data-static] *::after{anima
 </header>
 <div id="msg" role="status"></div>
 <section class="panel"><div class="bar"><label>开始日期<input type="date" id="lo"></label><label>结束日期<input type="date" id="hi"></label><button id="oneday">只看开始日</button><button id="yesterday">昨日</button><button id="week">近 7 个完整日</button><button id="reload" class="primary"><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6M20 10a8.5 8.5 0 0 0-16-1M4 14a8.5 8.5 0 0 0 16 1"/></svg>刷新已采集数据</button></div><p id="scope" class="note"></p><p id="pending"></p><p id="gap" role="status"></p><p class="note">商家实收 − SKU 综合成本 − 成功退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。快递和包装已计入 SKU 成本。期间费用、其他损益和所得税不参与。</p><div class="scroll" id="days" tabindex="0" role="region" aria-label="逐日经营利润"></div></section>
-<section class="panel" id="costs"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 4l9 5"/></svg>SKU 成本</h2><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll" tabindex="0" role="region" aria-label="SKU 成本记录"></div></section>
+<section class="panel" id="costs"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 4l9 5"/></svg>SKU 成本</h2><div id="localCostEditor"><div class="bar"><label>商品范围<select id="skuScope"><option value="month">本月成交且缺成本</option><option value="period">所选日期成交且缺成本</option><option value="all">全部 SKU</option></select></label><span id="skuCount" role="status"></span></div><label>生效日期<input type="date" id="since"></label><label>查找 SKU<input id="find" placeholder="商品、规格或 SKU ID"></label><p class="note">每件金额以元为单位，包括快递和包装。请核对生效日期，首次录入可选最早成交日，调价请另选日期。同一 SKU、同一日期保存会替换原值。逐行点击保存，离开本页前请保存所有修改。</p><div id="catalog" class="scroll" tabindex="0" role="region" aria-label="SKU 成本记录"></div></div></section>
 <section class="panel" id="fees"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5a2 2 0 0 1 2-2h13v4M4 7h17v13H4V7M21 11h-6v5h6M17 13.5h.2"/></svg>每日平台净费用</h2><label>日期<input type="date" id="feeDay"></label><label>平台净费用（元）<input type="number" step=".01" id="fee"></label><label>变更依据<input type="text" id="feeMemo" maxlength="200" placeholder="请勿填写顾客信息"></label><button id="feeSave" class="primary">保存费用</button><button id="feeUndo" disabled>撤销最近一次登记</button><p class="note"><span id="feeSource"></span>手工登记优先于资金流水中的净技术服务费。其他经营净扣款按账单单列，请勿重复填写。</p></section>
 <section class="panel" id="orders"><h2><svg class="symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-4-2-3 2-3-2-4 2zM9 8h6M9 12h6"/></svg>订单商品与售后明细</h2><div class="bar"><select id="which" aria-label="明细类型"><option value="sales">成交订单商品</option><option value="unpriced">缺少成本的订单</option><option value="allorders">全部订单商品（含未成交）</option><option value="refunds">完成退款</option><option value="pending">成功退款未确认完成日（全部）</option><option value="allrefs">全部售后（含处理中）</option></select><input id="lookup" aria-label="搜索订单号、售后号或 SKU" placeholder="订单号、售后号、SKU"><button id="prev">上一页</button><button id="next">下一页</button><span id="pg"></span></div><div class="scroll" id="detail" tabindex="0" role="region" aria-label="订单和退款记录"></div></section>
 </main><script>
@@ -297,7 +299,7 @@ function daily() {
   });
 }
 function catalog() {
-  if (!D) return;
+  if (!D || $('localCostEditor').hidden) return;
   const day=$('since').value, search=$('find').value.trim().toLowerCase();
   const scope=$('skuScope').value, missing=new Map();
   for(const r of D.sales) {
@@ -306,12 +308,14 @@ function catalog() {
     const m=missing.get(r.sku)||{qty:0,first:r.day};
     m.qty+=r.qty||0;if(r.day<m.first)m.first=r.day;missing.set(r.sku,m);
   }
-  const rows = [...cat.values()].filter(r => (scope==='all'||missing.has(r.sku)) && [r.name,r.spec,r.sku].join(' ').toLowerCase().includes(search));
+  const rows = [...cat.values()].filter(r => (scope==='all'||missing.has(r.sku)) && [r.name,r.spec,r.sku,r.goods_id].join(' ').toLowerCase().includes(search));
   $('skuCount').textContent='显示 '+rows.length+' 个 SKU'+(scope==='all'?'':' · 共 '+missing.size+' 个待补')+(drafts.size?' · '+drafts.size+' 项未保存':'');
-  $('catalog').innerHTML='<table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>综合成本（元）</th><th>当前版本</th><th></th></tr></thead><tbody>'+rows.map(r => {
+  $('catalog').innerHTML='<table><thead><tr><th>商品 / 规格</th><th>SKU</th><th>综合成本（元）</th><th>当前版本</th><th></th></tr></thead><tbody>'+rows.map((r,i) => {
     const v = cost(r.sku,day), m=missing.get(r.sku);
     const value=drafts.get(draftKey(day,r.sku))??(v?.cents!=null?(v.cents/100).toFixed(2):'');
-    return '<tr data-sku="'+esc(r.sku)+'"><td>'+esc(r.name)+'<br><small>'+esc(r.spec)+'</small>'+(m?'<br><small>缺成本 '+esc(m.qty)+' 件 · 最早 '+esc(m.first)+'</small>':'')+'</td><td>'+esc(r.sku)+'</td><td><input type="number" step=".01" min="0" aria-label="综合成本" value="'+esc(value)+'"></td><td>'+esc(v?.since||'未填写')+'</td><td><button>保存</button></td></tr>';
+    const start=i>0 && rows[i-1].group!==r.group;
+    const title=esc(r.name)+(r.goods_id?'<br><small>商品 ID '+esc(r.goods_id)+'</small>':'');
+    return '<tr class="'+(start?'product-start':'')+'" data-sku="'+esc(r.sku)+'"><td>'+title+'<br><small>'+esc(r.spec)+'</small>'+(m?'<br><small>缺成本 '+esc(m.qty)+' 件 · 最早 '+esc(m.first)+'</small>':'')+'</td><td>'+esc(r.sku)+'</td><td><input type="number" step=".01" min="0" aria-label="综合成本" value="'+esc(value)+'"></td><td>'+esc(v?.since||'未填写')+'</td><td><button>保存</button></td></tr>';
   }).join('')+'</tbody></table>';
 }
 function details() {

@@ -27,16 +27,28 @@ window.showCosts=async function(nonce){
  const rates=(sku,day=now)=>versions[sku]?.[version(sku,day)];
  const amount=r=>!r?'未设置':money(r.unit)+'/件'+(r.fixed?' + '+money(r.fixed)+'/单':'');
  const spec=(r={})=>[r.name,r.spec].filter(Boolean).join(' · ')||'未命名商品';
- const catalog=book.catalog.map(r=>({...r,since:version(r.sku),rate:rates(r.sku),missing:0,qty:0}));
+ const catalog=book.catalog.map(r=>({...r,since:version(r.sku),rate:rates(r.sku)}));
  const bySku=new Map(catalog.map(r=>[r.sku,r]));
- for(const o of orders){
-  const item=bySku.get(o.sku);if(!item)continue;
-  if(!item.last)item.last=o.day;
-  if(o.cost===null&&(!o.locked||o.locked==='待官方报表')&&!o.override){
-   item.missing++;item.qty+=o.qty;item.first=o.day
+ const missing=catalog.filter(r=>r.missing);
+ // Filtering preserves the server's product order. Never split a product at a page boundary.
+ function groups(rows){
+  const products=new Map();
+  for(const r of rows){
+   const key=r.group||(r.goods_id?'id:'+r.goods_id:'sku:'+r.sku);
+   if(!products.has(key))products.set(key,[]);
+   products.get(key).push(r)
   }
+  return [...products.values()]
  }
- const missing=catalog.filter(x=>x.missing).sort((a,b)=>b.missing-a.missing);
+ function batches(products,limit){
+  const pages=[];let page=[],size=0;
+  for(const product of products){
+   if(size&&size+product.length>limit){pages.push(page);page=[];size=0}
+   page.push(product);size+=product.length
+  }
+  if(page.length)pages.push(page);
+  return pages
+ }
  const count=orders.filter(r=>r.cost===null).length;
  const nav=Object.entries(tabs.costs).map(([k,t])=>`<button class="${k===tab?'active':''}" data-go="costs" data-tab="${k}">${t}${k==='missing'?' ('+missing.length+')':''}</button>`).join('');
  const priced=catalog.filter(r=>r.rate).length;
@@ -48,14 +60,17 @@ window.showCosts=async function(nonce){
  const modes={actual:'整单实际成本',ship:'按发货日',default:'恢复成交日'};
  const button=(op,text,attr='',cls='text')=>`<button type="button" data-cb="${op}" class="${cls}" ${attr}>${text}</button>`;
  const skuLabel=r=>`<b class="cb-product" title="${esc(spec(r))}">${esc(r.name||'未命名商品')}</b><small>${esc(r.spec||'未注明规格')} · ${esc(r.sku)}</small>`;
+ const variant=r=>`<b class="cb-product cb-variant" title="${esc(r.spec||'未注明规格')}">${esc(r.spec||'未注明规格')}</b><small>SKU ${esc(r.sku)}</small>`;
+ const groupLabel=rows=>`<span class="cb-title"><strong>${esc(rows[0].name||'未命名商品')}</strong>
+  <span>${rows[0].goods_id?'商品 ID '+esc(rows[0].goods_id)+' · ':''}${rows.length} 个规格</span></span>`;
  const cell=(x,cls='')=>`<td class="left ${cls}">${x}</td>`;
  const table=(head,body)=>`<div class="grid cb-grid"><table><thead><tr>${head.map(t=>`<th class="left">${t}</th>`).join('')}</tr></thead><tbody id="cbRows">${body}</tbody></table></div>`;
  const navHtml=`<div class="cb-metrics">${metric('catalog','今日已有成本',priced+' / '+catalog.length,'按 SKU 统计')+metric('missing','有历史缺口的 SKU',missing.length,'点击补录缺少成本的日期')+metric('orders','待核成本的订单行',count,'含规格、件数待核')+metric('history','成本变更',log.length,'按保存批次追溯')}</div><div class="tabs">${nav}</div>`;
  const checked=new Set();
  const inventory=tab==='catalog'||tab==='missing';
- let filter=inventory?state.view:'',pg=0,filtered=[];
+ let filter=inventory?state.view:'',pg=0,filtered=[],pageRows=[],visibleGroups=[];
  const help={catalog:'显示今天生效的成本。未调价会沿用上一版，可在历史中查看未来版本。',missing:'按已采订单列出历史成本缺项，首次建议日期为最早缺成本的成交日。请核实后保存。',orders:'按成交日从新到旧显示本店已采订单。已核实的发货前全额退款免计成本。',history:'单击详情查看变更前后金额。撤销按整批执行，同一记录如有后续变更，先撤销最新的一批。'};
- const bulk=`<div class="cb-tools"><span id="cbSelected"></span>${button('multi','批量定价','disabled','')+button('pct','比例调价','disabled','')+button('daily','今日调价','','primary')}</div>`;
+ const bulk=`<div class="cb-tools"><span id="cbSelected"></span>${button('clear','清空选择','hidden')}${button('multi','批量定价','disabled','')+button('pct','比例调价','disabled','')+button('daily','今日调价','','primary')}</div>`;
  const search=`<input id="cbSearch" type="search" placeholder="搜索${tab==='orders'?'订单号、商品或 SKU':tab==='history'?'SKU、订单号或备注':'商品、规格或 SKU'}" aria-label="搜索成本记录">`;
  const sheet=up=>`<svg class="cb-sheet" viewBox="0 0 94 74" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
    <g transform="skewY(-12) translate(0,14)">
@@ -67,39 +82,61 @@ window.showCosts=async function(nonce){
    </g>
    <g transform="translate(71 49)"><circle r="16" fill="var(--panel)"/><g transform="rotate(${up?180:0})">
      <path class="cb-arrow" d="M0 -8V7M-6 1L0 7L6 1" stroke-linecap="round" stroke-width="2.5"/></g></g></svg>`;
+ const fileInput=`<input id="cbFile" type="file" aria-label="选择成本表格" accept=".xlsx,.csv" ${inventory?'hidden':''}>`;
+ const alert=`<p id="cbWarn" class="loss" role="alert"></p>`;
+ const exportButton=(scope,label,available)=>button('excel',icon('export')+'<span>'+label+'</span>',
+   `data-scope="${scope}" ${available?'':'disabled'}`,'cb-export');
+ const instructions='同一商品的规格排在一起。只填黄色的 D 列生效日期和 E 列综合单价（元），两列都留空会跳过该行。';
  const upload=`<div class="cb-import">
-   <div><h3>${sheet(false)}<span>第一步</span>下载本店模板</h3>
-     <p>表格已包含商品、规格和 SKU。保留编号与表头，填写生效日期和综合单价（元），未填写的行会跳过。</p>
-     <a class="btn" href="${base}costtemplate">下载 Excel 模板</a></div>
+   <div><h3>${sheet(false)}<span>第一步</span>导出 SKU 到 Excel</h3>
+     <p>${instructions}“最早缺成本日”仅供参考，请按实际生效日填写。</p>
+     <div class="cb-tools">${exportButton('all','导出全部 SKU',catalog.length)}${exportButton('missing','仅导出待补 SKU',missing.length)}</div></div>
    <div><h3>${sheet(true)}<span>第二步</span>上传并预览</h3>
-     <p>支持 .xlsx、CSV，最多 700 KB、2,000 条。日期示例 ${now}。金额填纯数字，最多两位小数。</p>
-     <input id="cbFile" type="file" aria-label="选择成本表格" accept=".xlsx,.csv">
+     <p>支持 .xlsx 和 CSV，每批最多 700 KB、2,000 条。日期示例 ${now}，金额最多两位小数。请保留表头和编号。</p>
+     ${fileInput}
      <button class="primary" id="cbUpload">检查并预览</button></div></div>
-   ${note('导入为单件综合成本。若同一 SKU、同一生效日已有分项费用，确认后将替换为综合单价。')}<p id="cbWarn" class="loss" role="alert"></p>`;
+   ${note('导入为单件综合成本。若同一 SKU、同一生效日已有分项费用，确认后将替换为综合单价。')}${alert}`;
+ const exchange=`<div class="cb-exchange">
+    <div><b>Excel 批量填写</b><p>${instructions}</p></div>
+    <div class="cb-tools">${exportButton('list','导出 SKU 到 Excel',false)}
+    ${fileInput}${button('upload','上传成本表','','')}</div></div>${alert}`;
  mount(navHtml+panel(tabs.costs[tab],tab==='upload'?upload:
-  `<p class="cb-note">${help[tab]} 不受首页日期筛选限制。</p><div id="cbTable"></div><div class="pager" id="cbPager"></div>`,
+  `${inventory?exchange:''}<p class="cb-note">${help[tab]} 不受首页日期筛选限制。</p><div id="cbTable"></div><div class="pager" id="cbPager"></div>`,
   tab==='upload'?'':`<div class="cb-tools">${search}${inventory?bulk:''}</div>`));
  focusTab(v);
  function toggle(){
   if(!inventory)return;
   $('cbSelected').textContent='已选 '+checked.size+' 项';
+  v.querySelector('[data-cb=clear]').hidden=!checked.size;
   v.querySelectorAll('[data-cb=multi],[data-cb=pct]').forEach(b=>b.disabled=!checked.size);
-  const selected=filtered.filter(r=>checked.has(r.sku)).length;
-  if($('cbAll')){$('cbAll').checked=filtered.length>0&&selected===filtered.length;$('cbAll').indeterminate=selected>0&&selected<filtered.length}
+  function mark(box,rows){
+   const n=rows.filter(r=>checked.has(r.sku)).length;
+   box.checked=n>0&&n===rows.length;box.indeterminate=n>0&&n<rows.length
+  }
+  if($('cbAll'))mark($('cbAll'),filtered);
+  v.querySelectorAll('input[data-product-check]').forEach(box=>mark(box,visibleGroups[Number(box.dataset.productCheck)]));
+  const download=v.querySelector('[data-scope=list]');
+  download.disabled=!checked.size&&!filtered.length;
+  download.querySelector('span').textContent=checked.size?'导出所选 Excel（'+checked.size+'）':
+   filter.trim()?'导出筛选结果 Excel':tab==='missing'?'导出待补 SKU 到 Excel':'导出 SKU 到 Excel'
  }
  function draw(){
   const rows=tab==='orders'?orders:tab==='history'?log:tab==='missing'?missing:catalog;
   const query=filter.toLowerCase().trim();
-  filtered=rows.filter(r=>!query||(tab==='history'?[r.memo,labels[r.kind],...r.changes.map(c=>c[0].join(' '))].join(' '):[r.sn,r.sku,bySku.get(r.sku)?.name,bySku.get(r.sku)?.spec].join(' ')).toLowerCase().includes(query));
-  const max=Math.max(1,Math.ceil(filtered.length/30));pg=Math.max(0,Math.min(pg,max-1));
-  const heads=inventory?['<input type="checkbox" id="cbAll" aria-label="全选筛选结果" title="全选全部筛选结果"><label for="cbAll">全选筛选结果</label>','商品 / 规格 · SKU','今日成本','生效日 / 沿用','历史缺口','操作']:
+  filtered=rows.filter(r=>!query||(tab==='history'?[r.memo,labels[r.kind],...r.changes.map(c=>c[0].join(' '))].join(' '):[r.sn,r.sku,bySku.get(r.sku)?.goods_id,bySku.get(r.sku)?.name,bySku.get(r.sku)?.spec].join(' ')).toLowerCase().includes(query));
+  const products=inventory?groups(filtered):[],pages=batches(products,30);
+  const max=Math.max(1,inventory?pages.length:Math.ceil(filtered.length/30));
+  pg=Math.max(0,Math.min(pg,max-1));
+  visibleGroups=pages[pg]||[];
+  pageRows=inventory?visibleGroups.flat():filtered.slice(pg*30,pg*30+30);
+  const heads=inventory?['<input type="checkbox" id="cbAll" aria-label="全选筛选结果" title="全选全部筛选结果"><label for="cbAll">全选筛选结果</label>','规格 / SKU','今日成本','生效日 / 沿用','历史缺口','操作']:
    tab==='orders'?['成交日 / 订单号','商品 / 规格','件数','成本合计','计价依据','操作']:['时间','操作','条数','受影响订单','备注','操作'];
-  const body=filtered.slice(pg*30,pg*30+30).map((r,j)=>{
-   const at='data-at="'+(pg*30+j)+'"';
+  const row=(r,j)=>{
+   const at='data-at="'+j+'"';
    if(inventory){
     const age=r.since?Math.floor((Date.parse(now)-Date.parse(r.since))/DAY):0;
     const scheduled=Object.keys(versions[r.sku]||{}).some(x=>x>now);
-    return '<tr>'+cell(`<input aria-label="选择 ${esc(r.sku)}" type="checkbox" data-sku="${esc(r.sku)}" ${checked.has(r.sku)?'checked':''}>`)+cell(skuLabel(r))+cell((r.rate?esc(amount(r.rate)):chip('未录入','warn'))+(r.rate?.parts?'<small>分项成本</small>':''))+cell((r.since||'—')+'<small>'+(r.since?(age?'沿用 '+age+' 天':'今日生效'):'')+(scheduled?' · 有后续版本':'')+'</small>')+cell(r.missing?chip(r.missing+' 单 · '+r.qty+' 件','warn')+'<small>最早 '+r.first+'</small>':'—')+cell(button('set',r.rate?'调价':'录入',at)+button('versions','历史',at))+'</tr>'
+    return '<tr>'+cell(`<input aria-label="选择 ${esc(r.sku)}" type="checkbox" data-sku="${esc(r.sku)}" ${checked.has(r.sku)?'checked':''}>`)+cell(variant(r))+cell((r.rate?esc(amount(r.rate)):chip('未录入','warn'))+(r.rate?.parts?'<small>分项成本</small>':''))+cell((r.since||'—')+'<small>'+(r.since?(age?'沿用 '+age+' 天':'今日生效'):'')+(scheduled?' · 有后续版本':'')+'</small>')+cell(r.missing?chip(r.missing+' 单 · '+r.qty+' 件','warn')+'<small>最早 '+r.first+'</small>':'—')+cell(button('set',r.rate?'调价':'录入',at)+button('versions','历史',at))+'</tr>'
    }
    if(tab==='orders'){
     const over=r.override;
@@ -107,12 +144,19 @@ window.showCosts=async function(nonce){
     return '<tr>'+cell(esc(r.day)+'<small>'+esc(r.sn)+'</small>')+cell(bySku.has(r.sku)?skuLabel(bySku.get(r.sku)):'待核')+cell(esc(r.qty??'—'))+cell(money(r.cost))+cell(esc(r.locked||(over&&r.cost==null?'覆盖记录待核':basis)))+cell(r.locked?'—':button('order','设置成本',at))+'</tr>'
    }
    return '<tr>'+cell(esc(r.stamp.slice(0,19).replace('T',' ')))+cell(esc(labels[r.kind]||r.kind)+' #'+r.id+(r.undo?' → #'+r.undo:''))+cell(r.changes.length)+cell(r.impact.orders??'—')+cell(`<span class="cb-product" title="${esc(r.memo)}">${esc(r.memo||'—')}</span>`)+cell(button('log','详情',at)+(r.canUndo?button('undo','撤销',at):''))+'</tr>'
-  }).join('');
+  };
+  let index=0;
+  const body=inventory?visibleGroups.map((rows,i)=>{
+   const pick=`<input type="checkbox" data-product-check="${i}" aria-label="全选本组 ${esc(rows[0].name||rows[0].sku)} 的规格">`;
+   const edit=rows.length>1?button('group','按规格录入',`data-product="${i}"`):'';
+   return `<tr class="cb-group"><td colspan="6"><div>${pick}${groupLabel(rows)}${edit}</div></td></tr>`+
+     rows.map(r=>row(r,index++)).join('')
+  }).join(''):pageRows.map(row).join('');
   $('cbTable').innerHTML=body?table(heads,body):empty(query?'没有匹配的记录':tab==='missing'?'已匹配的 SKU 暂无成本缺口':'暂无记录',query?'换一个关键词试试':'');
   $('cbRows')?.querySelectorAll('td').forEach(td=>{
    if(!inventory||td.cellIndex)td.dataset.label=heads[td.cellIndex]
   });
-  $('cbPager').innerHTML=`<span>共 ${filtered.length} 条</span><span class="spacer"></span>${button('prev','上一页',pg?'':'disabled','')}${pg+1} / ${max}${button('next','下一页',pg+1<max?'':'disabled','')}`;
+  $('cbPager').innerHTML=`<span>共 ${inventory?products.length+' 组商品 · '+filtered.length+' 个 SKU':filtered.length+' 条'}</span><span class="spacer"></span>${button('prev','上一页',pg?'':'disabled','')}${pg+1} / ${max}${button('next','下一页',pg+1<max?'':'disabled','')}`;
   toggle()
  }
  if(tab!=='upload'){
@@ -120,7 +164,12 @@ window.showCosts=async function(nonce){
   $('cbSearch').oninput=e=>{pg=0;filter=e.target.value;draw()};
   $('cbTable').onchange=e=>{
    const el=e.target;
-   if(el.id==='cbAll'){for(const r of filtered)el.checked?checked.add(r.sku):checked.delete(r.sku);draw()}
+   if(el.id==='cbAll'||el.hasAttribute('data-product-check')){
+    const rows=el.id==='cbAll'?filtered:visibleGroups[Number(el.dataset.productCheck)];
+    for(const r of rows)el.checked?checked.add(r.sku):checked.delete(r.sku);
+    v.querySelectorAll('input[data-sku]').forEach(box=>box.checked=checked.has(box.dataset.sku));
+    toggle()
+   }
    if(el.dataset.sku){el.checked?checked.add(el.dataset.sku):checked.delete(el.dataset.sku);toggle()}
   };
   draw()
@@ -142,7 +191,8 @@ window.showCosts=async function(nonce){
  }
  const memo='<label>备注<input name="memo" maxlength="100" placeholder="选填，如本批进价调整"></label>';
  const dateBox=(value,field='day',label='生效日期')=>`<label>${label}<input name="${field}" type="date" required value="${esc(value)}"></label>`;
- const num=(name,val='')=>`<input name="${esc(name)}" type="number" inputmode="decimal" min="0" max="99999999" step=".01" required value="${esc(val)}" placeholder="0.00">`;
+ const num=(name,val='',label='')=>`<input name="${esc(name)}" type="number" inputmode="decimal" min="0" max="99999999.99" step=".01"
+  ${label?'aria-label="'+esc(label)+'"':'required'} value="${esc(val)}" placeholder="${label?'留空跳过':'0.00'}">`;
  const yuan=v=>v==null?'':(v/100).toFixed(2);
  function form(title,inner,collect){
   dialog(title,`<div class="cb-shoplabel">${icon('store')}${esc(shop.label)}</div>
@@ -176,9 +226,10 @@ window.showCosts=async function(nonce){
   };
   return f
  }
+ const initialDay=item=>item.first&&(tab==='missing'||!item.rate)?item.first:now;
  function edit(ids,pct=false){
   const item=bySku.get(ids[0]),single=ids.length===1;
-  const initial=single&&item.first&&(tab==='missing'||!item.rate)?item.first:now,rate=single?rates(item.sku,initial):null;
+  const initial=single?initialDay(item):now,rate=single?rates(item.sku,initial):null;
   const title=single?esc(spec(item))+'<small>SKU '+esc(item.sku)+'</small>':'已选 '+ids.length+' 项 SKU';
   const head=`<strong>${title}</strong>${dateBox(initial)}<p class="cb-note" id="cbBase"></p>`;
   if(pct){
@@ -210,12 +261,23 @@ window.showCosts=async function(nonce){
   }
   $('cbEdit').oninput=update;update()
  }
- function daily(){
-  const list=checked.size?catalog.filter(x=>checked.has(x.sku)):filtered;
-  if(!list.length)return toast('当前没有可维护的商品');
-  form('今日调价',`<p>只填写今天有变化的 SKU。空白沿用原价。填入金额将作为新的单件综合成本，分项定价请单独调整。</p>
-   <strong>${now} · ${list.length} 个规格</strong><div class="cb-daily">${list.map((r,i)=>`<label><span>${skuLabel(r)}<small>${amount(r.rate)}${r.since?' · 已沿用 '+Math.floor((Date.parse(now)-Date.parse(r.since))/DAY)+' 天':''}</small></span>${num('p'+i).replace('required','').replace('0.00','沿用')}</label>`).join('')}</div>`,
-   f=>({op:'set',rows:list.map((r,i)=>({sku:r.sku,day:now,price:f['p'+i].value})).filter(x=>x.price!=='')}))
+ function priceList(rows,perSkuDate=false){
+  if(!rows.length)return toast('当前没有可维护的商品');
+  let index=0;
+  const products=groups(rows);
+  const fields=products.map(group=>groupLabel(group)+group.map(r=>{
+   const i=index++,initial=initialDay(r);
+   const date=perSkuDate?`<label>生效日期<input type="date" aria-label="${esc(r.sku)} 生效日期" name="day${i}" value="${esc(initial)}"></label>`:'';
+   const price=num('p'+i,'',r.sku+' 综合单价');
+   return `<div class="cb-price"><span>${variant(r)}<small>今日 ${esc(amount(r.rate))}</small></span>${date}<label>单价（元/件）${price}</label></div>`
+  }).join('')).join('');
+  const text=perSkuDate?'请核实每个规格的生效日期。缺成本的规格可从最早缺成本日补录。':'以下价格自 '+now+' 生效。';
+  form(perSkuDate?'按规格录入':'今日调价',`<p>${text}填写每件综合成本（元），留空不变。按单收取快递或包装费时请单独录入分项成本。</p>
+   <div class="cb-daily ${perSkuDate?'cb-dated':''}">${fields}</div>`,f=>{
+    const edits=products.flat().map((r,i)=>({sku:r.sku,day:perSkuDate?f['day'+i].value:now,price:f['p'+i].value})).filter(x=>x.price!=='');
+    if(!edits.length)throw Error('请至少填写一个规格的综合单价');
+    return {op:'set',rows:edits}
+   })
  }
  function order(r){
   const f=form('设置订单成本',`<strong>${esc(r.sn)}</strong><p>${esc(spec(bySku.get(r.sku)))} · ${r.qty} 件<br>成交日 ${r.day}　原合计 ${money(r.cost)}</p>
@@ -229,27 +291,75 @@ window.showCosts=async function(nonce){
   f.mode.onchange=()=>{f.total.disabled=$('cbActual').hidden=f.mode.value!=='actual';f.dispatch.disabled=f.dispatch.parentElement.hidden=f.mode.value!=='ship'};
   f.mode.onchange()
  }
- if(tab==='upload'){
-  $('cbUpload').onclick=async()=>{
-   const file=$('cbFile').files[0],warning=$('cbWarn');
-   if(!file||!/\.(xlsx|csv)$/i.test(file.name)||file.size>700000){warning.textContent='请选择 700 KB 以内的 .xlsx 或 .csv 文件';return}
-   warning.textContent='';
-   const reader=new FileReader();
-   reader.onerror=()=>warning.textContent='文件读取失败';
-   reader.onload=()=>{
-    if(seq!==nonce)return;
-    form('导入综合单价',`<strong>${esc(file.name)}</strong><p>系统会先检查店铺、SKU、日期和单价。确认保存之前不会写入账本。</p>`,()=>({op:'import',file:reader.result.split(',')[1]}));
-    $('cbEdit').requestSubmit()
-   };
-   reader.readAsDataURL(file)
+ const selectedRows=()=>checked.size?catalog.filter(x=>checked.has(x.sku)):filtered;
+ async function download(button,rows,part=''){
+  const warning=$('cbWarn'),message=button.querySelector('span');
+  warning.textContent='';button.disabled=true;
+  const old=message.textContent;message.textContent='正在导出…';
+  try{
+   const response=await fetch(base+'costtemplate',{method:'POST',cache:'no-store',
+    headers:{'Content-Type':'application/json','X-Dashboard':'sync'},
+    body:JSON.stringify({revision:book.revision,skus:rows.map(r=>r.sku)})});
+   if(seq!==nonce)return;
+   if(response.redirected&&new URL(response.url).pathname==='/login'){location.assign('/login');return}
+   if(!response.ok||!response.headers.get('Content-Type')?.includes('spreadsheetml.sheet')){
+    const error=await response.json().catch(()=>({}));
+    throw Error(error.error||'导出失败，请刷新后重试')
+   }
+   const file=await response.blob();
+   if(seq!==nonce)return;
+   const link=document.createElement('a');
+   link.download=shop.label.replace(/[\\/:*?"<>|]/g,'_')+'-SKU成本-'+now+part+'.xlsx';
+   link.href=URL.createObjectURL(file);link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+  }catch(err){
+   if(seq!==nonce)return;
+   if($('dialog').open&&button.closest('#dialog')){$('dialog').close()}
+   warning.textContent=err.message
+  }finally{
+   button.disabled=false;message.textContent=old;
+   if(seq===nonce)toggle()
   }
  }
+ function exportSheet(trigger){
+  const scope=trigger.dataset.scope,rows=scope==='all'?catalog:scope==='missing'?missing:selectedRows();
+  if(!rows.length)return toast('当前没有可导出的 SKU');
+  const limit=2000;
+  if(rows.length<=limit)return download(trigger,rows);
+  // Each downloaded file can be filled in full and submitted as one import.
+  const parts=batches(groups(rows),limit).flatMap(batch=>{
+   const rows=batch.flat(),chunks=[];
+   for(let i=0;i<rows.length;i+=limit)chunks.push(rows.slice(i,i+limit));
+   return chunks
+  });
+  dialog('分批导出 SKU',`<p>${esc(shop.label)} 共 ${rows.length} 个 SKU，每个文件最多 ${limit} 行。填写后请逐份上传。</p>
+   <div class="cb-tools">${parts.map((part,i)=>`<button data-part="${i}">${icon('export')}<span>第 ${i+1} 批 · ${part.length} 个 SKU</span></button>`).join('')}</div>`);
+  $('details').querySelectorAll('button[data-part]').forEach((btn,i)=>btn.onclick=()=>download(btn,parts[i],'-第'+(i+1)+'批'))
+ }
+ function uploadFile(){
+  const file=$('cbFile').files[0],warning=$('cbWarn');
+  if(!file||!/\.(xlsx|csv)$/i.test(file.name)||file.size>700000){warning.textContent='请选择 700 KB 以内的 .xlsx 或 .csv 文件';return}
+  warning.textContent='';
+  const reader=new FileReader();
+  reader.onerror=()=>warning.textContent='文件读取失败';
+  reader.onload=()=>{
+   if(seq!==nonce)return;
+   form('导入综合单价',`<strong>${esc(file.name)}</strong><p>系统会先检查店铺、商品、SKU、日期和单价。确认保存之前不会写入账本。</p>`,()=>({op:'import',file:reader.result.split(',')[1]}));
+   $('cbEdit').requestSubmit()
+  };
+  reader.readAsDataURL(file)
+ }
+ if(tab==='upload')$('cbUpload').onclick=uploadFile;
+ if(inventory)$('cbFile').onchange=uploadFile;
  v.onclick=e=>{
   const b=e.target.closest('[data-cb]');if(!b||nonce!==seq)return;
-  const action=b.dataset.cb,r=filtered[Number(b.dataset.at)];
+  const action=b.dataset.cb,r=pageRows[Number(b.dataset.at)];
   if(action==='next'||action==='prev'){pg+=action==='next'?1:-1;draw();return}
-  if(action==='daily')return daily();
-  if(action==='multi'||action==='pct')return edit([...checked],action==='pct');
+  if(action==='clear'){checked.clear();draw();return}
+  if(action==='excel')return exportSheet(b);
+  if(action==='upload'){$('cbFile').value='';$('cbFile').click();return}
+  if(action==='daily')return priceList(selectedRows());
+  if(action==='group')return priceList(visibleGroups[Number(b.dataset.product)],true);
+  if(action==='multi'||action==='pct')return edit(selectedRows().map(row=>row.sku),action==='pct');
   if(action==='set')return edit([r.sku]);
   if(action==='order')return order(r);
   if(action==='undo')return form('撤销第 '+r.id+' 批变更',note('撤销将恢复本批次保存前的版本及订单核算依据。'),()=>({op:'undo',event:r.id}));

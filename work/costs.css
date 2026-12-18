@@ -60,7 +60,29 @@
 .cb-grid small,.cb-form small,.cb-diff small{display:block;margin-top:3px}
 .cb-grid small,.cb-product{max-width:clamp(200px,21vw,320px);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
 .cb-product{color:var(--ink);font-weight:550}
+.cb-grid .cb-variant{white-space:normal;overflow-wrap:anywhere}
 .cb-grid label[for=cbAll]{display:none}
+.cb-exchange{
+ display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap;
+ margin:0 0 12px;padding:13px 16px;border:1px solid #26505d;border-radius:11px;background:#0b2536
+}
+.cb-exchange>div:first-child{flex:1 1 325px}
+.cb-exchange b{color:#b0f4e6;font-weight:580}
+.cb-exchange p{font-size:12px;line-height:1.65;color:var(--sub);margin-top:3px}
+.cb-exchange button,.cb-import button{min-height:38px}
+button.cb-export{background:#11383e;color:var(--green);border-color:#327069}
+button.cb-export:hover:not(:disabled){background:#16535a}
+.cb-exchange+.loss:not(:empty){margin:0 0 12px}
+#cbTable .cb-group td{
+ position:static;box-shadow:none;max-width:none;padding:10px 12px;
+ background:#112e43;border-bottom:1px solid #275069
+}
+.cb-group td>div,.cb-title{display:flex;align-items:center;min-width:0;flex-wrap:wrap;gap:3px 14px}
+.cb-title{flex:1;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+.cb-title strong{font-size:14px;color:var(--ink);font-weight:600}
+.cb-title>span{color:var(--sub);font-size:12px}
+.cb-group button{margin-left:auto}
+.cb-group input{flex:none}
 .cb-import{gap:16px}
 .cb-import>div{
  --cb-tone:var(--green);min-width:0;display:flex;flex-direction:column;align-items:flex-start;
@@ -72,9 +94,7 @@
 .cb-import h3 span{display:block;color:var(--cb-tone);font-size:13px;margin-bottom:5px}
 .cb-import .cb-sheet{float:right;width:80px;height:64px;color:var(--cb-tone);filter:drop-shadow(0 0 11px #52d9ff2e)}
 .cb-import p{color:var(--sub);margin:12px 0 18px;line-height:1.75}
-.cb-import .btn,.cb-import button{margin-top:auto;padding:8px 18px;min-height:40px}
-.cb-import .btn{background:#11383e;color:var(--green);border-color:#2c726f}
-.cb-import .btn:hover{background:#16535a}
+.cb-import .cb-tools,.cb-import #cbUpload{margin-top:auto}
 .cb-import input{display:block;margin-bottom:18px;width:100%;padding:11px;border:1px dashed #3d6483;background:#071828}
 .cb-import input::file-selector-button{color:var(--blue);background:#163550;border:0;padding:7px 11px;border-radius:6px;cursor:pointer;margin-right:12px}
 .cb-import+.hint{margin:16px 0 0}
@@ -99,7 +119,11 @@
 #cbPreview .cb-actions{margin-top:12px}
 .cb-form :is(input,select){scroll-margin-block:90px;background:#08192c;color:var(--ink)}
 .cb-daily{gap:0}
-.cb-daily label{grid-template-columns:minmax(0,1fr) 104px;border-top:1px solid var(--line);padding:12px 0}
+.cb-daily .cb-title{padding:10px 12px;background:#112e43;border-radius:8px;margin-top:8px}
+.cb-price{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:12px 0}
+.cb-dated .cb-price{grid-template-columns:minmax(0,1fr) 155px 110px}
+.cb-form .cb-price label{grid-template-columns:minmax(0,1fr);gap:4px;font-size:12px}
+.cb-price input{width:100%;min-width:0;font-size:14px}
 .cb-daily .cb-product,.cb-daily small{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .cb-diff{display:grid;gap:4px;margin-top:10px;border:1px solid var(--line);padding:14px;border-radius:11px;background:#0c233a}
 .cb-diff b,#cbPreview summary{color:var(--green)}
@@ -121,6 +145,8 @@
  .cb-tools,.cb-tools input{width:100%}
  .cb-tools button{font-size:13px;padding:5px 8px}
  .cb-tools #cbSelected{width:100%}
+ .cb-exchange{padding:12px}
+ .cb-exchange button{flex:auto}
  .cb-form label{gap:6px}
  .cb-form fieldset{padding:10px}
  .cb-form input,.cb-form select,.cb-tools input{font-size:16px}
@@ -150,6 +176,13 @@
  #cbTable .cb-grid tbody tr:has(input:checked){background:#12383f;border-color:#30756d}
  .cb-grid tbody tr:has(input:checked) td:first-child{box-shadow:none}
  #cbTable .cb-grid tbody tr td,#cbTable .cb-grid tbody tr:is(:hover,:focus-within,:has(input:checked)) td{background:transparent}
+ #cbTable .cb-grid tr.cb-group{display:block;margin-top:16px;padding:12px;background:#112e43;border-color:#28536b}
+ #cbTable .cb-group td{display:block;padding:0;border:0}
+ .cb-group td>div{gap:8px}
+ .cb-group button{white-space:nowrap}
+ .cb-dated .cb-price{grid-template-columns:minmax(0,1fr) minmax(88px,40%);gap:7px}
+ .cb-dated .cb-price>span{grid-column:1/-1}
+ .cb-price input[type=date]{padding-inline:4px}
 }
 @media(max-width:390px){
  .cb-tools{gap:6px}

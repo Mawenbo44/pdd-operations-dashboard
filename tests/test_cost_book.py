@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
@@ -17,6 +18,24 @@ import cost_book as cb
 import cost_sheet
 import detail_store
 import profit_store
+
+
+def filled(blob, edits):
+    """Edit only the named cells, keeping the downloaded sheet and its styles."""
+    dest=io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(blob)) as src,zipfile.ZipFile(dest,'w') as out:
+        for name in src.namelist():
+            raw=src.read(name)
+            if name.endswith('sheet1.xml'):
+                sheet=ET.fromstring(raw)
+                for ref,value in edits.items():
+                    cell=sheet.find(f".//{{*}}c[@r='{ref}']")
+                    cell[:]=[]
+                    cell.set('t','n' if not isinstance(value,str) else 'str')
+                    ET.SubElement(cell,'{'+cost_sheet.NS+'}v').text=str(value)
+                raw=ET.tostring(sheet,encoding='utf-8')
+            out.writestr(name,raw)
+    return base64.b64encode(dest.getvalue()).decode()
 
 
 class CostCase(unittest.TestCase):
@@ -137,19 +156,93 @@ class CostCase(unittest.TestCase):
     def test_excel_template_numeric_date_long_sku(self):
         sku='123456789012345678'
         blob=cost_sheet.template(dict(catalog=[dict(sku=sku,name='A & B',spec='红色')]),1)
-        dest=io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(blob)) as src,zipfile.ZipFile(dest,'w') as out:
-            for name in src.namelist():
-                raw=src.read(name)
-                if name.endswith('sheet1.xml'):
-                    for col,value in [('D',45369),('E','1.20')]:
-                        raw=raw.replace(f'<c r="{col}2" t="inlineStr"><is><t></t></is></c>'.encode(),
-                                        f'<c r="{col}2"><v>{value}</v></c>'.encode())
-                out.writestr(name,raw)
-        encoded=base64.b64encode(dest.getvalue()).decode()
+        encoded=filled(blob,{'D2':45369,'E2':'1.20'})
         self.assertEqual(cost_sheet.decode(encoded,1),[dict(sku=sku,day='2024-03-18',price='1.20')])
         with self.assertRaises(ValueError):
             cost_sheet.decode(encoded,2)
+
+    def products(self):
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.executemany('insert into detail_goods(mall_id,goods_id,goods_name) values(1,?,?)',
+                           [('1','同名商品'),('2','同名商品')])
+            db.executemany('insert into detail_skus(mall_id,goods_id,sku_id,spec) values(1,?,?,?)',
+                           [('1','s','2 件'),('2','b','小包'),('1','000123456789012345','10 件'),
+                            ('2','a','大包'),('1','t','1 件')])
+            db.execute("update p_sale set sku='t' where sn='a'")
+            db.execute("update p_sale set sku='b',goods_id='2' where sn='b'")
+
+    def test_grouping_is_by_product_before_missing_count_or_spec(self):
+        self.products()
+        book=self.read()
+        catalog=book['catalog']
+        self.assertEqual([r['goods_id'] for r in catalog],['1','1','1','2','2'])
+        self.assertEqual([r['sku'] for r in catalog[:3]],['t','s','000123456789012345'])
+        self.assertEqual([(r['first'],r['qty']) for r in catalog if r['missing']],
+                         [('2024-03-18',3),('2024-03-20',3),('2024-03-19',3)])
+        with patch.object(profit_store,'DB',self.path):
+            self.assertEqual([r['sku'] for r in profit_store.data()['catalog']],[r['sku'] for r in catalog])
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("delete from detail_skus where sku_id='s'")
+        self.assertEqual([r['goods_id'] for r in self.read()['catalog']],['1','1','1','2','2'])
+
+    def test_title_fallback_does_not_merge_unknown_conflicting_or_historical_goods(self):
+        data=dict(sales=[dict(sku='x',goods='同名',goods_id='1'),dict(sku='x',goods='同名',goods_id='2')],
+                  catalog=[dict(sku='a',name='同名'),dict(sku='b',name='同名'),dict(sku='c',goods_id='1',name='同名'),
+                           dict(sku='d'),dict(sku='e')])
+        groups={r['sku']:r['group'] for r in cb.product_catalog(data,[],['history1','history2'])}
+        self.assertEqual(groups['a'],groups['b'])
+        self.assertEqual(len(set(groups.values())),7)
+
+    def test_worksheet_groups_unsorted_variants_and_keeps_plain_text_identifiers(self):
+        rows=[dict(sku='000123456789012345',name='=未命名 & <花>',spec='款一',goods_id='1'),
+              dict(sku='b',name='同名',spec='同款',goods_id='2'),
+              dict(sku='c',name='同名',spec='同款',goods_id='1')]
+        blob=cost_sheet.template(dict(catalog=rows),1)
+        header,first,second,third=cost_sheet.xlsx(blob)
+        self.assertEqual(header,cost_sheet.EXCEL_HEAD)
+        self.assertEqual(first[:3],['000123456789012345','=未命名 & <花>','款一'])
+        self.assertEqual((second[0],third[0]),('c','b'))
+        with zipfile.ZipFile(io.BytesIO(blob)) as src:
+            sheet=ET.fromstring(src.read('xl/worksheets/sheet1.xml'))
+            cells={cell.get('r'):cell for cell in sheet.iter('{'+cost_sheet.NS+'}c')}
+            for col in 'AFG':self.assertEqual(cells[col+'2'].get('t'),'inlineStr')
+            self.assertEqual(cells['B2'].get('s'),cells['B3'].get('s'))
+            self.assertNotEqual(cells['B3'].get('s'),cells['B4'].get('s'))
+            self.assertIsNone(sheet.find('.//{*}f'))
+            self.assertEqual(sheet.find('.//{*}pane').get('state'),'frozen')
+            self.assertEqual(sheet.find('{*}autoFilter').get('ref'),'A1:H4')
+
+    def test_export_selected_skus_and_import_one_product(self):
+        self.products()
+        book=self.read()
+        def export(**overrides):
+            body=dict(revision=book['revision'],skus=['b','s','t'])
+            return cost_sheet.template(book,1,{**body,**overrides})
+        content=export()
+        rows=list(cost_sheet.xlsx(content))
+        self.assertEqual([r[0] for r in rows[1:]],['t','s','b'])
+        self.assertEqual([r[6] for r in rows[1:]],['1','1','2'])
+        self.assertEqual([r[3:6] for r in rows[1:]],[['','','1']]*3)
+        for invalid in (dict(skus=['s','s']),dict(skus=['other']),dict(skus=[]),
+                        dict(revision='stale'),dict(action='commit')):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                export(**invalid)
+        edits={'D2':'2024-03-18','E2':1.25,'D3':'2024-03-20','E3':0}
+        values=cost_sheet.decode(filled(content,edits),1)
+        body,impact=self.preview('import',rows=values)
+        self.assertEqual((impact['filled'],impact['filledCost']),(2,375))
+        self.assertEqual(self.costs(),[None,None,None])
+        cb.handle(self.folder,1,body)
+        self.assertEqual(self.costs(),[375,None,0])
+        self.assertEqual([r['profit'] for r in profit_store.data(self.folder,1)['reconciliation']],
+                         [805,None,1180])
+        self.submit('undo',event=1)
+        self.assertEqual(self.costs(),[None,None,None])
+        with self.assertRaisesRegex(ValueError,'商品'):
+            self.preview('import',rows=cost_sheet.decode(filled(content,dict(edits,G2='2')),1))
+        with self.assertRaisesRegex(ValueError,'当前店铺'):
+            cost_sheet.decode(filled(content,edits),2)
+        self.assertEqual(self.costs(),[None,None,None])
 
     def test_csv_zero_blank_and_bad_dates(self):
         raw=','.join(cost_sheet.HEAD)+'\ns,x,y,,,1\ns,x,y,2024-03-18,0,1'
@@ -184,6 +277,23 @@ class WorkbookChecks(unittest.TestCase):
         for ref in (b'E',b'1',b'',b'D2',b'E3',b'E2a',b'XFE2'):
             with self.subTest(ref=ref),self.assertRaisesRegex(ValueError,'坐标'):
                 cost_sheet.decode(self.workbook(lambda b:b.replace(b'r="E2"',b'r="'+ref+b'"')),1)
+
+    def test_date_cell_at_midnight_only_and_legacy_workbook(self):
+        def at(time):
+            cell=b'<c r="D2" t="d"><v>2025-03-18T'+time+b'</v></c>'
+            return self.workbook(lambda raw:re.sub(rb'<c r="D2".*?</c>',cell,raw))
+        self.assertEqual(cost_sheet.decode(at(b'00:00:00.000Z'),1)[0]['day'],'2025-03-18')
+        with self.assertRaisesRegex(ValueError,'第 2 行'):
+            cost_sheet.decode(at(b'12:00:00Z'),1)
+        legacy=self.workbook(lambda raw:re.sub(rb'<c r="[GH][12]".*?</c>',b'',raw))
+        self.assertEqual(cost_sheet.decode(legacy,1),[dict(sku='SKU-1',day='2025-03-18',price='1.20')])
+
+    def test_sparse_workbook_reports_the_actual_row_number(self):
+        def skipped(raw):
+            raw=re.sub(rb'r="([A-H]?)2"',rb'r="\g<1>47"',raw)
+            return raw.replace(b'<t>1.20</t>',b'<t>1.234</t>')
+        with self.assertRaisesRegex(ValueError,'第 47 行'):
+            cost_sheet.decode(self.workbook(skipped),1)
 
     def test_read_budget_checked_even_if_stream_exceeds_directory_size(self):
         encoded=self.workbook()

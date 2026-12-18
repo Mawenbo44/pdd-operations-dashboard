@@ -97,6 +97,7 @@
 | `/desk/care` | 店主提交 `ref`、`signature`、`revision`、`action`、可选 `memo`。签名取自当前店的 `care.signatures[ref]`，版本取自行末。`post` 提交 `day`、`recovery`、`extra`，金额为非负整数分。`undo` 撤销 |
 | `/desk/purpose` | 店主提交 `bid`、`signature`、`revision`、`action`、可选 `memo`。`post` 指定 `purpose` 为 `business` 或 `transfer`。`undo` 撤销 |
 | `/desk/costs` | 店主预览或确认成本版本，见下节 |
+| `/desk/costtemplate` | 店主提交当前成本版本和 SKU 列表，只读下载分组后的 XLSX |
 
 `/desk/care` 和 `/desk/purpose` 的请求体各限 4096 字节，成功返回 `{}`。提交和撤销都需要原始凭据的签名与人工版本。任一变化时需重新加载核对。售后签名包含售后编号、订单、类型、状态、完成日、申请日、件数、金额和退券。签名用于检查版本，权限由服务端核验。
 
@@ -125,6 +126,14 @@
 4. 版本变化或预览失效时重新加载、预览和确认。禁止自动重复提交旧操作。
 
 `op` 还支持 `adjust` 按 `percent` 调整全部成本或采购价，`order` 按订单号指定 `actual`、`ship` 或 `default`，`undo` 按 `event` 撤销允许撤销的记录，`import` 批量导入。成本请求体上限 1,000,000 字节，导入文件解码后上限 700,000 字节，每批最多 2,000 行。
+
+### 成本表下载与回传
+
+`GET /shop/{id}/desk/costs` 返回的 `catalog` 已按商品和规格排序。每个 SKU 附带字符串 `goods_id`、展示分组键 `group`、缺成本的订单数 `missing`、件数 `qty` 和最早缺项日期 `first`。没有缺项时日期为空。展示键不能作为成本写入键。
+
+- 店主可用 `GET /shop/{id}/desk/costtemplate` 直接下载本店全部 SKU。按选择导出时向同一路径发送同源 POST，请求体仅包含 `{"revision":"example-revision","skus":["123456","123457"]}`。每次选择 1 至 2,000 个本店 SKU，使用字符串 ID。版本过期、重复或未知 SKU 均返回 400。导出接口拒绝提交变更，响应禁止缓存。
+- 工作表前六列沿用旧版顺序，分别为 SKU ID、商品名称、规格、生效日期、综合单价（元）、店铺 ID。新增 G 列商品 ID 和 H 列最早缺成本日。只填 D、E 两列，日期可用 Excel 日期或 YYYY-MM-DD，金额非负且精确到分。留空两列跳过该行，价格 0 按零成本处理。编号按文本保存。
+- 上传时向 `POST /shop/{id}/desk/costs` 发送 `action=preview`、`op=import`、当前 `revision` 及 `file`（原文件的 Base64 文本，不含 data URL 前缀）。服务端解析并校验店铺、商品、SKU、日期、金额与重复项。有误时返回表内行号和原因。旧版六列表格和 CSV 仍可用。确认时带上相同文件、版本、备注和预览返回的 `ticket`，改为 `action=commit`。变更在本店锁和单次事务中保存。
 
 ## 错误处理和兼容
 
