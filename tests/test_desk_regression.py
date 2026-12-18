@@ -1155,6 +1155,28 @@ class DeskBrowser(unittest.TestCase):
         p.get_by_text('含预估',exact=True).first.wait_for()
         self.assertIn('¥1.23',p.locator('[data-metric="profit"]').inner_text())
 
+    def test_unpublished_off_sale_product_separate_from_retry_and_units(self):
+        p=self.page
+        today=dt.datetime.now(ledger.TZ).date()
+        last=str(today-dt.timedelta(days=1))
+        scope=dict(first=last,through=last,goods=3,adjustments=1,lines=3,published=1,
+                   unpublished=1,waiting=True)
+        days=[dict(day=last,gaps=[],profit=None,profitConfirmed=False)]
+        self.items=dict(snapshot='test',items=dict(rows=[]),returns=dict(rows=[]),catalog=dict(rows=[]),
+            traffic=dict(fields='日期 商品ID 商品UV 商品PV 平台支付件数 订单成交件数 差异 订单支付件数 支付日差异 核验'.split(),
+                rows=[[last,'123',None,None,None,0,None,0,None,'当前已下架，平台未披露，空值保留']]))
+        p.route('**/desk/summary',lambda r:r.fulfill(json=dict(days=days,sync={},signals=[],unposted={},
+                snapshot='test',productTraffic=scope)))
+        for width in (1440,360):
+            p.set_viewport_size(dict(width=width,height=840))
+            self.open(f'shop={self.a}&from={last}&to={last}&page=traffic&tab=traffic')
+            mark=p.get_by_text('1 个补差价链接不计实物销量',exact=False).first
+            mark.wait_for()
+            self.assertIn('1 个当前已下架，昨日未披露流量，保留空值',mark.inner_text())
+            self.assertIn('昨日部分商品数据待补',mark.inner_text())
+            self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+            self.assertFalse(self.posts)
+
     def test_product_click_export_and_free_search(self):
         p=self.page
         today=p.evaluate("new Date(Date.now()+28800000).toISOString().slice(0,10)")

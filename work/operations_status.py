@@ -120,7 +120,7 @@ def backlog(table,today):
     return summary,dict(fields='成交日 订单号 已过天数 账龄分组 最新订单状态 实收报表¥ 已见回款¥ 待核差额¥ 已退款¥ 退款后参考额¥ 最近复查时间 金额复核 资金核验'.split(),rows=rows)
 
 
-def source_health(folder,mid,summary,now=None,*,adjustments=()):
+def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
     now=now or dt.datetime.now(TZ)
     stamps=dict(summary['stamps'])
     with closing(connect(folder,True)) as db:
@@ -133,8 +133,19 @@ def source_health(folder,mid,summary,now=None,*,adjustments=()):
                 (mid,summary['first'],summary['today'])) if str(r[0]) not in excluded]
             summary['productTraffic']=dict(first=min((r[1] for r in current),default=None),
                 through=max((r[2] for r in current),default=None),goods=len(current),adjustments=len(excluded),
+                unpublished=len(unpublished),
                 lines=sum(r[3] for r in current),published=sum(r[4] for r in current),
                 waiting=bool('product_traffic' in sources and sources['product_traffic']['status']=='waiting'))
+            state=sources.get('product_traffic')
+            if state and state['status']=='ok' and db.execute(
+                    "select 1 from sqlite_master where name='product_checks'").fetchone():
+                # A newer listing or a changed order invalidates yesterday's off-sale exception.
+                blank={g for g, in db.execute("""select gid from product_checks where mid=? and status='blank'
+                    and date(checked,'+8 hours')=?""",(mid,summary['today']))}
+                stale=blank-excluded-set(unpublished)
+                if stale:
+                    from traffic import catalog
+                    if stale.intersection(catalog(folder,mid)):summary['productTraffic']['waiting']=True
         from traffic import verified_shop_flow
         observed=verified_shop_flow(db,mid,summary['first'],summary['today'])
         stamps['traffic']=max((s for _,s in observed.values()),default=None)
@@ -181,11 +192,12 @@ def source_health(folder,mid,summary,now=None,*,adjustments=()):
             result='正常' if source['status']=='ok' else '需核对'
             if source['status']=='denied':result='实时权限受限，历史使用官方账单'
             if k=='product_traffic':
-                if source['status']=='waiting':
+                if source['status']=='waiting' or summary.get('productTraffic',{}).get('waiting'):
                     through=summary.get('productTraffic',{}).get('through')
                     result=('记录至 '+through+'，' if through else '')+'昨日部分指标待补'
                     show_waiting(summary)
-                if source['status']=='ok':result='已取近期明细，空值保留'
+                elif source['status']=='ok':result='已取近期明细，空值保留'
+                if unpublished:result+=f'，{len(unpublished)} 个已下架商品昨日未披露'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     window=sources.get('order_window')
     discounts=sources.get('order_discounts')

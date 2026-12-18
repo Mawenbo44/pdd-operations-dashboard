@@ -43,6 +43,7 @@
 | GET 后缀 | 用途与结构 |
 | --- | --- |
 | `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取。`snapshot` 是同店数据版本的非空字符串，仅作相等比较 |
+| `/desk/summary` 的 `productTraffic` | `goods` 为已有流量行的实物商品数，包含当前已下架的实物。`adjustments` 为单列的补差价链接数。`unpublished` 为当前已下架且经核实昨日未披露的商品数。`published` 为披露访客及浏览量的行数。`waiting` 表示商品流量有待复查项。未披露的指标保留空值 |
 | `/desk/summary` 的 `days[]` | `orders` 为展示单数，`orderSource` 可为订单明细、订单增量、交易日报或待核。`reportedOrders` 为日报单数，`detailOrders` 为可用订单记录单数，未采全时为空。使用交易日报补充展示时 `available.orders` 仍为假，`income`、`cost` 和 `profit` 留空 |
 | `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表。`causeAdvice` 将去除首尾空白的退款成功原因映射到抽查建议，空原因用「原因未提供」。商品盈亏、售后原因及 SKU 退款分析仅在本响应与同店 `/desk/summary` 的 `snapshot` 均存在且相同时计算，缺失或变化须刷新后复核 |
 | `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |

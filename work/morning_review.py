@@ -36,7 +36,8 @@ def due(folder,mid,day):
                     and status='ok' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')
                     and datetime(stamp)<=datetime(?)""",(mid,name,ledger.stamp())).fetchone():
                 expected=set(traffic.catalog(folder,mid))
-                goods=bool(expected-traffic.verified_products(db,mid,day))
+                missing=expected-traffic.verified_products(db,mid,day)
+                goods=bool(missing and missing-traffic.unpublished_for_retry(folder,db,mid,day))
     except (OSError,sqlite3.Error,ValueError):
         # Keep independent decisions for a missing catalog and a valid shop report.
         goods=True

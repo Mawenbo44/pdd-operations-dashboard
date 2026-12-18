@@ -590,7 +590,8 @@ def build(folder,mid,label):
                  carePending=sum('待核' in x[9] or '重新核对' in x[9] for x in tables['care']['rows']),
                  missingRefunds=missing_refunds,
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
-    tables['sources']=operations_status.source_health(folder,mid,summary,adjustments=report.get('adjustmentProducts',()))
+    tables['sources']=operations_status.source_health(folder,mid,summary,
+        adjustments=report.get('adjustmentProducts',()),unpublished=report.get('unpublishedProducts',()))
     summary['signals']=operations_status.signals(summary,tables,offsets=offsets)
     summary['reconciliation']=reconciliation_review.review(folder,mid,days,tables,report['last'])
     return summary,tables,data

@@ -653,7 +653,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             products[-1][-1]='补差价按分计量，不计实物件数。'+products[-1][-1]
     shopflow={}
     product_flow=defaultdict(list)
-    from traffic import verified_shop_flow
+    from traffic import verified_shop_flow,unpublished_products
     good_traffic=set(verified_shop_flow(db,mid,lo,hi))
     for r in query("""select *,datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') as published
                      from traffic where mid=?"""):
@@ -823,4 +823,9 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     for row in evidence:row[8]=shopflow.get(row[0],(None,None))[0]
     result['coverage']['trade']=sum(day in day_ok for day in span if day<hi)
     result['coverage']['traffic']=sum(d in good_traffic and None not in shopflow.get(d,(None,None)) for d in span)
+    yesterday=today-dt.timedelta(days=1)
+    off=unpublished_products(db,mid,yesterday,result['paymentProof'],paid_units,saleqty)-adjustments_only
+    result['unpublishedProducts']=sorted(off)
+    for row,_ in product_flow.get(str(yesterday),()):
+        if row[1] in off:row[-1]='当前已下架，平台未披露，空值保留'
     return result

@@ -1620,7 +1620,8 @@ async function renderPage(){
   const report=byShop.get(s.id)?.productTraffic;
   const excluded=report?.adjustments?'，另有 '+report.adjustments+' 个补差价链接不计实物销量':'';
   if(!report?.through)return s.label+' 暂无实物商品流量快照'+excluded;
-  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 个商品，'+report.published+' 条记录披露访客和浏览量'+excluded+(report.waiting?'，昨日部分商品数据待补':'')
+  const off=report.unpublished?'，其中 '+report.unpublished+' 个当前已下架，昨日未披露流量，保留空值':'';
+  return s.label+' 覆盖 '+report.first+' 至 '+report.through+'，'+report.goods+' 个商品'+off+'，'+report.published+' 条记录披露访客和浏览量'+excluded+(report.waiting?'，昨日部分商品数据待补':'')
  }).join('。'):'';
  const analysis=analysisTabs.has(tab);
  const panels=analysis?'':['refundTrend','exceptions','refundCash','ordercoupons'].includes(tab)?refundPanels(a):page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;

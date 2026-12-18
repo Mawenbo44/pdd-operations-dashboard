@@ -2,6 +2,7 @@
 from contextlib import closing
 import datetime as dt
 from pathlib import Path
+import sqlite3
 import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
@@ -76,6 +77,88 @@ def verified_products(db,mid,last):
         and date(c.checked,'+8 hours')=date(t.day,'+1 day')""",(mid,str(last),stamp()))}
 
 
+def _explicit_blanks(items,complete,last):
+    """Distinguish two explicit null days from a truncated response or an invalid number."""
+    if len(items)!=30:return False
+    fields=('goodsUv','goodsPv','payOrdrGoodsQty','payOrdrCnt','payOrdrAmtCent','payOrdrAmt')
+    rows={r['statDate']:r for r in items}
+    first=last-dt.timedelta(days=1 if complete else 29)
+    return (set(rows)==set(dates(last-dt.timedelta(days=29),last))
+            and all(k in rows[d] and rows[d][k] is None
+                    for d in dates(first,last) for k in fields))
+
+
+def unpublished_products(db,mid,last,proof,paid_units,sales):
+    """Keep unreported flow distinct from a published zero. Never infer a delisting date."""
+    from business_ledger import observed_stamp
+    span=dates(last-dt.timedelta(days=1),last)
+    if any(proof.get(d,{}).get('verified') is not True or d not in paid_units for d in span):
+        return set()
+    tables={r[0] for r in db.execute("select name from main.sqlite_master where type='table'")}
+    if not {'product_checks','product_payment'}<=tables:return set()
+    checks={gid:observed_stamp(ts) for gid,ts in db.execute(
+        "select gid,checked from product_checks where mid=? and status='blank'",(mid,))}
+    if not checks:return set()
+    from collect_details import GOODS_PATH
+    # Only the current, complete goods + SKU snapshot establishes off-sale status.
+    today=str(last+dt.timedelta(days=1))
+    now=stamp()
+    snapshot=None
+    if not {'mall_id','kind','status','row_count','id','finished_at'}<={
+            r[1] for r in db.execute('pragma mainshop.table_info(detail_runs)')}:return set()
+    for kind in ('goods','skus'):
+        fields={'mall_id','goods_id','updated_at','source','is_onsale' if kind=='goods' else 'sku_id'}
+        if not fields<={r[1] for r in db.execute(f'pragma mainshop.table_info(detail_{kind})')}:return set()
+        run=db.execute("""select status,row_count,finished_at from mainshop.detail_runs
+            where mall_id=? and kind=? order by id desc limit 1""",(mid,kind)).fetchone()
+        if not run or run[0]!='complete' or not run[1]:return set()
+        seen=observed_stamp(run[2])
+        if not seen or seen[:10]!=today or seen>now or (snapshot and seen!=snapshot):return set()
+        snapshot=seen
+        count,good=db.execute(f"""select count(*),sum(updated_at=? and source=?) from mainshop.detail_{kind}
+            where mall_id=?""",(run[2],GOODS_PATH,mid)).fetchone()
+        if count!=run[1] or good!=count:return set()
+    off={g for g, in db.execute("""select goods_id from mainshop.detail_goods where mall_id=? and is_onsale=0
+              intersect select goods_id from mainshop.detail_skus where mall_id=?""",(mid,mid))}
+    result=set()
+    for gid in off & checks.keys():
+        checked=checks[gid]
+        if not checked or checked[:10]!=today or checked[11:13]<'03' or not snapshot<=checked<=now:continue
+        if any(gid in paid_units[d] or (d,gid) in sales for d in span):continue
+        # A product can remain off sale beyond the rolling 30-day window.
+        # Require at least one retained publication and the entire current window.
+        prior=db.execute("""select 1 from traffic where mid=? and gid=? and day<?
+            and typeof(uv)='integer' and typeof(pv)='integer' and typeof(sold)='integer'
+            and uv>=0 and pv>=uv and sold>=0 and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')
+            and datetime(stamp)<=datetime(?) limit 1""",(mid,gid,span[0],checked)).fetchone()
+        if not prior:continue
+        window={r[0] for r in db.execute("""select day from traffic where mid=? and gid=? and day between ? and ?
+            and datetime(stamp)<=datetime(?)""",(mid,gid,str(last-dt.timedelta(days=29)),str(last),checked))}
+        if window!=set(dates(last-dt.timedelta(days=29),last)):continue
+        blank=db.execute("""select count(*) from traffic where mid=? and gid=? and day in (?,?)
+            and uv is null and pv is null and sold is null and datetime(stamp)<=datetime(?)""",
+            (mid,gid,*span,checked)).fetchone()[0]
+        if blank!=2:continue
+        if db.execute("""select 1 from product_payment where mid=? and gid=? and day in (?,?)""",
+                      (mid,gid,*span)).fetchone():continue
+        result.add(gid)
+    return result
+
+
+def unpublished_for_retry(directory,db,mid,last):
+    """Use the same reconciled payment and sale units as the dashboard, only for blank reports."""
+    if not db.execute("""select 1 from product_checks where mid=? and status='blank'
+            and date(checked,'+8 hours')=date(?,'+1 day') limit 1""",(mid,str(last))).fetchone():return set()
+    from collection_report import report
+    try:
+        result=report(Path(directory),mid,'')
+    except (sqlite3.Error,OSError,ValueError):
+        # During the first sync the order tables may not exist yet. No exemption.
+        return set()
+    if result['last']!=str(last+dt.timedelta(days=1)):return set()
+    return set(result['unpublishedProducts'])
+
+
 def save(db,mid,gid,items,first,last,*,delayed=False):
     scope=set(dates(first,last))
     if gid:items=list(items)
@@ -111,6 +194,11 @@ def save(db,mid,gid,items,first,last,*,delayed=False):
             # Inactive goods often have 29 blank historical rows. Make retries
             # depend on the requested last day, independently of older gaps.
             status='partial' if delayed else 'complete' if len(complete)==len(scope) else 'latest' if str(last) in complete else 'partial'
+            if (not delayed and status=='partial' and _explicit_blanks(items,complete,last)
+                    and (complete or not db.execute("""select 1 from traffic where mid=? and gid=?
+                        and day between ? and ? and (uv is not null or pv is not null or sold is not null) limit 1""",
+                        (mid,gid,str(first),str(last))).fetchone())):
+                status='blank'
             db.execute('insert or replace into product_checks values(?,?,?,?)',
                 (mid,gid,stamp(),status))
         else:
@@ -275,6 +363,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
         ids=catalog(directory,mid)
         first,last=today-dt.timedelta(days=30),today-dt.timedelta(days=1)
         checked=verified_products(db,mid,last)
+        if retry:checked.update(unpublished_for_retry(directory,db,mid,last))
         for gid in ids:
             if gid in checked:continue
             try:
@@ -303,10 +392,12 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
 
         # Re-read the saved product days before certifying the catalog. A check
         # marker by itself cannot prove that all three metrics survived.
-        pending=len(set(ids)-verified_products(db,mid,last))
+        checked=verified_products(db,mid,last)
+        unpublished=unpublished_for_retry(directory,db,mid,last).intersection(ids)
+        pending=len(set(ids)-checked-unpublished)
         if pending:
             mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。')
         else:
             mark(directory,mid,'product_traffic','ok','')
-        print('商品流量核验',len(ids)-pending,'待复查',pending,flush=True)
+        print('商品流量核验',len(set(ids)&checked),'已下架未披露',len(unpublished),'待复查',pending,flush=True)
         return waiting
