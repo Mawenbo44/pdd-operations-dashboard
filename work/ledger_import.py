@@ -29,7 +29,7 @@ def transaction(folder, mid, *, payments=False):
         # Evidence helpers use the same unqualified table names on their own
         # connection. Never fall through to a shadow table in the main file.
         if db.execute("""select 1 from main.sqlite_master where lower(name) in
-                ('parts','cases','changes','source_days','payment_orders','payment_days','import_conflicts')""").fetchone():
+                ('parts','cases','changes','source_days','payment_orders','payment_days','payment_terms','import_conflicts')""").fetchone():
             raise ValueError('账本表名重叠，暂停导入')
         db.execute('attach database ? as evidence', (str(root/'collection.db'),))
         for schema in ('main', 'evidence'):
@@ -102,11 +102,12 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     singles = [row for row in rows if row['订单号'].strip() not in multi]
     sales = profit_import.sale_rows(singles, mid)
     payment_rows = payment_evidence.prepare(mid, singles) if payments else {}
+    terms = payment_evidence.price_terms(singles) if payments else {}
     with transaction(folder, mid, payments=payments) as db:
         issues = evidence.part_conflicts(db, mid, groups, scope)
         issues.extend(profit_import.sale_conflicts(db, mid, sales, scope, multi))
         if payments:
-            issues.extend(payment_evidence.conflicts(db, mid, payment_rows))
+            issues.extend(payment_evidence.conflicts(db, mid, payment_rows, terms))
         else:
             # A report without payment columns cannot store fulfilment times.
             # Do not let it certify an unshipped refund against its own evidence.
@@ -147,7 +148,7 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
         evidence.write_parts(db, mid, groups, complete)
         profit_import.write_sales(db, sales)
         if payments:
-            payment_evidence.write(db, mid, payment_rows, complete)
+            payment_evidence.write(db, mid, payment_rows, complete, terms)
         counts = dict.fromkeys(complete, 0)
         for row in sales.values():
             if row[6] in counts:

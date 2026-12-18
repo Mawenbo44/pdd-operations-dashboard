@@ -141,8 +141,17 @@ def read_interval(page,start,end):
 
 
 def settled(day,when):
-    t=dt.datetime.fromisoformat(when).astimezone(TZ)
+    from business_ledger import observed_stamp
+    seen=observed_stamp(when)
+    if not seen:return False
+    t=dt.datetime.fromisoformat(seen)
     return t >= dt.datetime.combine(dt.date.fromisoformat(day)+dt.timedelta(days=1),dt.time(11),TZ)
+
+
+def checked_days(db,mid):
+    from business_ledger import ad_days,promotion_rechecks
+    accounts=ad_days(db,mid)
+    return {day for day,row in accounts.items() if row['settled'] and not row['unknown']} - promotion_rechecks(db,mid,accounts)
 
 
 def collect(folder,cdp,mid,port,first,last):
@@ -165,9 +174,7 @@ def collect(folder,cdp,mid,port,first,last):
             page.get_by_text('财务流水',exact=True).first.click(timeout=7000)
             page.get_by_placeholder('开始日期',exact=True).first.wait_for(timeout=10000)
             page.wait_for_timeout(2200)
-            done={r[0] for r in db.execute("""select day,stamp from source_days where mid=? and source='ad_account'
-                and status='complete' and n=(select count(*) from ad_flow f where f.mid=source_days.mid and f.day=source_days.day)""",(mid,))
-                if settled(r[0],r[1])}
+            done=checked_days(db,mid)
             end=last
             while end>=first:
                 start=max(first,end-dt.timedelta(days=29))

@@ -268,7 +268,21 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 
 单店经营概览的 `days[].payment` 和「支付与成交核对」表使用同店、同日的[支付凭据](PAYMENT_EVIDENCE.md)。`reportedAmount` 为交易日报支付额，`paidAmount` 为按支付日去重的订单合计，`amountDelta` 按明细减日报计算，单位均为分。对应单数为 `reportedOrders`、`paidOrders`、`orderDelta`。任意一侧缺失时相应差额为 `null`。只在 `verified` 为真时展示跨日分流，不得将摘要的支付单数作为当天成交单数。商品流量表在原列后增加订单支付件数、支付日差异和核验说明。商品未披露且无对应交易时保留空值。
 
-仅在商家营销优惠与整日订单及日报核对通过时，payment 增加商品总价 goodsTotal、满件折扣 multiDiscount、满减 thresholdDiscount、商家营销优惠 marketingDiscount 和核对后差额 remainingDelta，均为整数分。amountDelta 保留原值。缺少逐单依据时不能把差额当作营销优惠，核对后差额留空。
+`payment.verification` 表示当前证据的状态。`verified` 已核实，`missing` 缺有效覆盖，`discount_pending` 缺逐单优惠明细，`platform` 等待成交，`conflict` 凭据不一致。`discountPending` 为待取的优惠笔数。`summary.discountProgress` 在存在采集记录或需补查时给出当前涉及的支付日数 `days` 和订单数 `remaining`，按读取时的有效凭据计算。
+
+支付核验通过后，`sameDayAmount`、`laterDealsAmount`、`noDealRefundAmount` 分别为同日成团、后续成团和未成团退款的支付额。`sameDayIncome` 和 `priorPaidAmount` 分别为当日付款和以前付款的成交实收。金额均为整数分。`remainingDelta` 为核对后差额，`amountDelta` 保留原值。仅在逐单营销优惠核对通过时增加商品总价 `goodsTotal`、邮费 `freight`、满件折扣 `multiDiscount`、满减 `thresholdDiscount` 和商家营销优惠 `marketingDiscount`。未核通过时核对后差额留空。
+
+### 经营利润的逐日依据
+
+工作台 `summary.accountingRules` 返回规则版本、分类字典 `kinds` 及按领域组织的 `domains`，每项给出名称、依据、页面和明细标签。`days[].accounting` 包含以下字段。独立只读 API 的响应模型保持原有边界。
+
+| 字段 | 解释 |
+| --- | --- |
+| `state` | `verified` 为利润确认，`open` 为当日未结，`blocked` 为缺少依据或凭据不符。统计时仍使用 `profitConfirmed`，禁止把部分日期小计当成整期利润。 |
+| `paymentBasis` | `direct` 为支付直接核实，`discount` 为逐单营销优惠解释差额，`legacy` 为历史成交依据，`unverified` 为支付未核实。支付已核实的日期仍可能缺少商品成本。 |
+| `stops[]` | `domain` 指向核对领域，`kind` 区分 `collect` 同步补采、`platform` 平台处理、`owner` 商家补充、`conflict` 凭据不符，`reason` 给出该店该日的具体原因。同日可有多项。 |
+
+`days[].cashIssues` 按原因给出未归类笔数，费用日报新增待分类收入与支出两列，支出为负。两者同时存在时原待分类净额留空。`receivableAsOf` 和 `cashCheckAsOf` 分别表示应收冲减、逐单回款沿用的有效观察时点，均不授予未结日整日覆盖。推广消耗核验和经营日报可展示 `marketingSpend` 总营销花费与 `settlementCoupons` 结算券花费，原文件未提供拆分时留空。经营日报另列支付分流金额、平台补贴退回、规则版本、处理类别与核对事项。新增列保留原列顺序。
 
 ## 日报发布时间与同步状态
 

@@ -67,7 +67,7 @@ const state={page:'home',tab:'',shops:[],all:[],ids:[],lo:'',hi:'',view:'',busy:
 let seq=0,refreshSeq=0,tableData,chartObserver,toastTimer;
 const cache=new Map(),byShop=new Map();
 const chosen=()=>state.shops.filter(s=>state.ids.includes(s.id));
-const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success','refund','reportedOrders','detailOrders','receivableRefund','spend','fee','other','profit','uv','pv','buyers','cash','refundOrders','reportedRefund','detailRefund','refundCases','refundPending','refundCoupon','refundUnallocated','unallocatedCouponCases','orderCouponCash','experienceFee','subsidy','serviceDebit','shippingCompensation','cashRefund','cashRefundCoupon','debited','adCash','adReport','adCredit','cost','beforeCost','cashback','otherGross','extra','recovery','adRevenue','adNet','adOrders','adNetOrders','adSettled','views','clicks','adAssigned','unassigned'])out[key]=sum(list.map(x=>x?.[key]));
+const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success','refund','reportedOrders','detailOrders','receivableRefund','spend','fee','other','profit','uv','pv','buyers','cash','refundOrders','reportedRefund','detailRefund','refundCases','refundPending','refundCoupon','refundUnallocated','unallocatedCouponCases','orderCouponCash','experienceFee','subsidy','subsidyReturn','serviceDebit','shippingCompensation','cashRefund','cashRefundCoupon','debited','adCash','adReport','adCredit','cost','beforeCost','cashback','otherGross','extra','recovery','adRevenue','adNet','adOrders','adNetOrders','adSettled','views','clicks','adAssigned','unassigned'])out[key]=sum(list.map(x=>x?.[key]));
  out.orders=out.reportedOrders;out.aov=ratio(out.gmv,out.reportedOrders);out.convert=ratio(out.buyers,out.uv);out.share=ratio(out.spend,out.income);
  out.adROI=ratio(out.adRevenue,out.spend);out.netROI=ratio(out.adNet,out.spend);out.ctr=ratio(out.clicks,out.views);
  out.roas=ratio(out.income,out.spend);out.netRatio=ok(out.refund)&&ok(out.income)?ratio(out.income-out.refund,out.spend):null;
@@ -479,7 +479,7 @@ function profitScope(){
     verified.push({shop,day,row});
    }else{
     const reasons=row?.gaps?.length?row.gaps:[row?.profitPendingReason||(row?'利润待核':'缺少当日报表')];
-    pending.push({shop,day,reasons:[...new Set(reasons)]})
+    pending.push({shop,day,row,reasons:[...new Set(reasons)]})
    }
   }
  }
@@ -495,13 +495,36 @@ function reviewAction(reason){
  if(/支付|成交|订单/.test(reason))return ['查订单','funds','orderchecks'];
  return ['查差异','health','reconciliation']
 }
+function accountingGuide(scope){
+ const sources=chosen().map(shop=>byShop.get(shop.id)?.accountingRules);
+ const catalog=sources[0];
+ if(!catalog?.version||!sources.every(c=>c?.version===catalog.version))return '';
+ const guide=Object.values(catalog.domains).filter(({page,tab})=>Object.hasOwn(tabs[page]||{},tab))
+  .map(({label,page,tab,basis})=>'<a href="'+esc(href(page,tab))+'#report"><span>'+esc(basis)+'</span><strong>'+esc(label)+' ›</strong></a>').join('');
+ const snapshots=scope.verified.filter(x=>x.row.receivableAsOf&&x.row.receivableRefund);
+ const asOf=snapshots.length?'<details><summary>查看应收冲减及核对时间</summary>'+note('部分退款按上次账单冲减应收，结算后再核对实际扣款。')+
+  snapshots.map(({shop,day,row})=>'<a href="'+esc(href('returns','exceptions',{ids:[shop.id],lo:day,hi:day}))+
+   '#report"><span>'+esc(shop.label+' · '+day+' · 资金核至 '+row.receivableAsOf.slice(0,16).replace('T',' '))+'</span><strong>'+
+   money(row.receivableRefund)+' ›</strong></a>').join('')+'</details>':'';
+ const legacy=scope.verified.some(x=>x.row.accounting?.paymentBasis==='legacy');
+ return asOf+'<details id="accountRules"><summary>查看对账依据</summary>'+
+  (legacy?note('部分历史日期只有成交报表，未分解支付时间。'):'')+guide+'</details>'
+}
 function profitReview(scope){
  const {verified,pending,open,subtotal,total,unit}=scope;
  const title='利润核对 · '+verified.length+' / '+total+' '+unit+'已核';
  const notes=open?'今天尚未结账，今日数据仅供估算。':'';
- const list=pending.slice().sort((a,b)=>b.day.localeCompare(a.day)).map(({day,shop,reasons})=>{
+ const list=pending.slice().sort((a,b)=>b.day.localeCompare(a.day)).map(({day,shop,row,reasons})=>{
   const actions=new Map();
-  for(const reason of reasons){
+  const rules=byShop.get(shop.id)?.accountingRules,stops=row?.accounting?.stops;
+  if(rules&&stops?.length)for(const item of stops){
+   const rule=rules.domains?.[item.domain];
+   if(!rule||!Object.hasOwn(tabs[rule.page]||{},rule.tab)||!item.reason)continue;
+   const label='查'+rule.label;
+   if(!actions.has(label))actions.set(label,{page:rule.page,tab:rule.tab,items:[]});
+   actions.get(label).items.push([rules.kinds?.[item.kind],item.reason].filter(Boolean).join(' · '))
+  }
+  if(!actions.size)for(const reason of reasons){
    const [label,page,tab]=reviewAction(reason);
    if(!actions.has(label))actions.set(label,{page,tab,items:[]});
    actions.get(label).items.push(reason)
@@ -517,7 +540,7 @@ function profitReview(scope){
   verified.map(({day,shop,row})=>`<a href="${esc(href('profit','profits',{ids:[shop.id],lo:day,hi:day}))}#report"><span>${esc(shop.label)} · ${esc(day)}</span><strong>${money(row.profit)}</strong></a>`).join('')+'</details>':'';
  return `<section id="profitReview" class="panel owner-review"><h2>${open&&!total?'今日利润仅供估算':title}</h2>`+partial+
   (list.length?`<h3>待核原因 · ${list.length} ${unit}</h3>`+note(notes+'待核日期不计为零，补齐后再确认整段利润。')+list.slice(0,2).join('')+rest:
-   note(notes+'经营利润 = 订单实收 − 商品成本 − 核算退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。'))+'</section>'
+   note(notes+'经营利润 = 订单实收 − 商品成本 − 核算退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。'))+accountingGuide(scope)+'</section>'
 }
 
 function reasonEvidence(data,daily){
@@ -627,7 +650,9 @@ function paymentDetails({rows}){
   const profit=row.profitConfirmed===true&&ok(row.profit)?'已确认利润 '+money(row.profit):
    '利润待核 · '+(row.profitPendingReason||row.gaps?.join('、')||'需核对其他收支');
   const offset=row.receivableRefund?' · 其中退款冲减应收 '+money(row.receivableRefund):'';
-  const reason=discountMatched(p)?'商品总价 '+money(p.goodsTotal)+'，满件折扣 '+money(p.multiDiscount)+'，满减 '+money(p.thresholdDiscount)+'。日报再减商家营销优惠 '+money(p.marketingDiscount)+'，等于实收。':p.reason||'支付明细与日报待核对';
+  const split=discountMatched(p)&&(p.laterDeals||p.priorPaid||p.noDealRefunds)?
+   '同日成交 '+money(p.sameDayAmount)+'，以后成交 '+money(p.laterDealsAmount)+'，未成团退款 '+money(p.noDealRefundAmount)+'。以前付款、当日成交 '+money(p.priorPaidAmount)+'。':'';
+  const reason=discountMatched(p)?'商品总价 '+money(p.goodsTotal)+(p.freight?'，邮费 '+money(p.freight):'')+'，满件折扣 '+money(p.multiDiscount)+'，满减 '+money(p.thresholdDiscount)+'。日报再减商家营销优惠 '+money(p.marketingDiscount)+'，等于支付明细。'+split+'成交日实收 '+money(row.income)+'。':p.reason||'支付明细与日报待核对';
   return `<a href="${esc(url)}#report"><span><b>${esc(row.day)} · ${esc(shop.label)}</b>
     <small>日报 ${money(p.reportedAmount)}（${fmt(p.reportedOrders)} 单） · 明细 ${money(p.paidAmount)}（${fmt(p.paidOrders)} 单）</small>
     <small>${esc(reason)}</small><small>${esc(profit+offset)}</small></span>
@@ -669,7 +694,7 @@ function secondary(a){
   if(part)a=aggregate(a.profitScope.verified.map(x=>x.row));
   const deduction=(name,value)=>line(ok(value)&&value<0?'加 '+name+'冲回':'减 '+name,money(ok(value)?Math.abs(value):null));
   const extra='<details class="profit-net"><summary>其他经营净扣款怎么算</summary>'+
-   line('经营扣款（含退券）',money(a.otherGross))+line('其中消费者体验提升计划',money(a.experienceFee))+
+   line('经营扣款（含退券）',money(a.otherGross))+line('其中消费者体验提升计划',money(a.experienceFee))+(a.subsidyReturn?line('其中平台补贴退回',money(a.subsidyReturn)):'')+
    line('加 售后额外成本',money(a.extra))+line('减 平台补贴汇入',money(a.subsidy))+
    line('减 申诉补回',money(a.cashback))+line('减 售后回收价值',money(a.recovery))+
    note('以上项目已计入净扣款，不再从利润重复扣减。')+'</details>';
@@ -852,8 +877,14 @@ function renderTable(fields,list,onrow,initial=''){
   if(related.length)detail='<div class="row">'+related.map(([id,text])=>'<button class="text" id="'+id+'">'+text+'</button>').join('')+'</div>'+detail;
   if(state.tab==='payments'||state.tab==='dailySales'){
    const p=byShop.get(item.shop)?.map.get(item.cells[1])?.payment;
-   if(discountMatched(p))detail=note('日报 '+money(p.reportedAmount)+' − 商家营销优惠 '+money(p.marketingDiscount)+' = 实收 '+money(p.paidAmount)+'。核对后差额 ¥0.00。')+detail;
+   if(discountMatched(p))detail=note('日报 '+money(p.reportedAmount)+' − 商家营销优惠 '+money(p.marketingDiscount)+' = 支付明细 '+money(p.paidAmount)+'。核对后差额 ¥0.00。')+detail;
    else if(p?.amountDelta)detail=note((p.orderDelta===0?'支付单数相符。':'')+'按支付日汇总用户实付与平台优惠，减日报支付额后差 '+money(p.amountDelta)+'。差额不入账。'+(p.reason||'原因待核。'))+detail
+  }
+  if(state.tab==='ads'){
+   const day=byShop.get(item.shop)?.map.get(item.cells[1]);
+   if(ok(day?.marketingSpend)&&ok(day?.settlementCoupons)&&ok(day?.adReport)){
+    detail=note('总营销花费 '+money(day.marketingSpend)+' = 推广花费 '+money(day.adReport)+' + 结算券花费 '+money(day.settlementCoupons)+'。核算推广成本只取与账户对平的推广花费，结算券不重复扣减。')+detail
+   }
   }
   if(item.order){
    const links=[['relatedPay','查本单回款','funds','receipts',order],['relatedRefund','查本单售后','returns','returns',order]];

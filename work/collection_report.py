@@ -4,8 +4,9 @@ import json
 import sqlite3
 from collections import Counter,defaultdict
 from contextlib import closing
-from business_ledger import TZ,connect,ad_days,category,verified_days,dates,reconcile_sales,SALE_CONFLICT
+from business_ledger import TZ,connect,ad_days,verified_days,dates,reconcile_sales,SALE_CONFLICT
 from profit_calc import count,yuan
+from cash_rules import classify
 from detail_store import verified_promotion_days
 from refund_links import reconcile as refund_links,order_vouchers
 from payment_reconciliation import matches as payment_matches,read_checked
@@ -175,7 +176,9 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     empty={(r['checked'][:10],r['checked'][11:19]) for r in rows('fund_limit_checks')
            if r['rows_seen']==0} if 'fund_limit_checks' in tables else set()
     result['tables']['fundchanges']=dict(title='限制变化',**restriction_changes(balance,limits,empty))
-    reports={r['day']:r['amount'] for r in rows('promotion_report')} if 'promotion_report' in tables else {}
+    from business_ledger import promotions,promotion_conflicts
+    ad_conflicts=promotion_conflicts(db,mid)
+    reports=promotions(db,mid) if 'promotion_report' in tables else {}
     exported=set()
     if 'verified_files' in tables:
         for r in rows('verified_files'):
@@ -220,6 +223,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             order_lines[d]+=1
     refunds=defaultdict(list)
     by_sn=defaultdict(list)
+    broken_receipts=set()
     bill_count=Counter()
     # Reuse the shop's ledger already needed for cross-day refund matching.
     # Only retain older receipts for orders relevant to the visible window.
@@ -229,29 +233,32 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         d,sn=r['day'],r['sn']
         if d>hi:continue
         if d<lo and sn not in visible and not (parts.get(sn) and (parts[sn][0]['day'] or '')>=lo):continue
-        cat=category(r['kind'],r['detail'],r['description'] or '')
+        rule=classify(sn,r['amount'],r['kind'],r['detail'],r['description'])
+        cat=rule.label
+        if sn and rule.leg=='unknown' and r['kind'] in ('交易收入','优惠券结算'):
+            broken_receipts.add(sn)
         if sn and cat in ('订单回款','优惠券补贴'):
             by_sn[sn].append((d,cat,r['amount'],r['bid'],r['description']))
         if d<lo:continue
         bill_count[d]+=1
-        if cat=='未分类' and r['kind']=='服务消费':
+        if rule.code=='service_review':
             values=[r[k] for k in ('day','sn','amount','kind','detail','description')]
             if services.eligible(values):
                 bid=r['bid']
                 choice=choices.get(bid,{})
                 purpose=services.match(choices,mid,bid,values)
-                if purpose:cat=services.LABELS[purpose]
+                if purpose:
+                    rule=classify(*values[1:],service=purpose)
+                    cat=rule.label
                 service_reviews[bid]=dict(signature=services.fingerprint(mid,bid,values),
                     revision=choice.get('revision',0),purpose=purpose,memo=choice.get('memo') if purpose else None)
-        if cat=='未分类':
-            missing[d].append('资金未分类')
-            if r['kind']=='服务消费':cat='服务消费 · 用途待核'
+        if rule.leg=='unknown':missing[d].append('资金未分类')
         when=json.loads(r['meta']).get('createdAt')
         t=dt.datetime.fromtimestamp(when/1000 if when>10**12 else when,TZ).strftime('%H:%M:%S') if when else None
         if cat=='非经营划转':
             moves.append([d,t,r['kind'],r['amount'],r['description'],r['bid']])
             continue
-        note='来源缺订单号' if not sn else '可关联' if sn in parts else '订单不在当前报表'
+        note=rule.issue or ('来源缺订单号' if not sn else '可关联' if sn in parts else '订单不在当前报表')
         cash.append([d,t,sn or None,cat,r['amount'],r['kind'],r['detail'],r['description'],r['bid'],note])
     debits=defaultdict(list)
     for entry in cash:
@@ -271,9 +278,11 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     result['tables']['cash']['serviceReviews']=service_reviews
     cases=list(rows('cases'))
     settled={d for d in scopes['bills'] if complete('bills',d)}
-    from refund_links import receivable_refunds,successful_claims,ACCRUAL_NOTE
+    from refund_links import receivable_refunds,successful_claims,ACCRUAL_NOTE,accrual_cutoff
     claims=successful_claims(db,mid,attached=True)
-    accrued=receivable_refunds(db,mid,cases,all_bills,cached_bills,settled,payments,hi,claims)
+    result['receivableAsOf']=accrual_cutoff(scopes['bills'],hi,conflicts_in_bills)
+    accrued=receivable_refunds(db,mid,cases,all_bills,cached_bills,settled,payments,hi,claims,
+                               as_of=result['receivableAsOf'])
     result['receivableRefunds']=defaultdict(dict)
     reductions_by_order={sn:amount for sn,_,amount in accrued.values()}
     for ref,(sn,day,amount) in accrued.items():
@@ -343,17 +352,33 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         result['saleTotals'].pop(d,None)
     history_start=start
     while str(history_start-dt.timedelta(days=1)) in settled:history_start-=dt.timedelta(days=1)
-    last_gap=max((d for d in span if d<hi and d not in settled),default='')
+    # Only the most recent, jointly observed open cash and after-sale
+    # snapshots may set a prior review cutoff. Never mark them settled.
+    post_day=hi
+    open_ready=hi not in unverified_openings
+    observed=result['receivableAsOf']
+    if observed:
+        prior=observed[:10]
+        refunds_at=scopes['refunds'].get(prior)
+        if refunds_at and refunds_at[:10]==prior and prior not in rejected['refunds']:
+            # A case opened and closed inside the same live snapshot is
+            # provisional, not a missing earlier application file.
+            open_ready=all(r['opened'] and (r['opened']==prior or (
+                r['opened']<prior and (r['opened']<lo or complete('refunds',r['opened']))))
+                for r in cases if r['day']==prior and r['status']=='退款成功')
+            post_day=prior
+            result['cashCheckAsOf']=min(observed,refunds_at)
+    last_gap=max((d for d in span if d<post_day and d not in settled),default='')
     # Current-day receipts are provisional even if both components already match.
     # Never add the open day to the settled set used by accounting.
-    same_day={r['sn']:r for r in cases if r['day']==hi and r['status']=='退款成功'
+    same_day={r['sn']:r for r in cases if r['day']==post_day and r['status']=='退款成功'
               and success_count[r['sn']]==1 and r['coupon']==0 and type(r['amount']) is int and r['amount']>0
-              and claims.get(r['ref'])==(r['sn'],hi,r['amount'],r['kind'])}
-    receipt_checks={}
+              and claims.get(r['ref'])==(r['sn'],post_day,r['amount'],r['kind'])}
+    receipt_checks={sn:(None,UNVERIFIED+'，回款或券结算项目异常') for sn in broken_receipts}
     for sn,entries in by_sn.items():
         lines=parts.get(sn,())
         r=lines[0] if len(lines)==1 else None
-        total,issue=receipt_evidence(r,entries,settled)
+        total,issue=receipt_checks.get(sn) or receipt_evidence(r,entries,settled)
         sale=r['day'] if r else None
         received=r['received'] if r else None
         if sale and sale<str(history_start):issue=UNVERIFIED+'，窗口前账单覆盖不足'
@@ -390,23 +415,24 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             state=fresh['status'] if fresh else None
             stamp=fresh['checked'][:19].replace('T',' ') if fresh else None
             verification='金额待核' if not fresh or fresh['received'] is None else '一致' if fresh['received']==r['received'] else '金额有变化'
-            reason='成交当日未结' if d==hi else '截至昨日未见入账' if paid is None else '部分回款待核'
+            unpaid='截至昨日未见入账' if post_day==hi else '截至上次账单未见入账，等待结算'
+            reason='成交当日未结' if d>=post_day else unpaid if paid is None else '部分回款待核'
             if partial_refund:reason='部分退款，回款及扣账均待核' if net is None else '部分退款，回款待核'
             if sn in reductions_by_order:reason='已冲减应收，等待资金结算'
             if not issue and d<=last_gap:
                 issue=UNVERIFIED+'，成交后有账单缺失'
             if issue:reason=issue
-            if (d>last_gap and d<hi and state==r['status'] and verification=='一致'
+            if (d>last_gap and d<post_day and state==r['status'] and verification=='一致'
                     and sn not in conflicts.get(d,()) and (d,sn) not in receipt_changes
-                    and hi not in unverified_openings):
+                    and open_ready):
                 entries=by_sn.get(sn,[])
                 current=same_day.get(sn)
                 posted=(issue==UNVERIFIED+'，入账日账单未结或不完整'
-                        and entries and all(e[0]==hi for e in entries)
-                        and receipt_evidence(r,entries,{hi})==(r['received'],''))
+                        and entries and all(e[0]==post_day for e in entries)
+                        and receipt_evidence(r,entries,{post_day})==(r['received'],''))
                 if posted and successful is None:
                     reason=OPEN_PAID
-                elif current and posted and len(principal[sn])==1 and principal[sn][0]['day']==hi and (
+                elif current and posted and len(principal[sn])==1 and principal[sn][0]['day']==post_day and (
                         -principal[sn][0]['amount']==successful==r['received']):
                     reason=OPEN_RETURN
                 elif (current and not issue and not entries and sn not in unknown_orders
@@ -418,7 +444,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             pending.append([d,sn,r['received'],paid,delta,r['status'],
                             state,stamp,verification,successful,net if partial_refund else None,reason])
         for x in lines:
-            if (d and d<lo) or (not d and x['checked'][:10]<lo):continue
+            if (d and d<lo) or (not d and (x['checked'] or '')[:10]<lo):continue
             orders.append([d,sn,x['gid'],x['sku'],x['qty'],x['total'],x['paid'],x['platform'],x['received'],x['status'],note])
     subsidy_table=subsidies(orders,receipts)
     for row in subsidy_table['rows']:
@@ -577,7 +603,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         listing=product_spend[d] if verified else None
         promo=reports.get(d)
         diff=debit-promo if debit is not None and promo is not None else None
-        if a and a['unknown']:note='账户有未分类流水'
+        if d in ad_conflicts:note='推广报表修订，与已结账户待核对'
+        elif a and a['unknown']:note='账户有未分类流水'
         elif a and not final and awaiting_ad_review(d,scopes['ad_account'][d],now):
             if promo is None:note='推广账户已采，分天报表待补'
             elif promo!=a['spend']:note='推广初采与分天报表金额待核'

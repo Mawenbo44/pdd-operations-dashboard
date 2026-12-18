@@ -5,7 +5,7 @@ import tempfile,re
 from pathlib import Path
 from urllib.parse import urlsplit
 from profit_collect import DATA,CM,connect_shop
-from profit_import import read_order_file
+from profit_import import read_order_report
 from business_ledger import TZ,ORDER_EXPORT_INTERVAL,connect,next_request
 from contextlib import closing
 
@@ -183,7 +183,7 @@ def _refresh(shop,step):
    step[0]='下载订单文件'
    file=download(report,button)
    step[0]='读取订单文件'
-   orders=read_order_file(file)
+   orders,payments=read_order_report(file)
    step[0]='复核店铺身份'
    identity()
    step[0]='核对订单总量与历史覆盖'
@@ -191,7 +191,6 @@ def _refresh(shop,step):
    if outside_count(DATA,int(mid),orders,lo,hi,expected):return
    from ledger_import import order_snapshot
    step[0]='核对并保存订单商品行、实收和支付证据'
-   payments=bool(include_payments and orders and all('支付时间' in r for r in orders))
    try:
     order_snapshot(DATA,int(mid),orders,lo,hi,payments=payments)
    except (ValueError,KeyError,ArithmeticError):
@@ -202,7 +201,7 @@ def _refresh(shop,step):
    if payments:
     mark(DATA,int(mid),'payment_export','ok','')
    else:
-    mark(DATA,int(mid),'payment_export','unavailable','未取得支付时间列，支付与成团差异继续待核。')
+    mark(DATA,int(mid),'payment_export','unavailable','未取得完整支付字段，下轮补采支付与成交证据。')
   finally:
    for p in reversed(pages):
     try:p.close()

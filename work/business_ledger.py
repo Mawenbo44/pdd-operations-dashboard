@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from cash_rules import category, match_key as bill_match_key, shipping as is_shipping_compensation
+
 TZ = dt.timezone(dt.timedelta(hours=8))
 CASH_COOLDOWN = dt.timedelta(hours=12)
 BILL_EXPORT_INTERVAL = dt.timedelta(hours=4)
@@ -63,21 +65,6 @@ def failure(db,mid,source,start,end):
         db.executemany("""insert into source_days values(?,?,?,'failed',NULL,NULL,?)
             on conflict(mid,source,day) do update set status='failed',attempt=excluded.attempt""",
             [(mid,source,day,now) for day in dates(start,end)])
-
-
-def bill_match_key(when,sn,amount,kind,detail,description):
-    """Compare signed postings without rewriting the original ledger or its IDs.
-
-    Only these signed, explicitly described entries omit their live subtype
-    on statements. Preserve the order key, cents, date and original label.
-    """
-    if (sn=='' and type(amount) is int and amount>0 and kind=='其他'
-            and detail=='其他收入' and description=='转账-店铺保证金'):
-        detail='其他'
-    if (isinstance(sn,str) and sn.strip() and type(amount) is int and amount<0 and kind=='其他'
-            and detail=='其他支出' and description=='售后费用-小额打款'):
-        detail='其他'
-    return when,sn,amount,kind,detail,description
 
 
 def _bill_signature(mid,values,meta):
@@ -250,39 +237,23 @@ def cash_recovered(folder,mid):
             (now.isoformat(timespec='seconds'),mid,(now-CASH_COOLDOWN).isoformat(timespec='seconds')))
 
 
-def is_shipping_compensation(bill):
-    """PDD posts a freight award under the same kind/detail as refund principal."""
-    return (bill['kind']=='退款' and bill['detail']=='退款' and
-            'description' in bill.keys() and bill['description']=='售后费用-运费补偿')
-
-
-def category(kind,detail,text):
-    """Classify only explicit platform labels; no guessed order attribution."""
-    if kind=='交易收入':return '订单回款'
-    if detail=='退款退优惠券':return '退款退券'
-    if kind=='优惠券结算':return '优惠券补贴' if detail=='优惠券补贴' else '未分类'
-    if is_shipping_compensation(dict(kind=kind,detail=detail,description=text)):return '售后补偿'
-    if kind=='退款':return '订单退款'
-    if kind=='其他服务' and detail=='其他服务' and text=='服务支出-消费者体验提升计划':return '消费者体验提升计划'
-    if kind=='其他' and detail in ('其他','其他收入') and text=='平台补贴-补贴汇入':return '平台补贴汇入'
-    if '申诉补回' in text:return '申诉补回'
-    if detail=='技术服务费返还':return '技术服务费返还'
-    if detail=='技术服务费' or text=='技术服务费-技术服务费':return '技术服务费'
-    if any(x in text for x in ('运费','退货包邮')):return '平台运费补贴与服务费'
-    if any(x in text for x in ('活动服务费','营销服务费','活动技术服务费')):return '平台活动服务费'
-    if any(x in text for x in ('售后补偿','小额打款','赔付消费者')):return '售后补偿'
-    for token in ('延迟发货','缺货','虚假发货','违规','罚款'):
-        if token in text:return '平台扣款·'+token
-    if kind in ('转账','提现') or text.startswith('转账-'):return '非经营划转'
-    return '未分类'
+def observed_stamp(value):
+    """Coverage is measured at the observation time in Beijing, not the last attempt."""
+    try:
+        when=dt.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:return None
+    return when.astimezone(TZ).isoformat(timespec='seconds')
 
 
 def verified_days(db,mid,source):
     table,key={'bills':('bills','day'),'ad_account':('ad_flow','day'),
                'orders':('parts','day'),'refunds':('cases','opened')}[source]
-    return {day:ts for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
+    return {day:checked for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
         where s.mid=? and s.source=? and s.status='complete' and s.n=(
-        select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))}
+        select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))
+            if (checked:=observed_stamp(ts)) is not None}
 
 
 def closed_bill_reports(folder,mid,today):
@@ -309,6 +280,7 @@ def closed_ad_reports(folder,mid,today,*,goods=False):
                 join ad_performance a on a.mid=p.mid and a.day=p.day and a.digest=p.digest
                 where p.mid=? and p.day<? and date(p.checked,'+8 hours')>p.day
                 and typeof(p.amount)='integer' and p.amount>=0 and length(p.digest)>0""",(mid,str(today)))}
+            days.difference_update(promotion_conflicts(db,mid))
             if goods:
                 from promotion_goods import valid_days
                 days.intersection_update(valid_days(db,mid))
@@ -318,6 +290,27 @@ def closed_ad_reports(folder,mid,today,*,goods=False):
         return set()
 
 
+def promotion_conflicts(db,mid):
+    return {r[0] for r in db.execute(
+        "select day from source_days where mid=? and source='ad_spend_conflict'",(mid,))}
+
+
+def promotions(db,mid):
+    conflicts=promotion_conflicts(db,mid)
+    return {d:v for d,v in db.execute('select day,amount from promotion_report where mid=?',(mid,))
+            if d not in conflicts and type(v) is int and v>=0}
+
+
+def promotion_rechecks(db,mid,accounts):
+    """Both sides of a settled disagreement must stay eligible for a new official read."""
+    review=promotion_conflicts(db,mid)
+    if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
+        amounts=promotions(db,mid)
+        review.update(day for day,row in accounts.items() if row['settled'] and day in amounts
+                      and row['spend']!=amounts[day])
+    return review
+
+
 def ad_days(db,mid):
     from ad_ledger import settled
     days={k:dict(cash=0,spend=0,credit=0,unknown=0,settled=settled(k,v))
@@ -325,12 +318,15 @@ def ad_days(db,mid):
     for day,amount,fund,category in db.execute("select day,amount,fund,category from ad_flow where mid=?",(mid,)):
         if day not in days:continue
         d=days[day]
-        if category=='推广消耗':
+        if (category in ('充值','红包发放') and amount is None):continue
+        if type(amount) is not int:
+            d['unknown']+=1
+        elif category=='推广消耗' and amount<0:
             d['spend']-=amount
             if fund=='现金':d['cash']-=amount
-        elif category in ('活动返款','推广退款','账户冲正'):
+        elif (category in ('活动返款','推广退款') and amount>0) or (category=='账户冲正' and amount):
             d['credit']+=amount
-        elif category=='待分类':d['unknown']+=1
+        else:d['unknown']+=1
     return days
 
 
@@ -460,7 +456,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
         # challenge that source but can never add another historical posting.
         evidence=list(db.execute("""select mid,bid,day,sn,amount,kind,detail,description,meta
                                     from bills where mid=?""",(mid,)))
-        complete=closed('bills')
+        observations=verified_days(db,mid,'bills')
+        complete={d for d,t in observations.items() if d<t[:10] and d<str(today)}
         conflicts=bill_conflicts(evidence,old['bills'],complete)
         complete-=conflicts
         out['bill_conflicts']=conflicts
@@ -480,8 +477,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
                                   for bid,values in out['bills'].items() if bid in choices}
         out['account_days']=ad_days(db,mid)
         if 'promotion_report' in tables:
-            out['daily_ads']={d:v for d,v in db.execute(
-                'select day,amount from promotion_report where mid=? and day<?',(mid,str(today)) ) if type(v) is int and v>=0}
+            out['ad_conflicts']=promotion_conflicts(db,mid)
+            out['daily_ads']={d:v for d,v in promotions(db,mid).items() if d<str(today)}
         from refund_links import reconcile,verified_order_ids
         cases=list(db.execute("select * from cases where mid=? and status='退款成功' and day is not null",(mid,)))
         matched=reconcile(cases,debits,complete)
@@ -539,9 +536,10 @@ def enrich(cache,folder,mid,*,sales_db=None):
         out['pending_refund_orders'].update(r['sn'] for r in incomplete if r['sn'])
         # Inspect retained postings even outside the live profit window. An
         # absent charge is not proof of how much the platform or shop bore.
-        from refund_links import receivable_refunds,successful_claims
+        from refund_links import receivable_refunds,successful_claims,accrual_cutoff
+        out['receivable_as_of']=accrual_cutoff(observations,str(today),conflicts)
         accrued=receivable_refunds(db,mid,cases,evidence,old['bills'],complete,out['payment_proof'],str(today),
-                                    successful_claims(sales_db,mid))
+                                    successful_claims(sales_db,mid),as_of=out['receivable_as_of'])
         out['accrued_refunds']=accrued
         out['refund_without_receipt']={r['day'] for r in cases if r['ref'] not in accrued and r['sn'] and r['day'] in complete
                 and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}

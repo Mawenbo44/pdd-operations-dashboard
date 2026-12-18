@@ -166,6 +166,67 @@ class OfficialFiles(unittest.TestCase):
             with self.assertRaises(ValueError):statement_sync.repair_closed_days(*args)
             self.assertEqual(batch.call_count,1)
 
+    def test_resume_only_the_owning_stores_recorded_request_in_this_window(self):
+        import statement_sync as sync
+        now=dt.datetime.now(ledger.TZ).replace(microsecond=0)
+        end=self.date
+        start=end-dt.timedelta(days=29)
+        def waiting(message,age=5,mid=1):
+            with self.db:
+                self.db.execute("insert or replace into source_state values(1,'export_request','ok',?,?)",
+                    ((now-dt.timedelta(minutes=age)).isoformat(),message))
+            return sync.pending_statement(self.db,mid,start,end,{str(end)},now)
+        span=f'{start}~{end}'
+        self.assertEqual(waiting(span),(start,end))
+        self.assertIsNone(waiting(span,mid=2))
+        self.assertIsNone(waiting(span,age=240))
+        self.assertIsNone(waiting(span,age=-1))
+        for msg in ('',f'{end}~{start}',f'{start}~{start}',f'{start-dt.timedelta(days=1)}~{end}',span+'~'):
+            self.assertIsNone(waiting(msg))
+
+    def test_only_one_matching_complete_statement_can_be_downloaded(self):
+        import statement_sync as sync
+        from unittest.mock import Mock
+        day=self.date
+        card=f'入账时间 {day} 00:00:00 ~ {day} 23:59:59 资金流向：全部 账务类型：全部 金额：全部 商户订单号：全部'
+        h=Mock()
+        buttons=h.get_by_text.return_value
+        def find(*values):
+            links=[Mock() for _ in values]
+            for link,text in zip(links,values):link.evaluate.return_value=text
+            buttons.count.return_value=len(links)
+            buttons.nth.side_effect=links.__getitem__
+            return links,sync._bill_card(h,day,day)
+        wrong=[card.replace('00:00:00','01:00:00'),card.replace('金额：全部','金额：部分'),card+card]
+        self.assertIsNone(find(*wrong)[1])
+        links,match=find(*wrong,card)
+        self.assertIs(match,links[-1])
+        with self.assertRaises(ValueError):find(card,card)
+
+    def test_late_history_load_resumes_without_submitting_another_export(self):
+        import statement_sync as sync
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        day=self.date
+        archive=self.statement()
+        with self.db:self.db.execute("insert into source_state values(1,'export_request','ok',?,?)",
+                                 (ledger.stamp(),f'{day}~{day}'))
+        page,history=Mock(),Mock()
+        page.context.expect_page.return_value=nullcontext(Mock(value=history))
+        page.get_by_text.return_value.count.return_value=1
+        history.url='https://cashier.pinduoduo.com/main/bills/export-history'
+        history.locator.return_value.inner_text.return_value=''
+        with patch.object(sync,'portal',return_value=nullcontext(page)) as portal,patch.object(
+                sync,'_bill_card',side_effect=[None,Mock()]),patch.object(sync,'download',return_value=nullcontext(archive)
+                ) as download,patch('collect_details.resolve_mall_id'),patch('incremental_collect.select_day') as choose:
+            for _ in range(2):sync.repair_closed_days(self.root,None,1,0,day,day)
+        self.assertEqual(portal.call_count,1)
+        self.assertEqual(download.call_count,1)
+        self.assertEqual(history.wait_for_timeout.call_count,2)
+        history.close.assert_called_once()
+        choose.assert_not_called()
+        self.assertIn(str(day),ledger.verified_days(self.db,1,'bills'))
+
 
 class RefundLinks(unittest.TestCase):
     def run_link(self,amounts,debits,coupon=0,covered=True):

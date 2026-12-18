@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 
 from profit_import import UNDATED
+from cash_rules import COUPON, PLATFORM, coupon_kind, subsidy_kind
 
 FIELDS = (
     '日期 订单平台优惠¥ 优惠券入账¥ 退款退券¥ 券净额¥ 平台补贴汇入¥ '
@@ -10,20 +11,7 @@ FIELDS = (
 ).split()
 FLOW_FIELDS = '入账日 时间 订单号 统计项目 金额¥ 原始类型 业务项目 业务描述 对账编号 核验 成交日 同单成功售后编号'.split()
 
-COUPON = ('优惠券入账', '退款退券')
-PLATFORM = ('平台补贴汇入', '平台补贴退回')
 HINTS = ('活动补贴', '营销补贴', '现金补贴', '报名补贴', '平台补贴')
-
-
-def coupon_kind(amount, kind, detail, text):
-    """Identify a coupon from the signed posting, never from a net order total."""
-    if type(amount) is not int or kind != '优惠券结算':
-        return None
-    if detail == '优惠券补贴' and amount > 0 and text in (None, '', '交易收入-优惠券结算', '优惠券补贴'):
-        return COUPON[0]
-    if detail == '退款退优惠券' and amount < 0 and text in (None, '', '交易退款-优惠券结算', '退款退优惠券'):
-        return COUPON[1]
-    return None
 
 
 def flow_kind(row):
@@ -33,12 +21,7 @@ def flow_kind(row):
     amount, kind, detail, text = row[4:8]
     if kind == '优惠券结算':
         return coupon_kind(amount, kind, detail, text)
-    if kind == '其他':
-        if detail in ('其他', '其他收入') and text == '平台补贴-补贴汇入' and amount > 0:
-            return PLATFORM[0]
-        if detail in ('其他', '其他支出') and text == '平台补贴-补贴退回' and amount < 0:
-            return PLATFORM[1]
-    return None
+    return subsidy_kind(amount,kind,detail,text)
 
 
 def flow_family(row):

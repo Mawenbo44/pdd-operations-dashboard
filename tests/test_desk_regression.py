@@ -272,7 +272,7 @@ class DeskBrowser(unittest.TestCase):
         if path.endswith('/desk/items'):return route.fulfill(json=self.items)
         if path.endswith('/desk/cash'):return route.fulfill(json=self.cash)
         if path.endswith('/desk/summary'):
-            return route.fulfill(json=dict(days=self.days,sync={},signals=[],unposted={},snapshot="test"))
+            return route.fulfill(json=dict(days=self.days,sync={},signals=[],unposted={},snapshot="test",accountingRules=getattr(self,"rules",None)))
         if path.endswith('/status'):
             shop=path.split('/')[2]
             revision=sum(1 for k,_ in self.posts if k==shop)
@@ -691,6 +691,30 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(chart.locator('.plot-bar').count(), 0)
         self.assertIn('暂无完整数据', p.locator('.plot-empty').inner_text())
         self.assertNotRegex(chart.inner_html(), 'NaN|Infinity')
+
+    def test_rules_and_blockers_link_to_the_selected_shop_and_day(self):
+        import reconciliation_rules
+        p=self.page
+        p.set_viewport_size(dict(width=360,height=800))
+        d=str(dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=1))
+        self.rules=reconciliation_rules.catalog()
+        self.days=[dict(day=d,profitConfirmed=False,gaps=['支付与成交凭据待核'],accounting=dict(
+            state='blocked',paymentBasis='unverified',stops=[
+                dict(kind='collect',domain='payment',reason='营销优惠待核，剩余 13 笔'),
+                dict(kind='owner',domain='care',reason='退货回收价值和额外成本未登记')]))]
+        self.open(f'page=profit&tab=profits&shop={self.a}&from={d}&to={d}')
+        panel=p.locator('#profitReview')
+        for text in ('同步补采','需商家补充','剩余 13 笔'):
+            self.assertIn(text,panel.inner_text())
+        for tab in ('payments','care'):
+            url=panel.locator(f'.profit-gap a[href*="tab={tab}"]').get_attribute('href')
+            self.assertIn('shop='+self.a,url)
+            self.assertIn('from='+d,url)
+            self.assertIn('to='+d,url)
+        panel.locator('#accountRules summary').click()
+        self.assertIn('未成团退款不计收入',panel.inner_text())
+        self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+        self.assertFalse(self.posts)
 
     def test_owner_review_keeps_scope_and_shows_reason_specific_evidence(self):
         p=self.page

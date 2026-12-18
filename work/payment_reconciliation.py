@@ -6,6 +6,21 @@ from pathlib import Path
 import sqlite3
 
 
+FLOW_FIELDS=('sameDayAmount','laterDealsAmount','noDealRefundAmount','sameDayIncome','priorPaidAmount')
+
+
+def _flows(row):
+    """Partition payment amounts and booked receipts on their own dates."""
+    if not any(k in row for k in FLOW_FIELDS):return 'receiptCandidate' not in row
+    values=tuple(row.get(k) for k in FLOW_FIELDS)
+    if any(type(v) is not int or v<0 for v in values):return False
+    same,later,cancelled,earned,prior=values
+    return (row['paidAmount']==same+later+cancelled and row['dealIncome']==earned+prior
+            and all(row[k] or not amount for k,amount in (
+                ('sameDay',same),('sameDay',earned),('priorPaid',prior),('laterDeals',later),
+                ('noDealRefunds',cancelled))))
+
+
 def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
     """All monetary values are integer fen. Payment and settlement are distinct."""
     if not row or any(row.get(k) is not True for k in ('verified','paymentVerified','dealVerified')):
@@ -14,17 +29,18 @@ def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
             'priorPaid','noDealRefunds','pending','other','missingPayment')
     values=(paid_orders,paid_amount,deal_orders,deal_income)
     if any(type(v) is not int or v<0 for v in values+tuple(row.get(k) for k in fields)):return False
+    if not _flows(row):return False
     if 'receiptCandidate' in row:
         # Recheck both equations on every consumer's snapshot. A nonzero
         # difference alone can never become an inferred marketing coupon.
-        gross,marketing,multi,threshold=(row.get(k) for k in
-            ('goodsTotal','marketingDiscount','multiDiscount','thresholdDiscount'))
-        if (any(type(v) is not int or v<0 for v in (gross,marketing,multi,threshold,row['receiptCandidate']))
-                or not marketing or not paid_orders==deal_orders==row['sameDay']>0
-                or paid_amount!=row['receiptCandidate'] or paid_amount!=gross-multi-threshold
-                or deal_income+marketing!=paid_amount):
+        keys=('goodsTotal','freight','marketingDiscount','multiDiscount','thresholdDiscount','receiptCandidate')
+        if any(type(row.get(k)) is not int or row[k]<0 for k in keys):return False
+        gross,freight,marketing,multi,threshold,reported=(row[k] for k in keys)
+        if (not marketing or not paid_orders or paid_amount!=reported
+                or reported!=gross+freight-multi-threshold or reported!=row['paidAmount']+marketing
+                or row['sameDayIncome']!=row['sameDayAmount']):
             return False
-        values=(paid_orders,deal_income,deal_orders,deal_income)
+        values=(paid_orders,row['paidAmount'],deal_orders,deal_income)
     return (values==tuple(row[k] for k in fields[:4])
             and row['pending']==row['other']==row['missingPayment']==0
             and paid_orders==row['sameDay']+row['laterDeals']+row['noDealRefunds']
@@ -76,12 +92,34 @@ def _compare_sales(db,mid,days,cache):
 
 def read_checked(folder,mid,ledger,cache=None):
     """Do not trust persisted flags or allow a payment file to replace a missing export."""
-    if not ledger.execute("select 1 from sqlite_master where name='payment_days'").fetchone():return {}
+    tables={r[0] for r in ledger.execute("select name from main.sqlite_master where type='table'")}
+    started=('source_state' in tables and ledger.execute(
+        "select 1 from source_state where mid=? and source='payment_export'",(mid,)).fetchone())
+    manifest={d for d, in ledger.execute("select day from source_days where mid=? and source='payments'",
+                                         (mid,))} if 'source_days' in tables else set()
+    if not started and not manifest and 'payment_days' not in tables:return {}
     from payment_evidence import read,_daily
     from profit_calc import TZ
     from incremental_profit import read_cache
     source=read(folder,mid)
-    if not source:return {}
+    # Once a payment export exists for this shop, a missing day must not
+    # silently revert to the legacy order-count-only comparison.
+    from business_ledger import verified_days
+    if not started and not source and 'payment_days' in tables:
+        started=ledger.execute('select 1 from payment_days where mid=? limit 1',(mid,)).fetchone()
+    if (started or source or manifest) and {'source_days','parts'}<=tables:
+        # A day with a verified empty sales export and no recorded
+        # payment is still checked independently against the zero daily.
+        active=manifest|{d for d, in ledger.execute('select distinct day from parts where mid=?',(mid,))}
+        if 'payment_orders' in tables:
+            active.update(d for d, in ledger.execute(
+                'select distinct substr(paid_at,1,10) from payment_orders where mid=?',(mid,)))
+        for day,seen in verified_days(ledger,mid,'orders').items():
+            if day in active and day<seen[:10] and day not in source:
+                source[day]=dict(verified=False,paymentVerified=False,dealVerified=False,verification='missing',
+                                 reason='支付报表当日覆盖缺失，需补采含支付时间的完整订单')
+    if not source or all(not i.get('checked') and i.get('verification')=='missing'
+                         and i.get('verified') is False for i in source.values()):return source
     if cache is None:cache=read_cache(Path(folder),mid)
     if cache and cache['mid']!=mid:raise ValueError('增量订单与支付报表店铺不符')
     with closing(sqlite3.connect((Path(folder)/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
@@ -99,19 +137,40 @@ def read_checked(folder,mid,ledger,cache=None):
                 conflicts.update(t[:10] for t in (paid,deal) if t)
     today=dt.datetime.now(TZ).date().isoformat()
     result={}
-    from discount_evidence import proof
+    from discount_evidence import scan
+    groups=scan(ledger,mid,{d for d,r in source.items() if r.get('receiptCandidate') is not None})
     covered=set((cache or {}).get('order_days',()))
     closed=(cache or {}).get('stamp','')[:10]
     for day,info in source.items():
         paid=daily.get(day)
         reason=None
-        if day>=today or not paid:reason='支付日报尚未核实'
-        elif not any(lo and hi and lo<=day<=hi for lo,hi in spans):reason='原成交报表覆盖待核'
+        status='conflict'
+        if day>=today or not paid:
+            reason='支付日报尚未核实'
+            status='missing'
+        elif not any(lo and hi and lo<=day<=hi for lo,hi in spans):
+            reason='原成交报表覆盖待核'
+            status='missing'
         elif day in conflicts:reason='增量与成交报表订单冲突'
-        elif info.get('receiptCandidate') is not None:
-            reason='商家营销优惠与日报差额待逐单核对'
-            if day in covered and day<closed:
-                amounts=proof(ledger,mid,day,counts[day],totals[day])
+        elif day in groups:
+            group=groups[day]
+            scope=group.sold|{day}
+            info=dict(info,discountOrders=group.discounted,discountPending=0)
+            if group.invalid or len(group.seen)!=info['paidOrders']:
+                reason='支付明细与商品、邮费或优惠凭据冲突'
+            elif (not scope<=covered or max(scope)>=min(today,closed)
+                  or not all(source.get(d,{}).get('dealVerified') for d in scope)):
+                reason='支付日或跨日成交原报表待补齐'
+                status='missing'
+            elif scope & conflicts:
+                reason='跨日成交订单与增量明细冲突'
+            elif group.pending:
+                reason=f'商家营销优惠待逐单核对，剩余 {len(group.pending)} 笔'
+                info['discountPending']=len(group.pending)
+                status='discount_pending'
+            else:
+                reason='店铺优惠来源与日报差额不符'
+                amounts=group.proof(info['paidOrders'],info['paidAmount'])
                 if amounts:
                     candidate=dict(info,**amounts,verified=True,paymentVerified=True)
                     if matches(candidate,*paid,counts[day],totals[day]):
@@ -120,6 +179,8 @@ def read_checked(folder,mid,ledger,cache=None):
         elif not matches(info,*paid,counts[day],totals[day]):
             reason=info.get('reason') if not info.get('verified') else '支付与成交证据不一致'
             reason=reason or '支付与成交证据待核'
-        result[day]=dict(info,verified=reason is None)
+            if info.get('verification') in ('missing','platform'):
+                status=info['verification']
+        result[day]=dict(info,verified=reason is None,verification=status if reason else 'verified')
         if reason:result[day]['reason']=reason
     return result

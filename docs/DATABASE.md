@@ -153,4 +153,13 @@ LIMIT 1;
 
 ### 订单优惠凭据
 
-单店 collection.db 的 order_discounts 以 mid 和 sn 为主键，day 为成交日，total、received 为对应订单行商品总价和实收，marketing、multi、threshold 为商家营销优惠、满件折扣、满减，金额单位为分。checked 记录核对时间。不保存页面内容。只从同一店铺订单详情增加与订单行金额一致的记录，重复写入保持原值，冲突拒绝覆盖。读取时重新比对商品行及日报，缺表时继续使用原有核验。旧程序可以忽略此表，回退无需删表。
+单店 `collection.db` 由采集写入端按需建表，读报表不建表。店铺号 `mid` 必须与登记、登录态、主账一致。金额按整数分保存，`checked` 为带时区的观察时间。旧程序回退可保留新增表，恢复历史数据需使用同一时点的整店快照。
+
+| 表或来源 | 业务键 | 写入与核验 |
+| --- | --- | --- |
+| `payment_terms` | `mid, sn` | 邮费 `freight` 和店铺优惠 `discount`。重导的空值不能覆盖已知金额，更改已知金额走订单冲突处理。与商品行、销售和支付凭据在同一导入事务提交。 |
+| `source_days` 的 `payments` | `mid, source, day` | 同一导出中完整支付日的去重笔数和时间，与 `payment_days` 交叉核验。历史库缺此标记时仍检查原始支付日覆盖。 |
+| `order_discounts` | `mid, sn` | `day` 对应成交日，未成团退款用支付日。`total` 为商品总价，`received` 为核对用的买家实付加平台优惠，未成团时不入成交账。`marketing, multi, threshold` 分别为商家营销优惠、满件折扣、满减。保存前在写事务内重新读取同一订单并逐项核验，不保存网页。旧值不一致时保留原记录。 |
+| `discount_attempts` | `mid, sn` | `retry` 为下次可查时间。成功写入订单优惠时同事务清除。重试时间不能证明订单已核实。 |
+| `promotion_revisions` | `mid, day, prior_digest, digest, decision` | 同日新旧花费及文件摘要，`decision` 记录 `disputed` 或 `accepted`。争议日另记 `source_days.ad_spend_conflict`，保留原数并暂停引用两个版本，待官方分天与已结推广账户同额后解除。 |
+| `promotion_components` | `mid, day, digest` | 通过验证的分天报表按摘要保存 `total, spend, coupon`。核验总营销花费等于推广加结算券，读取时还须匹配同店已验证文件、日期和当前有效推广金额。旧格式缺拆分时不推算。 |

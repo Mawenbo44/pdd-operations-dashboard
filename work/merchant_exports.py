@@ -12,6 +12,10 @@ from business_ledger import dates, TZ, stamp, record, check_bill_counts, bill_ma
 from profit_store import cash
 
 
+class PromotionConflict(ValueError):
+    """File totals are valid but an individual day conflicts with prior evidence."""
+
+
 def require(condition,msg):
     if not condition:
         raise ValueError(msg)
@@ -26,6 +30,13 @@ def init(db):
         mid integer,day text,gmv integer,net integer,settled integer,orders integer,
         netorders integer,settledorders integer,views integer,clicks integer,checked text,
         digest text,primary key(mid,day));
+    create table if not exists promotion_revisions(
+        mid integer,day text,previous integer,incoming integer,prior_digest text,digest text,
+        checked text,decision text,primary key(mid,day,prior_digest,digest,decision));
+    create table if not exists promotion_components(
+        mid integer not null,day text not null,digest text not null,checked text not null,
+        total integer not null,spend integer not null,coupon integer not null,
+        primary key(mid,day,digest),check(total=spend+coupon and spend>=0 and coupon>=0));
     create table if not exists promotion_report(
         mid integer,day text,amount integer,checked text,digest text,primary key(mid,day));
     """)
@@ -40,7 +51,7 @@ def provenance(db,mid,kind,start,end,file,n):
     return digest
 
 
-def parse_promotion(rows,start,end):
+def parse_promotion(rows,start,end,*,components=None):
     require(len(rows)>2 and rows[0] and rows[0][0]=='日期' and rows[-1] and rows[-1][0]=='总计',
             '推广报表表头或总计不符')
     header=rows[0]
@@ -71,6 +82,8 @@ def parse_promotion(rows,start,end):
         parsed[day]=amounts(row)
     require(set(parsed)==set(dates(start,end)),'推广分天报表不完整')
     require([sum(col) for col in zip(*parsed.values())]==amounts(rows[-1]),'推广分天合计与总额不符')
+    if components is not None and len(columns)==3:
+        components.update((d,tuple(v)) for d,v in parsed.items())
     return {d:v[1] if len(v)>1 else v[0] for d,v in parsed.items()}
 
 
@@ -104,30 +117,57 @@ def save_promotion(db,mid,file,start,end):
         require(book.nsheets==1,'报表工作表数量不符')
         sh=book.sheet_by_index(0)
         rows=[sh.row_values(i) for i in range(sh.nrows)]
-    parsed=parse_promotion(rows,start,end)
+    breakdown={}
+    parsed=parse_promotion(rows,start,end,components=breakdown)
     try:performance=parse_performance(rows)
     except (ValueError,IndexError):performance={}
     require(end<dt.datetime.now(TZ).date(),'当日推广尚未结算')
+    from business_ledger import ad_days,promotion_conflicts
+    rejected=set()
     with db:
         db.execute('begin immediate')
         digest=provenance(db,mid,'promotion',start,end,file,len(parsed))
-        for day,amount in db.execute('select day,amount from promotion_report where mid=? and day between ? and ?',
-                                     (mid,str(start),str(end))):
-            require(parsed[day]==amount,'推广报表修订，保留旧值待复核')
+        previous={d:(v,k) for d,v,k in db.execute("""select day,amount,digest from promotion_report
+            where mid=? and day between ? and ?""",(mid,str(start),str(end)))}
+        pending=promotion_conflicts(db,mid)
+        changed={d for d,(v,_) in previous.items() if parsed[d]!=v}
+        review=changed|(pending & parsed.keys())
+        known=review and db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone()
+        accounts=ad_days(db,mid) if known else {}
         now=stamp()
-        # Keep the last jointly verified pair and its timestamp. Spend alone can
-        # still cover new days but cannot replace the digest of an existing pair.
+        for day in sorted(review):
+            account=accounts.get(day)
+            accepted=(account and account['settled'] and not account['unknown'] and account['spend']==parsed[day])
+            before,proof=previous.get(day,(None,''))
+            decision='accepted' if accepted else 'disputed'
+            db.execute("insert or ignore into promotion_revisions values(?,?,?,?,?,?,?,?)",
+                (mid,day,before,parsed[day],proof,digest,now,decision))
+            if accepted:
+                db.execute("delete from source_days where mid=? and day=? and source='ad_spend_conflict'",(mid,day))
+            else:
+                rejected.add(day)
+                db.execute("""insert or replace into source_days
+                    values(?,'ad_spend_conflict',?,'conflict',null,null,?)""",(mid,day,now))
+        # Accept the other days only after verifying the whole file and its totals.
+        # Optional traffic metrics can neither veto nor replace verified spend.
+        allowed=parsed.keys()-rejected
+        if breakdown:
+            db.executemany("""insert into promotion_components values(?,?,?,?,?,?,?)
+                on conflict(mid,day,digest) do update set checked=excluded.checked""",
+                [(mid,d,digest,now,*breakdown[d]) for d in sorted(allowed)])
         if performance:
             db.executemany('insert or replace into ad_performance values(?,?,?,?,?,?,?,?,?,?,?,?)',
-                           [(mid,d,*metrics,now,digest) for d,metrics in performance.items()])
-            record(db,mid,'ad_performance',dict.fromkeys(parsed,1))
+                           [(mid,d,*performance[d],now,digest) for d in sorted(allowed)])
+            record(db,mid,'ad_performance',dict.fromkeys(allowed,1))
         else:
             db.executemany('''insert into source_days values(?,'ad_performance',?,'partial',null,null,?)
                 on conflict(mid,source,day) do update set status='partial',attempt=excluded.attempt''',
-                [(mid,d,now) for d in parsed])
+                [(mid,d,now) for d in sorted(allowed)])
         db.executemany('''insert into promotion_report values(?,?,?,?,?)
-            on conflict(mid,day) do update set checked=excluded.checked,digest=excluded.digest
-            where ?''',[(mid,d,amount,now,digest,bool(performance)) for d,amount in parsed.items()])
+            on conflict(mid,day) do update set amount=excluded.amount,checked=excluded.checked,
+            digest=excluded.digest where ? or amount<>excluded.amount''',
+            [(mid,d,parsed[d],now,digest,bool(performance)) for d in sorted(allowed)])
+    if rejected:raise PromotionConflict('推广报表修订，与已结推广账户核对后再采用')
     return len(parsed)
 
 
@@ -135,7 +175,9 @@ def classify(kind,note,desc,amount):
     if kind=='优惠券结算':
         if desc=='交易退款-优惠券结算' and amount<0:return '退款退优惠券'
         if desc=='交易收入-优惠券结算' and amount>0:return '优惠券补贴'
-    if kind=='技术服务费' and amount>0 and '返还' in note:return '技术服务费返还'
+    if (kind=='技术服务费' and amount>0 and
+            re.fullmatch(r'(?:(?:交易退款|订单退款)[- ]?)?(?:(?:基础)?技术服务费返还|返还(?:基础)?技术服务费|返还)',note)):
+        return '技术服务费返还'
     if kind=='转账':return '转账支出' if amount<0 else '转账收入'
     if kind=='其他' and desc.startswith('其他收入-'):return '其他收入'
     return kind

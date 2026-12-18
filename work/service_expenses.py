@@ -7,10 +7,8 @@ from pathlib import Path
 import sqlite3
 
 from aftercare import DB
-from business_ledger import TZ,category,connect
-
-
-LABELS={'business':'经营服务费 · 人工确认','transfer':'非经营支出 · 人工确认'}
+from business_ledger import TZ,connect
+from cash_rules import SERVICE_LABELS as LABELS,SERVICE,classify
 
 
 def fingerprint(mid,bid,values):
@@ -18,9 +16,8 @@ def fingerprint(mid,bid,values):
 
 
 def eligible(values):
-    _,_,amount,kind,detail,description=values
-    return (kind=='服务消费' and type(amount) is int and amount<0
-            and category(kind,detail,description or '')=='未分类')
+    _,sn,amount,kind,detail,description=values
+    return classify(sn,amount,kind,detail,description)==SERVICE
 
 
 def decisions(folder,mid):

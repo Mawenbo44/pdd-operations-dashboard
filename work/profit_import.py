@@ -51,6 +51,10 @@ def check_scope(mid, rows, lo, hi):
 
 
 def read_order_file(path):
+    return read_order_report(path)[0]
+
+
+def read_order_report(path):
     """Read one official CSV, optionally inside a ZIP. Never unpack to disk."""
     size_limit=128*1024*1024
     if path.stat().st_size>size_limit:raise ValueError('订单文件过大')
@@ -76,7 +80,10 @@ def read_order_file(path):
         if None in row or None in row.values():raise ValueError('订单报表行不完整')
         check_trade_date(row)
         result.append(row)
-    return result
+    # An authenticated zero-row file still has a real, independently
+    # checkable header. A missing column is never evidence of zero.
+    payment={'支付时间','用户实付金额(元)','平台优惠折扣(元)','商家实收金额(元)'}
+    return result,payment.issubset(header)
 
 def read(p):
  if p.suffix.lower()=='.csv':

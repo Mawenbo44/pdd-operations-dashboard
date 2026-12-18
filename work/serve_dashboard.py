@@ -69,6 +69,8 @@ def update(**values):
 
 def run_stage(args):
     command=[sys.executable,'-X','utf8',str(ROOT/'outputs/pdd-local.py'),*args]
+    if args==['order-discounts']:
+        command=[sys.executable,'-B','-X','utf8',str(ROOT/'work/collect_phase.py'),'--discounts-only']
     if args==['review-daily']:
         command=[sys.executable,'-B','-X','utf8',str(ROOT/'work/morning_review.py')]
     if os.name!='posix':
@@ -130,6 +132,22 @@ def needs_trade_refresh(folder,today):
         return True
 
 
+def needs_discount_refresh(folder):
+    """Continue only this bound shop's incomplete batch before generating the report."""
+    if not folder:return False
+    from contextlib import closing
+    from business_ledger import connect
+    root=Path(folder).resolve()
+    if not (root/'collection.db').is_file():return False
+    account=account_manager.get(root.name)
+    if account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=root:
+        raise ValueError('订单优惠补采店铺不符')
+    with closing(connect(root,True)) as db:
+        if not profit_store.has_table(db,'source_state'):return False
+        return bool(db.execute("""select 1 from source_state where mid=?
+            and source='order_discounts' and status='more'""",(int(account['mall']),)).fetchone())
+
+
 def needs_order_refresh(folder,today):
     """A repair should recover a missing export, but never repeat a verified one."""
     if not folder:return False
@@ -146,6 +164,10 @@ def needs_order_refresh(folder,today):
         db.execute('attach database ? as mainshop',((root/'pdd.db').as_uri()+'?mode=ro',))
         db.execute('begin')
         tables={x[0] for x in db.execute("select name from main.sqlite_master where type='table'")}
+        if 'source_state' in tables:
+            request=db.execute("select stamp from source_state where mid=? and source='order_request'",(mid,)).fetchone()
+            if request and dt.datetime.now(ledger.TZ)<ledger.next_request(request[0],ledger.ORDER_EXPORT_INTERVAL):
+                return False
         if not {'source_days','parts'}<=tables:return True
         verified=ledger.verified_days(db,mid,'orders')
         if any((verified.get(d) or '')[:10]<=d for d in days):return True
@@ -157,6 +179,8 @@ def needs_order_refresh(folder,today):
         bounds=(mid,days[0],days[-1])
         active={d for d, in db.execute('''select day from parts where mid=? and day between ? and ?
             union select day from mainshop.p_sale where mid=? and day between ? and ?''',bounds+bounds)}
+        from payment_evidence import missing_export
+        if missing_export(db,mid,days,tables):return True
         if not active:return False
         parts=db.execute('select * from parts where mid=? and day between ? and ?',bounds)
         confirmed,_=ledger.reconcile_sales(db,mid,((r['sn'],r) for r in parts),active,attached=True)
@@ -216,6 +240,8 @@ def _run_stages(full,only_today,folder,mode,job,journal):
                 result='未完整'
                 failed.append(label)
         if job:journal(job_history.finish,job,n,result)
+        if args==['phase-data'] and needs_discount_refresh(folder):
+            queue.insert(n,('逐单核对店铺优惠',['order-discounts']))
     if pending_trade is not None:
         # The trade list can legitimately lack zero values. Verify it after
         # the same shop's official order, refund, traffic and statement imports.

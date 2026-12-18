@@ -26,6 +26,17 @@ DAILY+='待分配退券涉及笔数 资金日退券中整单退券¥ 消费者�
 REFUND_KEYS+='unallocatedCouponCases orderCouponCash experienceFee subsidy receivableRefund'.split()
 DAILY+='支付核验状态 明细支付单数 支付单数差额 日报支付额¥ 按支付时间订单合计¥ 支付金额差额¥ 商家营销优惠¥ 核对后差额¥'.split()
 PAYMENT_KEYS='status paidOrders orderDelta reportedAmount paidAmount amountDelta marketingDiscount remainingDelta'.split()
+DAILY+='支付商品总价¥ 支付邮费¥ 满件折扣¥ 满减¥ 同日成团支付额¥ 后续成团支付额¥ 未成团退款支付额¥ 当日付款成交实收¥ 以前付款成交实收¥'.split()
+PAYMENT_KEYS+='goodsTotal freight multiDiscount thresholdDiscount sameDayAmount laterDealsAmount noDealRefundAmount sameDayIncome priorPaidAmount'.split()
+DAILY+='总营销花费¥ 其中结算券花费¥ 平台补贴退回¥ 应收冲减核对时点 对账规则 处理类别 核对事项'.split()
+
+
+def checks(day,catalog):
+    stops=(day.get('accounting') or {}).get('stops',[])
+    kinds=[catalog.get('kinds',{}).get(s['kind'],'') for s in stops]
+    return [day.get('marketingSpend'),day.get('settlementCoupons'),
+            day.get('subsidyReturn'),day.get('receivableAsOf'),catalog.get('version'),
+            '、'.join(dict.fromkeys(kinds)), '。'.join(s['reason'] for s in stops)]
 
 
 def cell(key,v):
@@ -63,6 +74,14 @@ def package(summary,tables):
               '整单退券已包含在资金日退券中，未分配到具体售后时，单笔退券留空，订单毛利仅扣一次。消费者体验提升计划作为支出，平台补贴汇入按到账日冲抵其他净扣，不重复计入订单实收。\n'
               '商品毛利按成交日归集，等于订单实收减商品成本、关联扣账、退券和售后净成本。售后净成本含同单补偿与额外成本，减去回收价值。商品毛利未分摊申诉补回、店铺公共费用或推广费。\n'
               '回款账龄仅供核对，不等同于平台待结算金额。未核算的经营利润留空。\n')
+        policy=summary.get('accountingRules') or {}
+        if policy:
+            note+='对账规则 '+policy['version']+'（北京时间）\n'
+            note+=''.join('· '+v['label']+'　'+v['basis']+'\n' for v in policy['domains'].values())
+            note+=('同日成团、后续成团和未成团退款按支付日核对。当日付款和以前付款的成交实收按成团日核对。'
+                   '总营销花费等于推广消耗加结算券花费。结算券按结算日展示，利润只扣推广消耗。'
+                   '平台补贴退回列为正数，已计入其他经营净扣。'
+                   '应收冲减核对时点标记上次有效账单的观察时间，不代表该日已结清。\n')
         if 'refundstages' in tables or 'refundlinks' in tables:
             note+=('退款分类与订单关联按退款成功日归集，履约阶段以退款成功时的发货和确认收货记录为准。'
                    '同一订单截至该笔退款成功时，累计已核退款本金等于买家实付算全额，低于实付算部分。'
@@ -88,7 +107,7 @@ def package(summary,tables):
                 day=dict(day,profit=None,gaps=[day['profitPendingReason']])
             state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
-                         +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS])
+                         +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS]+checks(day,policy))
         write_csv(archive,'01 经营日报',DAILY,daily)
         for i,(key,label) in enumerate(BASE_SHEETS,2):
             if key in ('ordercoupons','payments') and key not in tables:continue

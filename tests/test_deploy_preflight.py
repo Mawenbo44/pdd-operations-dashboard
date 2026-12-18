@@ -196,7 +196,7 @@ class Preflight(unittest.TestCase):
     def test_cli_uses_candidate_modules_even_with_incompatible_installed_code(self):
         candidate = self.base / 'new'
         (candidate / 'work').mkdir(parents=True)
-        for name in ('shop_backup', 'profit_store', 'account_manager', 'business_ledger', 'source_identity'):
+        for name in ('shop_backup', 'profit_store', 'account_manager', 'business_ledger', 'cash_rules', 'source_identity'):
             shutil.copyfile(ROOT / 'work' / (name + '.py'), candidate / 'work' / (name + '.py'))
         (self.app / 'work/shop_backup.py').write_text('raise AssertionError("old")')
         # Exercise the command entry point in a fresh interpreter without opening a socket.

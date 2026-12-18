@@ -184,6 +184,14 @@ def source_health(folder,mid,summary,now=None):
                 if source['status']=='ok':result='已取近期明细，空值保留'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
     window=sources.get('order_window')
+    discounts=sources.get('order_discounts')
+    pending=[n for r in days if type(n:=(r.get('payment') or {}).get('discountPending')) is int and n>0]
+    if discounts or pending:
+        remaining=sum(pending)
+        summary['discountProgress']=dict(days=len(pending),remaining=remaining)
+        seen=discounts['stamp'][:19].replace('T',' ') if discounts else None
+        note=f'{len(pending)} 天共 {remaining} 笔优惠待补采' if pending else '当前无待补采优惠'
+        rows.append(['订单优惠来源',None,None,None,seen,note])
     export=sources.get('order_export')
     if export and export['status']=='error':
         rows.append(['官方订单导出',None,None,None,export['stamp'][:19].replace('T',' '),export['msg']])

@@ -200,6 +200,12 @@ def build(days, tables, *, today, conflicts=()):
     last_gap = ''
     # No verified zero through yesterday if an intervening date is absent.
     cursor = dt.date.fromisoformat(today)
+    prior = cursor-dt.timedelta(days=1)
+    snapshot = next((r.get('cashCheckAsOf') for r in days if r['day']==str(prior)),None)
+    from business_ledger import observed_stamp
+    if (observed_stamp(snapshot) or '')[:10]==str(prior) and not available[str(prior)].get('bills'):
+        cursor=prior
+    cutoff=str(cursor)
     start = min(available, default=today)
     while str(cursor) > start:
         cursor -= dt.timedelta(days=1)
@@ -239,6 +245,10 @@ def build(days, tables, *, today, conflicts=()):
         day = min(r[0] for r in orders) if orders else min(
             [r[0] for r in cases] + [r[0] for r, _ in entries])
         out.append(_compare(sn, day, orders[0] if len(orders) == 1 else None, cases, entries,
-                            vouchers[sn], counts, proof, last_gap, today, sn in conflicts, open_reasons.get(sn)))
+                            vouchers[sn], counts, proof, last_gap, cutoff, sn in conflicts, open_reasons.get(sn)))
+        if cutoff!=today:
+            through=prior-dt.timedelta(days=1)
+            message=out[-1][-1].replace('截至昨日',f'截至 {through}')
+            out[-1][-1]=message+f'。{cutoff} 账单待日终核实'
     out.sort(key=lambda r: (r[0], r[1]))
     return dict(title='逐单对账', fields=FIELDS.copy(), rows=out)

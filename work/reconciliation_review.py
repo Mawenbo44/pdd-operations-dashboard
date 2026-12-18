@@ -4,7 +4,7 @@ from contextlib import closing
 import datetime as dt
 from pathlib import Path
 
-from receivable_check import OPEN_PAID,OPEN_RETURN
+from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL
 from business_ledger import connect
 from profit_import import NO_DEAL_REFUND
 
@@ -116,7 +116,7 @@ def details(days,tables,today,products):
                     '等待日报更新并补采含支付时间的订单报表。')
         elif p.get('marketingDiscount') and p.get('remainingDelta')==0:
             add(d,'支付','已解释',f"日报 {money(p['reportedAmount'])}，减商家营销优惠 {money(p['marketingDiscount'])}，"
-                f"等于订单实收 {money(p['paidAmount'])}。",'核对后差额 ¥0.00','按商家实收核算，优惠不重复扣除。')
+                f"等于支付明细 {money(p['paidAmount'])}。成交日实收 {money(day.get('income'))}。",'核对后差额 ¥0.00','按商家实收核算，优惠不重复扣除。')
         elif any(p.get(k) for k in ('priorPaid','laterDeals','noDealRefunds')):
             add(d,'支付','已解释',f"当日支付后续成团 {p['laterDeals']} 笔，未成交退款 {p['noDealRefunds']} 笔，"
                 f"此前支付当日成团 {p['priorPaid']} 笔。",f"支付 {p['paidOrders']} 笔，成交 {day['detailOrders']} 笔",
@@ -139,7 +139,9 @@ def details(days,tables,today,products):
                 f'其中资金退款本金 {money(principal)}，退券 {money(coupon)}。',
                 '原值含券 '+money(coupon),'只对这几笔拆分，退款按本金核算，退券在资金日单列一次。')
         if day.get('receivableRefund'):
-            add(d,'退款','已解释','已发货未回款的部分退款，按退款成功日冲减应收，实际资金流水单独核对。',
+            cutoff=day.get('receivableAsOf')
+            note=f"已核至 {cutoff[:16].replace('T',' ')}，等待新账单。" if cutoff else ''
+            add(d,'退款','已解释','已发货未回款的部分退款，按退款成功日冲减应收，实际资金流水单独核对。'+note,
                 '冲减应收 '+money(day['receivableRefund']),'资金结算后核销，不重复扣减。')
         if not a.get('debits') or not a.get('refunds') or a.get('unmatchedRefundPosting'):
             missing=[r for r in group if r[6] is None]
@@ -155,10 +157,10 @@ def details(days,tables,today,products):
                 '按原订单查成功售后、回款、退款和退券。未核部分不当零，也不按成功金额推定扣款。')
         ambiguous=sum(r[6] is not None and not r[20] for r in group)
         if ambiguous:
-            add(d,'退款','待核','同单退款总额可核，扣款编号无法唯一分配到每笔售后。',f'{ambiguous} 笔',
+            add(d,'退款','按单已核' if a.get('debits') and a.get('refunds') else '待核','同单退款总额可核，扣款编号无法唯一分配到每笔售后。',f'{ambiguous} 笔',
                 '按订单核对总额，保留逐笔待分配状态。')
         if vouchers[d]:
-            add(d,'退券','待核','同一订单存在多笔退款，退券只能核准到原单。',
+            add(d,'退券','按单已核' if a.get('debits') and a.get('bills') else '待核','同一订单存在多笔退款，退券只能核准到原单。',
                 f"按单已核 {money(sum(r[2] for r in vouchers[d]))}",'保留订单级退券，避免逐笔重复扣减。')
         for t in day.get('refundTiming') or []:
             # A movement is present on both dates. List it once, on its cash date.
@@ -166,9 +168,17 @@ def details(days,tables,today,products):
             add(d,'跨日扣款','已解释',f"{t['completed']} 售后成功，{d} 资金扣回。",
                 f"本金 {money(t['principal'])}，退券 {money(t['coupon'])}",'核算按各自业务日归属，无需补扣。')
         if unknown[d]:
-            kind='服务消费' if all(r[5]=='服务消费' for r in unknown[d]) else '未分类流水'
-            add(d,'费用','待核',f'账单有 {len(unknown[d])} 笔{kind}，缺少用途依据。',
-                money(sum(r[4] for r in unknown[d])),'对照平台服务订单或发票确认用途后归类。')
+            groups=defaultdict(list)
+            for row in unknown[d]:
+                direction=('金额不完整' if type(row[4]) is not int or not row[4]
+                           else '收入' if row[4]>0 else '支出')
+                issue=row[9] if len(row)>9 and row[9] else '未分类流水'
+                groups[direction,issue].append(row[4])
+            for (direction,issue),values in groups.items():
+                amount=sum(values) if all(type(v) is int for v in values) else None
+                action=('对照平台服务订单或发票确认用途后归类。' if '服务消费' in issue
+                        else '按账务类型、项目、描述和收支方向逐笔复核，暂不计入利润。')
+                add(d,'费用','待核',f'账单有 {len(values)} 笔{direction}，{issue}。',money(amount),action)
         if day.get('adDelta') is None and AD_REVIEW_PENDING in (day.get('adStatus') or ''):
             add(d,'推广','待核',AD_REVIEW_PENDING+'。','等待复核','等待当日定时复核，暂不重复申请报表。')
         elif not a.get('ads') and day.get('adDelta') is None:
@@ -195,6 +205,10 @@ def details(days,tables,today,products):
         if reason in (OPEN_PAID,OPEN_RETURN):
             add(d,'回款','待结算',f'{state}。{reason}。',f'{len(group)} 笔，已见回款 '+money(sum(r[3] for r in group)),
                 '日终账单生成后核实，当前金额不计为已结算。')
+            continue
+        if reason in (OPEN_PARTIAL,'已冲减应收，等待资金结算') and age<15 and all(r[8]=='一致' for r in group):
+            add(d,'回款','待结算',f'{state}。{reason}。',f'{len(group)} 笔',
+                '核对日终账单和剩余回款，冲减应收不等于已经扣账。')
             continue
         value='金额待核'
         if not reason.startswith('回款凭据待核') and all(type(r[2]) is int for r in group):

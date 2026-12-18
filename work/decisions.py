@@ -9,6 +9,7 @@ import sqlite3
 
 from business_ledger import TZ
 from profit_calc import yuan
+from reconciliation_rules import profit_pending_reason
 
 DAY = dt.timedelta(days=1)
 # name, destination, source definition, fallback action, follow-up
@@ -119,26 +120,6 @@ def verified_payment(day):
             and not any(p.get(k) for k in ('pending','other','missingPayment'))
             and day.get('reportedOrders')==p['sameDay']+p['laterDeals']+p['noDealRefunds']
             and day.get('detailOrders')==p['sameDay']+p['priorPaid'])
-
-
-def profit_pending_reason(row, today):
-    """Return the shared reason a shop-day cannot certify operating profit."""
-    if not row:return '日期未覆盖'
-    if row['day']>=today:return '当日未结'
-    if row.get('profitConfirmed') is False:return row.get('profitPendingReason') or '利润待核'
-    if row.get('gaps'):return '、'.join(row['gaps'])
-    available=row.get('available',{})
-    if (available.get('dealConflict') or not available.get('trade') or not available.get('orders')
-            or row.get('reportedOrders')!=row.get('orders') or row.get('gmv') is None
-            or (not available.get('dealEvidence') and row.get('detailOrders',row.get('orders'))!=row.get('orders'))):
-        return '交易与订单待核'
-    if not available.get('ads'):
-        return row.get('adStatus') or '推广账户与分天报表待核'
-    if not all(available.get(k) for k in ('refunds','debits','bills')):
-        return '退款与资金待核'
-    if row.get('estimated') or row.get('incomeEstimated'):return '仅有预估数据'
-    if type(row.get('profit')) is not int:return '利润待核'
-    return None
 
 
 def analyze(info,tables,items,stock,window=None):

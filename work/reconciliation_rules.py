@@ -1,0 +1,165 @@
+"""One release decision per shop and Beijing business day. All values are integer fen."""
+from payment_reconciliation import matches
+
+VERSION='pdd-daily-v2'
+
+# The labels, routes and explanations are shared by the workbench and archive.
+_DOMAINS={
+    'payment':('支付','sales','payments','按支付日核对买家实付和平台优惠。商家营销优惠逐单核对，支付差额不计入利润。'),
+    'deal':('成交','funds','orderchecks','按成团日计算商家实收。跨日成团归成交日，未成团退款不计收入或售后损失。'),
+    'refund':('退款','returns','exceptions','按退款成功日扣本金。符合条件的部分退款先冲减应收，实际扣款后不重复扣减。'),
+    'cash':('资金','funds','cash','回款和充值不增加利润。退券、补偿和服务费按入账日计算，申诉补回及独立补贴按方向冲抵。'),
+    'ads':('推广','ads','ads','按消耗日核对已结推广账户与官方分天花费。充值和结算券不重复算作推广花费。'),
+    'cost':('商品成本','profit','costGaps','按成交日、规格和件数匹配生效成本。缺少成本不按零元计算。'),
+    'care':('售后成本','returns','care','按确认的实际回收价值和额外支出核算。未发货全退需有履约凭据才免成本。'),
+    'profit':('经营利润','health','reconciliation','订单实收减商品成本、退款本金、推广消耗、平台净费用和其他经营净扣款。逐店逐日核对到分。'),
+}
+_KINDS={'collect':'同步补采','owner':'需商家补充','platform':'等待平台结算','conflict':'凭据不一致'}
+
+
+def catalog():
+    return dict(version=VERSION,kinds=dict(_KINDS),domains={
+        key:dict(label=name,page=page,tab=tab,basis=basis)
+        for key,(name,page,tab,basis) in _DOMAINS.items()})
+
+
+def profit_pending_reason(row, today):
+    """Return the shared reason a shop-day cannot certify operating profit."""
+    if not row:return '日期未覆盖'
+    if row['day']>=today:return '当日未结'
+    if row.get('profitConfirmed') is False:return row.get('profitPendingReason') or '利润待核'
+    if row.get('gaps'):return '、'.join(row['gaps'])
+    available=row.get('available',{})
+    if (available.get('dealConflict') or not available.get('trade') or not available.get('orders')
+            or row.get('reportedOrders')!=row.get('orders') or row.get('gmv') is None
+            or (not available.get('dealEvidence') and row.get('detailOrders',row.get('orders'))!=row.get('orders'))):
+        return '交易与订单待核'
+    if not available.get('ads'):
+        return row.get('adStatus') or '推广账户与分天报表待核'
+    if not all(available.get(k) for k in ('refunds','debits','bills')):
+        return '退款与资金待核'
+    if row.get('estimated') or row.get('incomeEstimated'):return '仅有预估数据'
+    if type(row.get('profit')) is not int:return '利润待核'
+    return None
+
+
+def _paid(row,p):
+    """Use the original validator again on the final representation, after all joins."""
+    paid=row['gmv']
+    count=row['reportedOrders']
+    net=p.get('paidAmount')
+    if (any(type(v) is not int for v in (paid,count,net,p.get('amountDelta'),p.get('orderDelta')))
+            or p.get('reportedAmount')!=paid or p.get('reportedOrders')!=count
+            or p['amountDelta']!=net-paid or p['orderDelta']!=0):
+        return False
+    receipt=dict(p,dealOrders=row['detailOrders'],dealIncome=row['income'],paymentVerified=True,dealVerified=True)
+    for field in ('pending','other','missingPayment'):
+        receipt.setdefault(field,0)
+    if 'remainingDelta' in p or p.get('marketingDiscount') or p['amountDelta']:
+        if type(p.get('remainingDelta')) is not int or p['remainingDelta']!=0:return False
+    if p.get('marketingDiscount') or p['amountDelta']:
+        receipt['receiptCandidate']=paid
+    return matches(receipt,count,paid,row['detailOrders'],row['income'])
+
+
+def _check(row):
+    """No daily or multi-store aggregate can clear a one-fen disagreement."""
+    p=row.get('payment') or {}
+    if ((row['available'].get('paymentProof') or p.get('verified') or p.get('checked')) and
+            (not row['available'].get('paymentProof') or not _paid(row,p))):
+        return 'payment','支付日分流金额、营销优惠或成交日实收不一致'
+    if (any(type(row.get(k)) is not int or row[k]<0 for k in ('spend','adAccount','adReport','adDelta'))
+            or row['adDelta']!=0 or not row['spend']==row['adAccount']==row['adReport']):
+        return 'ads','利润扣除的推广消耗与已结账户、分天报表不一致'
+    if (any(type(row.get(k)) is not int or row[k]<0 for k in ('refund','debited','receivableRefund','reportedRefund'))
+            or not row['refund']==row['reportedRefund']==row['debited']+row['receivableRefund']):
+        return 'refund','核算退款与日报、已扣本金及冲减应收不一致'
+    parts=('otherGross','extra','recovery','cashback','subsidy')
+    if (any(type(row.get(k)) is not int for k in parts)
+            or row['otherGross']+row['extra']-row['recovery']-row['cashback']-row['subsidy']!=row['other']):
+        return 'cash','其他净扣款与经营扣款、售后成本及补回金额不一致'
+    legs=('income','cost','refund','spend','fee','other')
+    if (any(type(row.get(k)) is not int for k in legs) or min(row['income'],row['cost'])<0
+            or row['income']-sum(row[k] for k in legs[1:])!=row['profit']):
+        return 'profit','利润与六项收支合计不符'
+    return None
+
+
+def _stops(row,reason):
+    a=row.get('available') or {}
+    p=row.get('payment') or {}
+    grouped={}
+    def add(domain,kind,text):
+        notes=grouped.setdefault((domain,kind),[])
+        if text and text not in notes:notes.append(text)
+    if not a.get('trade'):
+        add('payment','collect','平台交易日报尚未完整核实')
+    elif not p.get('verified') and (p.get('checked') or p.get('orderDelta') or p.get('amountDelta')
+                                    or '支付与成交凭据待核' in row.get('gaps',())):
+        if p.get('verification')=='platform':mode='platform'
+        elif p.get('verification')=='conflict':mode='conflict'
+        elif p.get('verification') in ('missing','discount_pending'):mode='collect'
+        elif p.get('pending'):mode='platform'
+        elif p.get('discountPending') or not p.get('checked') or p.get('missingPayment'):mode='collect'
+        else:mode='conflict'
+        add('payment',mode,p.get('reason') or '支付与成交凭据待核')
+    if a.get('dealConflict'):
+        add('deal','conflict','成交明细与实收账本不一致')
+    elif not a.get('orders') and not any(k[0]=='payment' for k in grouped):
+        add('deal','collect','缺少可核对的完整成交明细')
+    if a.get('unmatchedRefundPosting'):
+        add('refund','conflict','资金扣账与原单退款未对应')
+    elif not a.get('refunds') or not a.get('debits'):
+        add('refund','collect','退款日报、成功售后或本金扣账未核齐')
+    if not a.get('bills'):add('cash','collect','资金账单缺少整日凭据')
+    issues=row.get('cashIssues') or {}
+    if issues:
+        from cash_rules import SERVICE,UNKNOWN,DIRECTION,AMOUNT,AMBIGUOUS
+        labels={r.code:r.issue for r in (SERVICE,UNKNOWN,DIRECTION,AMOUNT,AMBIGUOUS)}
+        for code,count in sorted(issues.items()):
+            kind='owner' if code==SERVICE.code else 'conflict'
+            add('cash',kind,f'{count} 笔{labels.get(code,UNKNOWN.issue)}')
+    if not a.get('ads'):
+        note=row.get('adStatus') or '推广账户或分天花费待补采'
+        if row.get('adDelta') not in (None,0) or '未分类' in note or '修订' in note:mode='conflict'
+        elif '复核' in note or '未结' in note:mode='platform'
+        else:mode='collect'
+        add('ads',mode,note)
+    for gap in row.get('gaps',()):
+        if '回收价值' in gap or '额外成本' in gap:add('care','owner',gap)
+        elif gap.endswith('件缺成本') or 'SKU 成本' in gap:add('cost','owner',gap)
+        elif '资金流水有待分类' in gap and not issues:add('cash','conflict',gap)
+        elif '增量与资金流水' in gap or '净费用' in gap:add('cash','conflict',gap)
+        elif '退款' in gap or '售后' in gap:
+            if '缺' in gap or '待补' in gap or '未见' in gap:kind='collect'
+            elif '不符' in gap or '不一致' in gap or '冲突' in gap:kind='conflict'
+            else:kind='collect'
+            add('refund',kind,gap)
+        elif '履约' in gap or '发货' in gap or '多商品' in gap:add('deal','conflict',gap)
+        elif '六项' in gap or '利润分项' in gap:add('profit','conflict',gap)
+    if not grouped:add('profit','collect',reason)
+    return [dict(domain=d,kind=k,reason='。'.join(v)) for (d,k),v in grouped.items()]
+
+
+def certify(row,today):
+    """Seal the display, decision and export views on the same immutable inputs."""
+    reason=profit_pending_reason(row,today)
+    stops=[]
+    if reason is None:
+        failure=_check(row)
+        if failure:
+            domain,reason=failure
+            row.update(profit=None,beforeCost=None)
+            row['gaps']=[reason]
+            stops=[dict(domain=domain,kind='conflict',reason=reason)]
+    elif row['day']<today:
+        stops=_stops(row,reason)
+        if '支付与成交凭据待核' in reason:
+            precise=next((s['reason'] for s in stops if s['domain']=='payment'),None)
+            if precise:reason=reason.replace('支付与成交凭据待核',precise)
+    p=row.get('payment') or {}
+    basis=('discount' if p.get('marketingDiscount') else 'direct') if p.get('verified') else (
+        'legacy' if reason is None else 'unverified')
+    state='verified' if reason is None else 'open' if row['day']>=today else 'blocked'
+    row.update(profitConfirmed=reason is None,profitPendingReason=reason,
+               accounting=dict(state=state,paymentBasis=basis,stops=stops))

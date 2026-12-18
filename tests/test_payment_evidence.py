@@ -186,6 +186,19 @@ class PaymentEvidence(unittest.TestCase):
         self.assertTrue(a['verified'], a)
         self.assertTrue(b['verified'], b)
         self.assertEqual((a['paidOrders'], a['paidAmount'], a['dealOrders'], a['dealIncome']), (3, 2300, 1, 1300))
+        from payment_reconciliation import matches
+        import merchant_console
+        self.assertEqual((a['sameDayAmount'],a['laterDealsAmount'],a['noDealRefundAmount']),(1200,800,300))
+        self.assertEqual((a['sameDayIncome'],a['priorPaidAmount']),(1300,0))
+        self.assertEqual((b['sameDayIncome'],b['priorPaidAmount']),(0,800))
+        self.assertTrue(matches(a,3,2300,1,1300))
+        for key in ('sameDayAmount','laterDealsAmount','noDealRefundAmount','sameDayIncome','priorPaidAmount'):
+            self.assertFalse(matches(dict(a,**{key:a[key]+1}),3,2300,1,1300))
+        view=merchant_console.payment_view(a,[A,2300,3],(1,1300),
+            dict(paymentVerified=True,paymentProof=a,orders=1,income=1300))
+        self.assertEqual(view['remainingDelta'],0)
+        self.assertIn('同日成团 ¥12.00',view['reason'])
+        self.assertIn('同日付款 ¥13.00',view['reason'])
         self.assertEqual((a['sameDay'], a['laterDeals'], a['noDealRefunds']), (1, 1, 1))
         self.assertEqual((b['paidOrders'], b['paidAmount'], b['priorPaid'], b['dealIncome']), (0, 0, 1, 800))
         self.assertEqual((b['pending'], b['other'], b['missingPayment']), (0, 0, 0))

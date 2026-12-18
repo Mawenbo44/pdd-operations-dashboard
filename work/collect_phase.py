@@ -1,6 +1,7 @@
 """Collect supplementary sources for one bound shop under the gateway operation lock."""
 import datetime as dt
 import os
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def initialize(folder):
             module.init(db)
 
 
-def run():
+def run(*, discounts_only=False):
     from collect_details import CM,connect_shop,resolve_mall_id
     folder=Path(os.environ['PDD_ACCOUNT_DIR']).resolve()
     account=account_manager.get(folder.name)
@@ -39,7 +40,7 @@ def run():
     if (account['status']!='ready' or (account_manager.BASE/account['id']).resolve()!=folder
             or not mid or mid!=int(shop['mall_id']) or port!=int(shop['cdp_port'])):
         raise ValueError('绑定店铺身份不符')
-    initialize(folder)
+    if not discounts_only:initialize(folder)
     last=dt.datetime.now(ledger.TZ).date()
     first=last-dt.timedelta(days=89)
     try:
@@ -54,6 +55,13 @@ def run():
             ledger.mark(folder,mid,'login','error','登录店铺与绑定信息不一致，请在店铺管理中重新登录。')
             return 1
         ledger.mark(folder,mid,'login','ok','')
+        if discounts_only:
+            try:
+                discount_evidence.collect(folder,cdp,mid,port,limit=120,budget=540)
+            except Exception:
+                ledger.mark(folder,mid,'order_discounts','error','优惠查询中断，保留已核实记录。')
+                return 1
+            return 0
         for source,label,collect in (
             ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
             ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
@@ -77,8 +85,7 @@ def run():
                 ledger.mark(folder,mid,source,'error',label+'未采全，保留已有记录，下轮补采。')
         # Partial discount checks do not unlock a day. Retry only missing rows.
         try:
-            if discount_evidence.collect(folder,cdp,mid,port):
-                ledger.mark(folder,mid,'order_discounts','ok','已采集店铺优惠明细。')
+            discount_evidence.collect(folder,cdp,mid,port)
         except Exception:
             ledger.mark(folder,mid,'order_discounts','error','订单优惠明细待补，未核对的金额保留待核。')
         # Optional pricing evidence must never invalidate an accounting job.
@@ -110,4 +117,4 @@ def run():
 
 
 if __name__=='__main__':
-    raise SystemExit(run())
+    raise SystemExit(run(discounts_only=sys.argv[1:]==['--discounts-only']))

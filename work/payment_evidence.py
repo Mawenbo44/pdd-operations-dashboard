@@ -49,6 +49,9 @@ def init(db):
           mid integer not null,sn text not null,paid_at text,deal_at text,status text,
           buyer integer,platform integer,instant integer,income integer,shipped text,received text,
           checked text,primary key(mid,sn));
+        create table if not exists payment_terms(
+          mid integer not null,sn text not null,freight integer,discount integer,
+          checked text not null,primary key(mid,sn));
         create table if not exists payment_days(
           mid integer not null,day text not null,paid_n integer,deal_n integer,checked text,
           primary key(mid,day));
@@ -65,9 +68,32 @@ def prepare(mid, rows):
     return orders
 
 
-def conflicts(db, mid, orders):
+def price_terms(rows):
+    """Optional order components are independent of store-coupon attribution."""
+    terms={}
+    for row in rows:
+        if '邮费(元)' not in row and '店铺优惠折扣(元)' not in row:
+            continue
+        sn=row['订单号'].strip()
+        value=(_amount(row,'邮费'), _amount(row,'店铺优惠折扣'))
+        if sn in terms and terms[sn]!=value:
+            raise ValueError('同一订单的邮费或店铺优惠不一致')
+        terms[sn]=value
+    return terms
+
+
+def conflicts(db, mid, orders, terms=None):
     from import_conflicts import Conflict, PAYMENT_CONFLICT
     result = []
+    if terms:
+        for sn,shipping,discount in db.execute('select sn,freight,discount from payment_terms where mid=?',(mid,)):
+            if sn not in orders or sn not in terms:
+                continue
+            new=terms[sn]
+            if any(before is not None and after is not None and before!=after
+                   for before,after in zip((shipping,discount),new)):
+                dates={v[:10] for v in orders[sn][1:3] if v}
+                result.append(Conflict(sn,sn,dates,PAYMENT_CONFLICT,(shipping,discount),new))
     for old in db.execute("select * from payment_orders where mid=?", (mid,)):
         new = orders.get(old['sn'])
         if not new:
@@ -88,7 +114,7 @@ def conflicts(db, mid, orders):
     return result
 
 
-def write(db, mid, orders, days):
+def write(db, mid, orders, days, terms=None):
     checked = ledger.stamp()
     if any(d >= checked[:10] for d in days):
         raise ValueError('只接收完整自然日的支付报表')
@@ -96,8 +122,18 @@ def write(db, mid, orders, days):
     deals = Counter(row[2][:10] for row in orders.values() if row[2])
     db.executemany("insert or replace into payment_orders values(?,?,?,?,?,?,?,?,?,?,?,?)",
                    ((mid, *row, checked) for row in orders.values()))
+    if terms:
+        db.executemany("""insert into payment_terms values(?,?,?,?,?)
+           on conflict(mid,sn) do update set
+           freight=coalesce(excluded.freight,payment_terms.freight),
+           discount=coalesce(excluded.discount,payment_terms.discount),checked=excluded.checked""",
+           ((mid,sn,*terms[sn],checked) for sn in orders if sn in terms))
     db.executemany("insert or replace into payment_days values(?,?,?,?,?)",
                    ((mid, day, paid[day], deals[day], checked) for day in days))
+    # Keep the declared export scope independent of the order rows. Old
+    # fulfilment-only installations may have payment_orders without a single
+    # complete payment export. They must not masquerade as exported days.
+    ledger.record(db,mid,'payments',{day:paid[day] for day in days},observed_at=checked)
 
 
 def save(folder, mid, rows, lo, hi):
@@ -106,13 +142,15 @@ def save(folder, mid, rows, lo, hi):
     with closing(_open(folder)) as source:
         if shop(source) != mid:
             raise ValueError('支付报表店铺不符')
+    rows = list(rows)
     orders = prepare(mid, rows)
+    terms = price_terms(rows)
     with closing(ledger.connect(folder)) as db, db:
         init(db)
         db.execute('begin immediate')
-        if conflicts(db, mid, orders):
+        if conflicts(db, mid, orders, terms):
             raise ValueError('已记录的支付、成交或履约证据发生变化，保留旧记录')
-        write(db, mid, orders, days)
+        write(db, mid, orders, days, terms)
     return len(orders)
 
 
@@ -165,13 +203,18 @@ def _daily(db, mid, lo, hi, folder=None):
     return result
 
 
-def _closed_orders(db, mid):
+def _closed(day, checked, now):
+    seen=ledger.observed_stamp(checked)
+    return bool(seen and day<seen[:10] and seen<=now)
+
+
+def _closed_orders(db, mid, now):
     loaded = list(db.execute("select lo,hi from p_loaded where mid=? and kind='orders' and rows>=0", (mid,)))
-    return {d for d, in db.execute("""
-        select s.day from facts.source_days s where s.mid=? and s.source='orders'
-        and s.status='complete' and substr(s.stamp,1,10)>s.day
+    return {d for d,checked in db.execute("""
+        select s.day,s.stamp from facts.source_days s where s.mid=? and s.source='orders'
+        and s.status='complete'
         and s.n=(select count(*) from facts.parts p where p.mid=s.mid and p.day=s.day)""", (mid,))
-        if any(a and b and a <= d <= b for a, b in loaded)}
+        if _closed(d,checked,now) and any(a and b and a <= d <= b for a, b in loaded)}
 
 
 def _sales(db, mid, days, expected):
@@ -205,20 +248,63 @@ def _sum(current, value):
     return current + value if current is not None and type(value) is int else None
 
 
+def _term_conflicts(db,mid):
+    """Two orders with opposite one-fen errors cannot jointly prove a daily total."""
+    if (not db.execute("select 1 from facts.sqlite_master where name='payment_terms'").fetchone()
+            or not db.execute("select 1 from facts.payment_terms where mid=? limit 1",(mid,)).fetchone()):
+        return set()
+    rejected=set()
+    for paid,deal,total,freight,discount,income in db.execute("""
+        select o.paid_at,o.deal_at,p.total,t.freight,t.discount,o.income
+        from facts.payment_terms t join facts.payment_orders o using(mid,sn)
+        left join facts.parts p using(mid,sn)
+        where t.mid=? and o.deal_at is not null and t.freight is not null and t.discount is not null""",(mid,)):
+        if (not all(type(v) is int and v>=0 for v in (total,freight,discount,income))
+                or total+freight-discount!=income):
+            rejected.update(x[:10] for x in (paid,deal) if x)
+    return rejected
+
+
+def _cancel_conflicts(db,mid,cancelled):
+    """A cancelled payment used to explain a discount must be absent from revenue."""
+    if not cancelled:return set()
+    columns={r[1] for r in db.execute("pragma table_info(p_sale)")}
+    if not {'status','income','goods_id','sku','spec','qty'}<=columns:return {v[0] for v in cancelled.values()}
+    matched=Counter()
+    for sn,status,income,day,gid,sku,spec,qty,pgid,psku,pspec,pqty in db.execute("""
+            select s.sn,s.status,s.income,s.day,s.goods_id,s.sku,s.spec,s.qty,p.gid,p.sku,p.spec,p.qty
+            from p_sale s join facts.payment_orders o using(mid,sn)
+            left join facts.parts p using(mid,sn)
+            where s.mid=? and o.deal_at is null and o.paid_at is not null""",(mid,)):
+        if sn in cancelled:
+            same=(not day and str(gid)==str(pgid) and str(sku or '')==str(psku or '')
+                  and str(spec or '').strip()==str(pspec or '').strip() and qty==pqty)
+            matched[sn]+=1 if same and status==NO_DEAL_REFUND and income==cancelled[sn][1] else 2
+    return {day for sn,(day,_) in cancelled.items() if matched[sn]!=1}
+
+
 def _proof(db, mid, scope, folder):
+    from payment_reconciliation import FLOW_FIELDS
     days = {d: dict(paidOrders=0, paidAmount=0, dealOrders=0, dealIncome=0,
                     sameDay=0, laterDeals=0, priorPaid=0, noDealRefunds=0, pending=0,
                     other=0, missingPayment=0, checked=row['checked']) for d, row in scope.items()}
     lo, hi = min(days), max(days)
     reported = _daily(db, mid, lo, hi, folder)
-    closed = _closed_orders(db, mid)
+    now=ledger.stamp()
+    closed = _closed_orders(db, mid, now)
+    manifest={d:(state,n,stamp) for d,state,n,stamp in db.execute("""
+        select day,status,n,stamp from facts.source_days where mid=? and source='payments'""",(mid,))}
     expected, cross = {}, {}
     inconsistent = set()
     invalid_receipts = set()
+    term_conflicts=_term_conflicts(db,mid)
+    cancelled={}
+    flows = {d:Counter() for d in days}
     for row in db.execute("select * from facts.payment_orders where mid=?", (mid,)):
         pay = (row['paid_at'] or '')[:10]
         deal = (row['deal_at'] or '')[:10]
-        if deal and row['status'] in UNDATED:
+        if deal and (row['status'] in UNDATED or (pay and row['paid_at']>row['deal_at'])
+                     or type(row['income']) is not int or row['income']<0):
             # Legacy imports can contain a valid payment but an impossible deal.
             inconsistent.update((pay, deal))
         if deal and (pay in days or deal in days):
@@ -226,11 +312,14 @@ def _proof(db, mid, scope, folder):
         if pay in days:
             item = days[pay]
             item['paidOrders'] += 1
-            if (not row['sn'] or any(type(row[k]) is not int or row[k] < 0
-                                     for k in ('buyer', 'platform', 'income'))
-                    or row['buyer'] + row['platform'] != row['income']
-                    or not deal or row['paid_at'] > row['deal_at']):
-                invalid_receipts.add(pay)
+            if (not row['sn'] or any(type(row[k]) is not int or row[k]<0 for k in ('buyer','platform'))
+                    or (not deal and (row['shipped'] or row['received']))):
+                inconsistent.add(pay)
+            else:
+                key='noDealRefundAmount' if not deal else 'sameDayAmount' if deal==pay else 'laterDealsAmount'
+                flows[pay][key]+=row['buyer']+row['platform']
+                if deal and row['buyer']+row['platform']!=row['income']:
+                    invalid_receipts.add(pay)
             # The platform's payment amount includes platform coupons. Do not add instant
             # payment discounts, subtract successful refunds or substitute merchant receipts.
             item['paidAmount'] = _sum(_sum(item['paidAmount'], row['buyer']), row['platform'])
@@ -240,6 +329,7 @@ def _proof(db, mid, scope, folder):
                     cross[row['sn']] = pay
             elif row['status'] == NO_DEAL_REFUND:
                 item['noDealRefunds'] += 1
+                cancelled[row['sn']]=(pay,row['income'])
             elif row['status'] == '待成交':
                 item['pending'] += 1
             else:
@@ -250,21 +340,36 @@ def _proof(db, mid, scope, folder):
             item['dealIncome'] = _sum(item['dealIncome'], row['income'])
             if not pay:
                 item['missingPayment'] += 1
+            elif pay==deal and type(row['income']) is int:
+                flows[deal]['sameDayIncome']+=row['income']
             elif pay < deal:
                 item['priorPaid'] += 1
+                if type(row['income']) is int and row['income']>=0:
+                    flows[deal]['priorPaidAmount']+=row['income']
+                else:
+                    invalid_receipts.add(deal)
     invalid, unmatched = _sales(db, mid, days, expected)
     gaps = {cross[sn] for sn in unmatched if sn in cross}
+    cancellations=_cancel_conflicts(db,mid,cancelled)
     for d, item in days.items():
         issues = []
         n, amount = reported.get(d, (None, None))
+        coverage=(_closed(d,item['checked'],now) and
+                  (d not in manifest or manifest[d]==('complete',scope[d]['paid_n'],item['checked'])))
+        if not coverage:
+            issues.append('支付报表缺少日终后的有效核验时间')
         if None in (n, amount):
             issues.append('支付日报待核')
         elif n != item['paidOrders'] or scope[d]['paid_n'] != item['paidOrders']:
             issues.append('支付订单数不符')
         elif amount != item['paidAmount']:
             issues.append('支付金额不符')
+        if d in term_conflicts:
+            issues.append('商品总价、邮费、店铺优惠与订单实收不符')
+        if d in cancellations and issues==['支付金额不符']:
+            issues.append('未成交退款与原订单报表不符')
         item['paymentVerified'] = not issues
-        item['dealVerified'] = (d in closed and d not in invalid and d not in inconsistent
+        item['dealVerified'] = (coverage and d in closed and d not in invalid and d not in inconsistent
                                 and scope[d]['deal_n'] == item['dealOrders']
                                 and item['dealIncome'] is not None)
         if d in inconsistent:
@@ -284,10 +389,16 @@ def _proof(db, mid, scope, folder):
         # This is only a candidate. A second, independent order feed is
         # mandatory for using receipts when the platform metric differs.
         if (issues == ['支付金额不符'] and d not in invalid_receipts
-                and item['sameDay'] == n == item['dealOrders'] and n > 0
-                and item['dealIncome'] == item['paidAmount'] < amount):
+                and n>0 and item['paidAmount'] is not None and item['paidAmount']<amount
+                and item['dealIncome']==flows[d]['sameDayAmount']+flows[d]['priorPaidAmount']):
             item['receiptCandidate'] = amount
+        if not issues or 'receiptCandidate' in item:
+            for key in FLOW_FIELDS:
+                item[key]=flows[d][key]
         item['verified'] = not issues
+        item['verification']=('verified' if not issues else
+            'missing' if not coverage or d not in closed or None in (n,amount) or item['missingPayment'] else
+            'platform' if item['pending'] and not item['other'] and item['paymentVerified'] else 'conflict')
         item['reason'] = '；'.join(issues) or '支付日报、逐单成交与跨日分流已核实'
     return days
 
@@ -308,3 +419,39 @@ def read(folder, mid):
             return {}
         scope = {row['day']: row for row in db.execute("select * from facts.payment_days where mid=?", (mid,))}
         return _proof(db, mid, scope, folder) if scope else {}
+
+
+def missing_export(db,mid,days,tables):
+    """Cheap local repair preflight. A coupon difference needs detail, not a new CSV."""
+    if not {'payment_days','payment_orders'}<=tables:
+        if 'payment_orders' in tables or 'payment_days' in tables:return True
+        if 'source_state' in tables and db.execute("""select 1 from source_state where mid=?
+                and source='payment_export'""",(mid,)).fetchone():return True
+        # Pre-payment installations may not have the daily source at all.
+        columns={r[1] for r in db.execute('pragma mainshop.table_info(detail_daily)')}
+        return {'state_date','payload','mall_id'}<=columns and bool(db.execute(
+            'select 1 from mainshop.detail_daily where mall_id=? and state_date between ? and ?',
+            (mid,days[0],days[-1])).fetchone())
+    now=ledger.stamp()
+    records={d:(n,m) for d,n,m,t in db.execute("""select day,paid_n,deal_n,checked from payment_days
+        where mid=? and day between ? and ?""",(mid,days[0],days[-1]))
+        if _closed(d,t,now)}
+    if len(records)!=len(days):return True
+    if 'source_days' in tables and db.execute("""select 1 from source_days s join payment_days p using(mid,day)
+            where s.mid=? and s.source='payments' and s.day between ? and ?
+            and (s.status is not 'complete' or s.n is not p.paid_n or s.stamp is not p.checked) limit 1""",
+            (mid,days[0],days[-1])).fetchone():return True
+    paid,deals=Counter(),Counter()
+    for p,d,status,buyer,coupon in db.execute("""select substr(paid_at,1,10),substr(deal_at,1,10),
+            status,buyer,platform from payment_orders where mid=?""",(mid,)):
+        if p in records:
+            if (buyer is None or coupon is None or (not d and status!=NO_DEAL_REFUND)):return True
+            paid[p]+=1
+        if d in records:
+            if not p or p>d:return True
+            deals[d]+=1
+    if any(records[d]!=(paid[d],deals[d]) for d in days):return True
+    return bool(db.execute("""select 1 from parts p left join payment_orders o using(mid,sn)
+        where p.mid=? and p.day between ? and ? and (o.sn is null or p.day is not substr(o.deal_at,1,10)
+            or o.income is not p.received or o.buyer is not p.paid or o.platform is not p.platform) limit 1""",
+        (mid,days[0],days[-1])).fetchone())

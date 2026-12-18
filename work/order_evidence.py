@@ -27,7 +27,7 @@ def init(db):
 
 
 def money(row,field):
-    value=str(row.get(field) or '').strip()
+    value=str(row[field]).strip() if row.get(field) is not None else ''
     return cash(value) if value and value not in ('-','--') else None
 
 

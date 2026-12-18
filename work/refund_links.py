@@ -142,7 +142,7 @@ def reconcile(cases,bills,verified):
     is possible even when the case itself reports zero returned coupons.
     """
     from business_ledger import is_shipping_compensation
-    from marketing_subsidies import coupon_kind
+    from cash_rules import coupon_kind, classify, PRINCIPAL
     orders=defaultdict(list)
     debits=defaultdict(list)
     coupons=defaultdict(list)
@@ -176,7 +176,8 @@ def reconcile(cases,bills,verified):
             reject('扣账编号缺失或重复')
             continue
         if (any(type(b['amount']) is not int or b['amount']>=0 for b in rows+vouchers)
-                or any(b['detail']!='退款' for b in rows)
+                or any(b['detail']!='退款' or classify(b['sn'],b['amount'],b['kind'],b['detail'],
+                          b['description'] if 'description' in b.keys() else '')!=PRINCIPAL for b in rows)
                 or any(not coupon_kind(b['amount'],b['kind'],b['detail'],
                                        b['description'] if 'description' in b.keys() else None)
                        for b in vouchers)):
@@ -263,7 +264,21 @@ def successful_claims(source, mid, *, attached=False):
         f"select ref,sn,day,cents,kind from {schema}.p_ref where mid=? and status='退款成功'",(mid,))}
 
 
-def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, claims):
+def accrual_cutoff(observations,today,conflicts):
+    """An open cash snapshot does not become a closed day at midnight.
+
+    Only carry the previous observation for already closed refund days. No
+    extra coverage is granted to yesterday, or across a missing calendar day.
+    """
+    from datetime import date,timedelta
+    prior=str(date.fromisoformat(today)-timedelta(days=1))
+    seen=observations.get(prior)
+    if seen and seen[:10]==prior and prior not in conflicts:
+        return seen
+    return None
+
+
+def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, claims, *, as_of=None):
     """A completed partial refund reduces an open receivable, never creates a cash posting.
 
     Require a unique successful case, shipped unreceived sale, original payment,
@@ -304,7 +319,15 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
             continue
         try:start=date.fromisoformat(sold)
         except ValueError:continue
-        n=(date.fromisoformat(today)-start).days
+        end=date.fromisoformat(today)
+        if as_of:
+            from business_ledger import observed_stamp
+            prior=str(end-timedelta(days=1))
+            if (not observed_stamp(as_of) or as_of[:10]!=prior or day>=prior
+                    or not observed_stamp(checked) or checked[:10]!=prior):
+                continue
+            end-=timedelta(days=1)
+        n=(end-start).days
         if 0<n<=90 and all(str(start+timedelta(days=i)) in settled for i in range(n)):
             result[r['ref']]=(sn,day,value)
     return result
