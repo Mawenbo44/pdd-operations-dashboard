@@ -744,6 +744,43 @@ class DeskBrowser(unittest.TestCase):
         p.locator('#results .empty').filter(has_text='售后明细与汇总版本不同').wait_for()
         self.assertEqual(summary.count(),0)
 
+    def test_confirmed_profit_subtotal_excludes_estimates_and_unverified_days(self):
+        p=self.page
+        p.set_viewport_size({'width':390,'height':850})
+        today=dt.datetime.now(ledger.TZ).date()
+        start,blocked,now=[str(today-dt.timedelta(days=n)) for n in (2,1,0)]
+        self.days=[dict(day=start,profit=0,cost=100,income=100,otherGross=33,profitConfirmed=True,gaps=[]),
+                   dict(day=blocked,profit=99999,cost=None,income=500,otherGross=200,profitConfirmed=False,
+                        gaps=['SKU 成本或件数待核','退款扣账待核','增量与资金流水不一致']),
+                   dict(day=now,profit=777,profitConfirmed=False,estimated=True,gaps=[])]
+        self.open(f'page=profit&tab=profits&shop={self.a}&from={start}&to={now}')
+        card=p.locator('[data-metric=profit]').first
+        review=p.locator('#profitReview')
+        self.assertIn('已确认利润小计',card.inner_text())
+        self.assertEqual(card.locator('strong').inner_text(),'¥0.00')
+        self.assertIn('已核 1/2 天',card.inner_text())
+        self.assertNotIn('较上期',card.inner_text())
+        self.assertIn('今天尚未结账',review.inner_text())
+        self.assertIn('待核原因',review.inner_text())
+        self.assertIn(blocked[5:],p.locator('#info').inner_text())
+        self.assertIn('SKU 成本或件数待核',p.locator('#info').inner_text())
+        p.locator('#seeProfitGaps').click()
+        self.assertIn('待核算',p.locator('[data-metric=cost]').first.inner_text())
+        for name,tab in [('核对成本','costGaps'),('查退款','exceptions'),('核对流水','cash')]:
+            link=review.locator('a').filter(has_text=name).get_attribute('href')
+            for part in ('tab='+tab,'shop='+self.a,'from='+blocked,'to='+blocked):
+                self.assertIn(part,link)
+        panel=p.locator('.panel').filter(has_text='利润拆解 · 仅已核部分').first
+        panel.locator('summary').click()
+        self.assertIn('¥0.33',panel.inner_text())
+        self.assertNotIn('¥999.99',p.locator('#view').inner_text())
+        review.locator('summary').first.click()
+        self.assertIn(start,review.inner_text())
+        self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),390)
+        self.open(f'page=profit&tab=profits&shop={self.a}&from={blocked}&to={blocked}')
+        self.assertIn('待核算',card.inner_text())
+        self.assertNotIn('¥0.00',card.inner_text())
+
     def test_profit_breakdown_reversals_and_estimates(self):
         p=self.page
         today=str(dt.datetime.now(ledger.TZ).date())

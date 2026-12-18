@@ -260,3 +260,9 @@ dialog::backdrop,#shade{background:#14263b52}
  .reason-grid article:only-child p {grid-column:2;grid-row:1/7;align-self:center;border:0;padding:16px;background:var(--light);border-radius:10px;margin:0}
 }
 .profit-net summary {padding:12px 0;color:var(--blue);cursor:pointer}
+#profitReview{scroll-margin-top:90px}
+#profitReview .profit-gap{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:10px;border:1px solid var(--line)}
+#profitReview .profit-gap a{padding:8px 0}
+#profitReview .profit-gap a:first-of-type{border-top:0}
+#profitReview .profit-gap a:last-child{padding-bottom:0}
+#profitReview details+h3{margin-top:12px}

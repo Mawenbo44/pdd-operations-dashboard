@@ -109,6 +109,20 @@ class LedgerIntegrity(unittest.TestCase):
         self.cache(refunds={'r': [f.b, f.b, 'a', 940, '退款成功']})
         self.assertEqual(self.read()[f.a]['cost'], 0)
 
+        # A non-operating deposit label must not mask a proven refund.
+        f.bill('导出-transfer', f.b, 500, '其他', '其他', '转账-店铺保证金', sn='')
+        transfer = [f.b, '', 500, '其他', '其他收入', '转账-店铺保证金']
+        self.cache(bills={'transfer': transfer})
+        days = self.read()
+        self.assertEqual((days[f.a]['cost'],days[f.a]['profit'],days[f.b]['profit']),(0,1000,-1000))
+        self.assertTrue(days[f.b]['available']['bills'])
+        transfer[2]+=1
+        self.cache(bills={'transfer': transfer})
+        days = self.read()
+        self.assertIsNone(days[f.a]['cost'])
+        self.assertFalse(days[f.b]['profitConfirmed'])
+        self.assertIn('增量与资金流水不一致', days[f.b]['gaps'])
+
     def test_cache_conflict_blocks_both_completion_days(self):
         f = self.f
         f.case('r', f.b, 300)

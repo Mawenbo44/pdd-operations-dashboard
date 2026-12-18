@@ -211,13 +211,18 @@ const measures={adRevenue:['推广交易额','money','money','ads'],adNet:['推�
 };
 function metrics(keys,cur,prev){
  return `<div class="kpis" style="--cols:${keys.length}">`+keys.map((k,i)=>{
-  const [label,ic,type,page,unit]=measures[k],v=cur[k],prior=prev[k],fg=palette[i%palette.length];
+  const scope=cur.profitScope;
+  const partial=k==='profit'&&!ok(cur.profit)&&scope?.pending.length&&ok(scope.subtotal);
+  const [name,ic,type,page,unit]=measures[k],v=partial?scope.subtotal:cur[k],prior=partial?null:prev[k],fg=palette[i%palette.length];
+  const label=partial?'已确认利润小计':name;
   let change='上期暂无数据',direction='';
-  if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
+  if(partial)change=`已核 ${scope.verified.length}/${scope.total} ${scope.unit} · ${scope.pending.length} ${scope.unit}待核算`;
+  else if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
   else if(state.hi>=today())change='当日尚未结账';
   else if(prior===0)change=v===0?'上期同为零':'上期为零';
   else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
-  let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):k==='profit'?'待核算':'待补齐';
+  const reviewing=state.page==='profit'&&scope?.pending.length&&['beforeCost','cost'].includes(k);
+  let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):k==='profit'||reviewing?'待核算':'待补齐';
   if(type==='money')value=value.replace('¥','<span class="unit">¥</span>');
   if(state.page==='home'&&i===0&&ok(v)){
    // Reveal the actual digits in sequence. Never count through made-up amounts.
@@ -228,7 +233,7 @@ function metrics(keys,cur,prev){
     change+='　'+(v>prior?'+':'−')+money(Math.abs(v-prior))
    }
   }
-  return `<button class="kpi" style="--tint:${fg};--order:${i}" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&cur.estimated))?'（含预估）':''}</span><span class="tile">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
+  return `<button class="kpi" style="--tint:${fg};--order:${i}" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&!partial&&cur.estimated))?'（含预估）':''}</span><span class="tile">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
  }).join('')+'</div>'
 }
 
@@ -462,31 +467,56 @@ function refundTimingPanel(a){
   line('本期实际扣账',money(a[cash]),'total')+'</div>').join('');
  return panel(title,'<div class="dual">'+details+'</div>'+note('笔数按资金流水统计。本期内完成且扣账的退款不重复计算。'),status)
 }
-function profitReview(){
- const missing=[],range=days(state.lo,state.hi),shops=chosen(),now=today();
- let verified=0,open=0;
+// Keep this display-only subtotal separate from whole-period totals, trends and exports.
+function profitScope(){
+ const verified=[],pending=[],shops=chosen(),range=period(),now=today();
+ let open=0;
  for(const shop of shops){
   for(const day of range){
+   if(day>=now){open++;continue}
    const row=byShop.get(shop.id)?.map.get(day);
-   if(day===now){open++;continue}
-   if(row?.profitConfirmed===true&&ok(row.profit)&&!row.estimated&&!row.gaps?.length){verified++;continue}
-   const reason=row?.gaps?.join('、')||row?.profitPendingReason||(row?'利润待核':'缺少当日报表');
-   const [label,page,tab]=/退款|退券|售后/.test(reason)?['查退款','returns','exceptions']:
-    /成本|SKU/.test(reason)?['核对成本','profit','costGaps']:
-    /推广/.test(reason)?['核对推广','ads','ads']:
-    /资金|费用|扣款/.test(reason)?['核对流水','funds','cash']:
-    /支付|成交|订单/.test(reason)?['查订单','funds','orderchecks']:['查差异','health','reconciliation'];
-   const url=href(page,tab,{ids:[shop.id],lo:day,hi:day});
-   missing.push({day,html:`<a href="${esc(url)}#report"><span><b>${esc(shop.label)} · ${esc(day)}</b><br>${esc(reason)}</span><strong>${label} ›</strong></a>`})
+   if(row?.profitConfirmed===true&&Number.isSafeInteger(row.profit)&&!row.estimated&&!row.incomeEstimated&&!row.gaps?.length){
+    verified.push({shop,day,row});
+   }else{
+    const reasons=row?.gaps?.length?row.gaps:[row?.profitPendingReason||(row?'利润待核':'缺少当日报表')];
+    pending.push({shop,day,reasons:[...new Set(reasons)]})
+   }
   }
  }
- const unit=shops.length===1?'天':'个店铺日';
- const title='利润核对 · '+verified+' / '+(range.length*shops.length-open)+' '+unit+'已核';
+ const subtotal=sum(verified.map(x=>x.row.profit));
+ return {verified,pending,open,subtotal:Number.isSafeInteger(subtotal)?subtotal:null,
+  total:verified.length+pending.length,unit:shops.length===1?'天':'个店铺日'}
+}
+function reviewAction(reason){
+ if(/退款|退券|售后|发货|扣回/.test(reason))return ['查退款','returns','exceptions'];
+ if(/成本|SKU/.test(reason))return ['核对成本','profit','costGaps'];
+ if(/推广/.test(reason))return ['核对推广','ads','ads'];
+ if(/资金|费用|扣款/.test(reason))return ['核对流水','funds','cash'];
+ if(/支付|成交|订单/.test(reason))return ['查订单','funds','orderchecks'];
+ return ['查差异','health','reconciliation']
+}
+function profitReview(scope){
+ const {verified,pending,open,subtotal,total,unit}=scope;
+ const title='利润核对 · '+verified.length+' / '+total+' '+unit+'已核';
  const notes=open?'今天尚未结账，今日数据仅供估算。':'';
- const list=missing.sort((a,b)=>b.day.localeCompare(a.day)).map(x=>x.html);
+ const list=pending.slice().sort((a,b)=>b.day.localeCompare(a.day)).map(({day,shop,reasons})=>{
+  const actions=new Map();
+  for(const reason of reasons){
+   const [label,page,tab]=reviewAction(reason);
+   if(!actions.has(label))actions.set(label,{page,tab,items:[]});
+   actions.get(label).items.push(reason)
+  }
+  const links=[...actions].map(([label,{page,tab,items}])=>{
+   const url=href(page,tab,{ids:[shop.id],lo:day,hi:day});
+   return `<a href="${esc(url)}#report"><span>${esc(items.join('、'))}</span><strong>${label} ›</strong></a>`
+  }).join('');
+  return `<div class="profit-gap"><b>${esc(shop.label)} · ${esc(day)}</b>${links}</div>`
+ });
  const rest=list.length>2?`<details><summary>另有 ${list.length-2} ${unit}待核</summary>${list.slice(2).join('')}</details>`:'';
- return `<section id="profitReview" class="panel owner-review"><h2>${open&&!verified&&!missing.length?'今日利润仅供估算':title}</h2>`+
-  (missing.length?note(notes+'待核日期不计为零，补齐后再确认整段利润。')+list.slice(0,2).join('')+rest:
+ const partial=(list.length||open)&&ok(subtotal)?`<details><summary>已确认利润小计 ${money(subtotal)} · 查看已核明细</summary>`+
+  verified.map(({day,shop,row})=>`<a href="${esc(href('profit','profits',{ids:[shop.id],lo:day,hi:day}))}#report"><span>${esc(shop.label)} · ${esc(day)}</span><strong>${money(row.profit)}</strong></a>`).join('')+'</details>':'';
+ return `<section id="profitReview" class="panel owner-review"><h2>${open&&!total?'今日利润仅供估算':title}</h2>`+partial+
+  (list.length?`<h3>待核原因 · ${list.length} ${unit}</h3>`+note(notes+'待核日期不计为零，补齐后再确认整段利润。')+list.slice(0,2).join('')+rest:
    note(notes+'经营利润 = 订单实收 − 商品成本 − 核算退款 − 推广消耗 − 平台净费用 − 其他经营净扣款。'))+'</section>'
 }
 
@@ -609,15 +639,17 @@ function secondary(a){
  if(state.page==='ads')return panel('推广效率',line('推广现金消耗',money(a.adCash))+line('推广净成交',fmt(a.adNetOrders)+' 笔')+line('点击量 / 曝光量',fmt(a.clicks)+' / '+fmt(a.views))+line('未分配到商品的花费',money(a.unassigned))+line('消耗占全店实收',fmt(a.share,'percent'))+note('净投产比按平台归因的净交易额除以花费计算。全店托管未明示的单品花费不做分摊。'));
  if(state.page==='returns')return panel('退款复核',line('成功退款',money(a.success))+line('已采售后成功金额',money(a.detailRefund))+line('商家已核退款本金',money(a.debited))+line('关联退券',money(a.refundCoupon))+line('售后补偿（资金日）',money(a.serviceDebit))+line('计入核算的退款',money(a.refund))+line('所选期间待核扣账笔数',fmt(a.refundPending))+note('日报金额缺失时显示已采售后金额。退券、售后补偿按资金发生日计入其他经营扣款，不能再从核算退款中扣除。'),drill('复核','returns','exceptions'));
  if(state.page==='profit'){
+  const part=!ok(a.profit)&&ok(a.profitScope?.subtotal);
+  if(part)a=aggregate(a.profitScope.verified.map(x=>x.row));
   const deduction=(name,value)=>line(ok(value)&&value<0?'加 '+name+'冲回':'减 '+name,money(ok(value)?Math.abs(value):null));
   const extra='<details class="profit-net"><summary>其他经营净扣款怎么算</summary>'+
    line('经营扣款（含退券）',money(a.otherGross))+line('其中消费者体验提升计划',money(a.experienceFee))+
    line('加 售后额外成本',money(a.extra))+line('减 平台补贴汇入',money(a.subsidy))+
    line('减 申诉补回',money(a.cashback))+line('减 售后回收价值',money(a.recovery))+
    note('以上项目已计入净扣款，不再从利润重复扣减。')+'</details>';
-  return panel('利润拆解',line('订单实收',money(a.income))+deduction('商品成本',a.cost)+
+  return panel(part?'利润拆解 · 仅已核部分':'利润拆解',line('订单实收',money(a.income))+deduction('商品成本',a.cost)+
    deduction('核算退款',a.refund)+deduction('推广消耗',a.spend)+deduction('平台净费用',a.fee)+
-   deduction('其他经营净扣款',a.other)+line(a.estimated?'预估经营利润':'经营利润',ok(a.profit)?money(a.profit):'待核算','total')+extra)
+   deduction('其他经营净扣款',a.other)+line(part?'已确认利润小计':a.estimated?'预估经营利润':'经营利润',ok(a.profit)?money(a.profit):'待核算','total')+extra)
  }
  return panel('经营支出',bars([['核算退款',a.refund],['推广消耗',a.spend],['平台净费用',a.fee],['其他经营扣款',a.other]])+'<p class="caption" style="margin-top:22px">支出按各自发生日统计，不含商品成本。</p>',drill('去核算','profit'))
 }
@@ -1007,8 +1039,17 @@ function dayBanner(a){
  const amounts=slice().filter(d=>d?.payment?.amountDelta);
  const openPayments=!bad.length&&!syncing&&amounts.length;
  const message=openPayments?'有 '+amounts.length+' 个店铺日的订单支付合计与日报金额不符，其中 '+amounts.filter(d=>d.payment.orderDelta===0).length+' 个店铺日支付单数相符。请核对优惠券与金额口径，差额不入账。':tip;
- $('info').innerHTML=message?`<div class="banner">${icon('alert')}<span>${esc(message)}</span>${openPayments?drill('核对支付','sales','payments'):drill('查看详情','health')}</div>`:'';
- $('notice').classList.toggle('dot',!!alert||list.some(s=>byShop.get(s.id)?.signals.length))
+ const gaps=state.page==='profit'&&state.tab==='profits'&&!bad.length&&!syncing&&!openPayments&&!adPending&&!reportOnly&&!split?a.profitScope.pending:[];
+ if(gaps.length){
+  const {day,reasons}=gaps[0];
+  const headline=gaps.length===1?day.slice(5)+' 利润待核 · '+reasons[0]+(reasons.length>1?'，另有 '+(reasons.length-1)+' 项':''):
+   gaps.length+' '+a.profitScope.unit+'利润待核，展开明细可按日期和店铺核对。';
+  $('info').innerHTML=`<div class="banner">${icon('alert')}<span>${esc(headline)}</span><button class="text" id="seeProfitGaps">查看原因${icon('right')}</button></div>`;
+  $('seeProfitGaps').onclick=()=>$('profitReview')?.scrollIntoView({block:'start'})
+ }else{
+  $('info').innerHTML=message?`<div class="banner">${icon('alert')}<span>${esc(message)}</span>${openPayments?drill('核对支付','sales','payments'):drill('查看详情','health')}</div>`:''
+ }
+ $('notice').classList.toggle('dot',!!alert||!!gaps.length||list.some(s=>byShop.get(s.id)?.signals.length))
 }
 function comparison(a,prev){
  const tab=state.tab;
@@ -1066,7 +1107,7 @@ function home(a,prev){
  const cards=metrics([salesKey,'orders','spend','success','profit'],a,prev);
  $('view').innerHTML=(window.OrbitScene?.hero(cards)||cards)+
    `<div class="split">${trendPanel()}${secondary(a)}</div>`+
-   profitReview()+tableUI('店铺经营明细',false)+
+   profitReview(a.profitScope)+tableUI('店铺经营明细',false)+
    `<div class="dual">${panel('资金变动',line('货款到账（按入账日）',money(a.cash))+line('平台净费用',money(a.fee))+line('申诉补回（已冲抵扣款）',money(a.cashback)),drill('查回款','funds'))}${panel('交易质量',line('访客数（逐日合计）',fmt(a.uv))+line('支付转化率',fmt(a.convert,'percent'))+line('推广费用占比',fmt(a.share,'percent')),drill('查流量','traffic'))}</div>`;
  window.OrbitScene?.mount();
  mountTrend();
@@ -1305,6 +1346,7 @@ async function renderPage(){
   return
  }
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
+ if(['home','compare','profit'].includes(page))a.profitScope=profitScope();
  dayBanner(a);
  if(page==='decisions'){v.innerHTML='<div class="loading">正在核对各店业务数据…</div>';return}
  if(page==='home')return home(a,prev);
@@ -1324,7 +1366,8 @@ async function renderPage(){
  }).join('。'):'';
  const analysis=analysisTabs.has(tab);
  const panels=analysis?'':['refundTrend','exceptions','refundCash','ordercoupons'].includes(tab)?refundPanels(a):page==='health'?`<div class="dual">${healthTop()}${healthIssues()}</div>`:page==='tasks'?healthIssues():page==='products'?'':`<div class="split">${trendPanel()}${secondary(a)}</div>`;
- v.innerHTML=(analysis?'<div id="analysisSummary"></div>':heading+panels+(tab==='profits'?profitReview():''))+links+(messages[tab]?note(messages[tab]+snapshot):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';
+ const review=tab==='profits'?profitReview(a.profitScope):'';
+ v.innerHTML=(analysis?'<div id="analysisSummary"></div>':heading+(a.profitScope?.pending.length?review+panels:panels+review))+links+(messages[tab]?note(messages[tab]+snapshot):'')+'<div id="results"><div class="loading">正在读取明细…</div></div>';
  focusTab(v);
  mountTrend();
  try{

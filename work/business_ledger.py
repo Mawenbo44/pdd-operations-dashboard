@@ -65,10 +65,23 @@ def failure(db,mid,source,start,end):
             [(mid,source,day,now) for day in dates(start,end)])
 
 
+def bill_match_key(when,sn,amount,kind,detail,description):
+    """Compare signed postings without rewriting the original ledger or its IDs.
+
+    The statement omits the live income subtype on a positive, orderless
+    shop-deposit transfer. Both descriptions identify a non-operating transfer.
+    """
+    if (sn=='' and type(amount) is int and amount>0 and kind=='其他'
+            and detail=='其他收入' and description=='转账-店铺保证金'):
+        detail='其他'
+    return when,sn,amount,kind,detail,description
+
+
 def _bill_signature(mid,values,meta):
     """The statement has a Beijing booking time to seconds, but no platform ID."""
     if not isinstance(meta,dict) or str(meta.get('mallId',mid))!=str(mid):
         raise ValueError('账单店铺或元数据无效')
+    values=bill_match_key(*values)
     if not meta:  # Legacy direct-ID rows only. Never used to match exports.
         return (*values,None)
     at=meta.get('createdAt')
@@ -373,7 +386,7 @@ def bill_conflicts(evidence, cached, closed):
     unbound=Counter()
     for row in evidence:
         bid=row['bid']
-        facts=tuple(row[k] for k in fields)
+        facts=bill_match_key(*(row[k] for k in fields))
         keys=[bid]
         if str(bid).startswith('导出-'):
             try:
@@ -399,12 +412,13 @@ def bill_conflicts(evidence, cached, closed):
             known[key]=facts
     for bid,values in cached.items():
         actual=known.get(bid)
+        values=bill_match_key(*values)
         if actual is not None:
-            if tuple(values)!=actual or type(values[2]) is not int:
+            if values!=actual or type(values[2]) is not int:
                 conflicts.update((actual[0],values[0]))
         elif values[0] in closed:
-            if type(values[2]) is int and unbound[tuple(values)]:
-                unbound[tuple(values)]-=1
+            if type(values[2]) is int and unbound[values]:
+                unbound[values]-=1
             else:
                 conflicts.add(values[0])
     return conflicts

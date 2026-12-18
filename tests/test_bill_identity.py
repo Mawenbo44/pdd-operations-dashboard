@@ -42,6 +42,38 @@ class BillIdentityTests(unittest.TestCase):
             self.save(*args,**kwargs)
         self.assertEqual(self.snapshot(),before)
 
+    def test_deposit_alias_only_for_positive_orderless_transfer(self):
+        d=str(self.d)
+        row=[d,'',500,'其他','其他','转账-店铺保证金']
+        live=[*row[:4],'其他收入',row[-1]]
+        self.seed('导出-1',row,self.export)
+        def conflicts(values):
+            return ledger.bill_conflicts(list(self.db.execute('select * from bills')),values,{d})
+        self.assertEqual(conflicts({'one':live}),set())
+        self.assertEqual(conflicts({'one':live,'two':live}),{d})
+        for index,value in ((1,'order'),(2,-500),(2,501),(3,'转账'),(4,'其他支出'),(5,'转账-广告账户')):
+            changed=live.copy()
+            changed[index]=value
+            self.assertEqual(conflicts({'one':changed}),{d})
+            self.reject({'one':changed})
+        self.reject({'one':live},{'one':{'createdAt':self.at+1}})
+        self.save({'one':live})
+        self.save({'one':live})
+        self.assertEqual(conflicts({'one':live}),set())
+        self.assertEqual(conflicts({'different':live}),{d})
+        saved=self.snapshot()[0]
+        self.assertEqual(len(saved),1)
+        self.assertEqual(saved[0][2:8],tuple(row))
+        self.assertEqual(json.loads(saved[0][-1])['platformBillId'],'one')
+
+    def test_similar_labels_cannot_clear_other_transactions(self):
+        d=str(self.d)
+        for sn,amount,desc in [('order',100,'转账-店铺保证金'),('',-100,'转账-店铺保证金'),
+                               ('',0,'转账-店铺保证金'),('',100,'其他收入-申诉补回')]:
+            fact=dict(bid='same',day=d,sn=sn,amount=amount,kind='其他',detail='其他',description=desc)
+            cache={'same':[d,sn,amount,'其他','其他收入',desc]}
+            self.assertEqual(ledger.bill_conflicts([fact],cache,{d}),{d})
+
     def test_mixed_day_preserves_local_keys_manual_reviews_and_source(self):
         rows={}
         for i in range(13):

@@ -40,6 +40,15 @@ class OfficialFiles(unittest.TestCase):
     def put(self,*args):
         return save_statement(self.db,1,self.statement(*args),self.date,self.date)
 
+    def test_deposit_export_after_live_preserves_original_row(self):
+        d=self.date
+        at=int(dt.datetime.combine(d,dt.time(8,9,10),ledger.TZ).timestamp())
+        live=[str(d),'',500,'其他','其他收入','转账-店铺保证金']
+        ledger.save_bills(self.db,1,d,d,{'a':live},{'a':{'createdAt':at}})
+        line='-,2026-09-14 08:09:10,5.00,0,其他,-,001|转账-店铺保证金\n'
+        self.assertEqual(self.put(line,'0笔0.00','1笔5.00','5.00'),(0,1))
+        self.assertEqual([tuple(r) for r in self.db.execute('select bid,detail from bills')],[('a','其他收入')])
+
     def test_checked_zero(self):
         self.assertEqual(self.put(),(0,0))
         self.assertIn(str(self.date),ledger.verified_days(self.db,1,'bills'))

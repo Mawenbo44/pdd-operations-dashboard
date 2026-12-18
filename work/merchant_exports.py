@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 import zipfile
 
-from business_ledger import dates, TZ, stamp, record, check_bill_counts
+from business_ledger import dates, TZ, stamp, record, check_bill_counts, bill_match_key
 from profit_store import cash
 
 
@@ -173,11 +173,12 @@ def save_statement(db,mid,file,start,end):
             existing[day].append((when//1000 if when>10**12 else when,sn,amount,kind,detail,desc))
         added=0
         for day,rows in grouped.items():
-            observed=Counter(existing[day])
-            require(not (observed-Counter(x[:6] for x in rows)),'导出与已入库流水不一致')
+            observed=Counter(bill_match_key(*x) for x in existing[day])
+            require(not (observed-Counter(bill_match_key(*x[:6]) for x in rows)),'导出与已入库流水不一致')
             for idx,row in enumerate(rows):
-                if observed[row[:6]]:
-                    observed[row[:6]]-=1
+                key=bill_match_key(*row[:6])
+                if observed[key]:
+                    observed[key]-=1
                     continue
                 at,sn,amount,kind,detail,desc,code=row
                 # Export lacks a platform bill ID. Store a local reference, never claim it is an official ID.
