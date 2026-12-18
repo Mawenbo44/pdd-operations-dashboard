@@ -105,6 +105,10 @@ def package(summary,tables):
         if 'marketing' in tables or 'marketingflows' in tables:
             note+=('订单优惠按成交日统计，优惠券结算与平台补贴汇入分别按入账日统计。订单优惠与到账金额不可相加。'
                    '营销补贴日报中的退回金额列为正数，补贴流水保留收支正负号。以上数据不另计利润。\n')
+        components=[r for r in tables.get('components',{}).get('rows',[]) if r[0] and start<=r[0]<=end]
+        if components:
+            note+=('多规格订单组成只列实际商品、SKU 和件数，可按订单号关联成交订单。'
+                   '同一笔实收、成本和毛利只在成交订单中计一次，不分摊到各商品行。\n')
         if 'orderchecks' in tables:
             note+=('逐单对账的核对日取报表期内的成交日。原单不在本期时，取本期首次相关业务日。'
                    '核验状态分为已核对、有差异、待核、待回款、待发布和待日终。已核对仅表示所列截止日的订单与资金凭据相符。'
@@ -147,4 +151,6 @@ def package(summary,tables):
             report=tables[key]
             rows=(r for r in report['rows'] if r[0] and start<=r[0]<=end)
             write_csv(archive,f'{i:02} '+label,report['fields'],rows)
+        if components:
+            write_csv(archive,'32 多规格订单组成',tables['components']['fields'],components)
     return output.getvalue()

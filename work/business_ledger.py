@@ -561,11 +561,11 @@ def enrich(cache,folder,mid,*,sales_db=None):
         parts=list(order_bundles.project(db.execute("select * from parts where mid=?",(mid,)),bundles))
         if bundles:
             # An actual-cost override must never revive a lost raw line or payment.
-            matched={r['sn'] for r in parts if 'bundle' in r.keys()}
+            verified_carts={r['sn'] for r in parts if 'bundle' in r.keys()}
             invalid=order_bundles.payment_mismatches(db,mid,bundles)
             invalid.update(order_bundles.quick_mismatches(bundles,old))
             for sn,b in bundles.items():
-                if sn in invalid or sn not in matched or b['day'] not in closed_orders:
+                if sn in invalid or sn not in verified_carts or b['day'] not in closed_orders:
                     out['sale_conflicts'].setdefault(b['day'],set()).add(sn)
         out['split_expenses']=set()
         if sales_db is not None:

@@ -146,6 +146,34 @@ class DeskConsistency(unittest.TestCase):
         result, = site.export_rows()
         self.assertEqual((result['推广后毛利（元）'], result['推广净投产倍']), ('7.00', '2'))
 
+    def test_cross_product_order_cannot_turn_ads_into_a_fictitious_loss(self):
+        day=self.day
+        sale=[day,'整单','','','整单 · 甲、乙','2 个 SKU',2,1200,1000,200,
+              1200,500,'已成交','已核对',0,0,0,'无已知退款',0,700,None]
+        single=[day,'单品','g','s','甲','白',1,700,700,0,700,300,'已成交',
+                '已核对',0,0,0,'无已知退款',0,400,None]
+        separate=[day,'另单','k','z','丙','黑',1,900,900,0,900,400,'已成交',
+                  '已核对',0,0,0,'无已知退款',0,500,None]
+        self.row.update(income=2800,gmv=2800,orders=3,detailOrders=3,reportedOrders=3,
+                        spend=330,adByProduct={'g':200,'h':100,'k':30})
+        self.site.items=dict(snapshot='test',items=dict(rows=[sale,single,separate]),returns=dict(rows=[]),
+            catalog=dict(rows=[['g','甲'],['h','乙'],['k','丙']]),
+            adproducts=dict(rows=[[day,'h','乙','计划',100,0,0,0,0,0,0]]),
+            components=dict(rows=[[day,'整单','g','a','甲','黄',1],[day,'整单','h','b','乙','红',1]]))
+        self.site.open(f'page=ads&tab=economics&shop={self.a}&from={day}&to={day}')
+        rows={r['商品ID']:r for r in self.site.export_rows()}
+        self.assertEqual(set(rows),{'g','h','k'})
+        for gid,ad in [('g','2.00'),('h','1.00')]:
+            self.assertEqual(rows[gid]['推广花费（元）'],ad)
+            self.assertIn('跨商品整单',rows[gid]['核算状态'])
+            for field in ('订单实收','商品成本','退款及售后净扣','可承受推广费上限','推广后毛利'):
+                self.assertEqual(rows[gid][field+'（元）'],'')
+        self.assertEqual(rows['k']['推广后毛利（元）'],'4.70')
+        self.p.evaluate("go('products','top')")
+        exported=self.site.export_rows()
+        self.assertEqual(len(exported),3)
+        self.assertEqual(sorted(r['订单实收（元）'] for r in exported),['12.00','7.00','9.00'])
+
     def test_navigation_during_refresh_keeps_latest_valid_rows(self):
         p, site = self.p, self.site
         site.rows = site.rows[:1]

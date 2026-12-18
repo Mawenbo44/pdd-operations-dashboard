@@ -234,6 +234,44 @@ def same_quick(b,sale,parts):
     return not left
 
 
+def refund_items(order,case,source,*,full=False):
+    """Match merchandise, never a share of the order's money.
+
+    A matching count or price cannot break a tie. In particular, a customer
+    can return one out of two units of the same variant.
+    """
+    if (case['mid'],case['sn'])!=(order['mid'],order['sn']):return ()
+    title=None
+    if source:
+        title,sn,ref,spec,qty=source
+        if ((sn is not None and str(sn)!=case['sn']) or (ref is not None and str(ref)!=case['ref'])
+                or (spec is not None and str(spec).strip()!=(case['spec'] or ''))
+                or (qty is not None and qty!=case['qty'])):return ()
+        if not sn:title=None
+    if (full and not case['spec'] and case['qty']==order['qty']
+            and (not title or all(i['goods']==title for i in order['bundle']))):
+        return order['bundle']
+    if not case['spec'] and not title:return ()
+    choices=[i for i in order['bundle'] if i['spec']==(case['spec'] or '')
+             and (not title or i['goods']==title)]
+    if len(choices)!=1:return ()
+    item=choices[0]
+    if (type(case['qty']) is not int or not 0<case['qty']<=item['qty']
+            or (not case['spec'] and case['qty']!=item['qty'])):return ()
+    return choices
+
+
+def full_refund(order,case,stage,debit,coupon):
+    """Require a complete principal and coupon reversal, not just matching unit counts."""
+    return (stage.get('extent')=='全额' and stage.get('stage') in ('未发货','已发货未收货','已收货')
+            and (case['kind']!='未发货退款' or stage['stage']=='未发货')
+            and case['order_amount'] in (None,order['paid'])
+            and type(debit) is int and debit>0 and type(coupon) is int and coupon>=0
+            and (debit,coupon)==(order['paid'],order['platform'])
+            and case['coupon'] in (None,0,coupon) and type(case['qty']) is int
+            and (case['amount']==debit or (case['coupon']==coupon and case['amount']==debit+coupon)))
+
+
 def quick_mismatches(bundles,cache):
     """A known bundle cannot be checked from its primary product alone."""
     sales=cache.get('sales',{})

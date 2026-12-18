@@ -2,6 +2,7 @@
 import csv
 import datetime as dt
 import io
+import json
 import sqlite3
 import unittest
 import zipfile
@@ -68,6 +69,153 @@ class MixedCart(unittest.TestCase):
             ledger.record(self.aux,1,'ad_account',dict.fromkeys(self.fx.days,0))
             self.aux.executemany('insert into promotion_report values(1,?,0,?,?)',
                                  [(d,ledger.stamp(),'proof') for d in self.fx.days])
+
+    def refund(self,sn='cart',spec='蓝',qty=1,amount=330):
+        self.fx.report(self.b,amount,1)
+        self.fx.case('r',self.b,amount,sn=sn)
+        self.fx.bill('b',self.b,-amount,sn=sn)
+        with self.aux:
+            self.aux.execute("update cases set spec=?,qty=?,order_amount=1000 where ref='r'",(spec,qty))
+        self.closed_ads()
+
+    def test_a_refund_on_another_order_keeps_its_own_debit_when_a_bundle_exists(self):
+        self.save()
+        self.price()
+        self.refund(sn='earlier')
+        report,tables,data=merchant_console.build(self.folder,1,'合成')
+        self.assertEqual(tables['returns']['rows'][0][6:8],[330,0])
+        self.assertEqual(data['incremental']['care']['rows'][0][5:7],[330,0])
+        days={d['day']:d for d in report['days']}
+        self.assertEqual((days[self.a]['profit'],days[self.b]['profit']),(613,-330))
+
+    def test_refund_tracks_the_original_sku_but_margin_stays_with_the_order(self):
+        self.save()
+        self.price()
+        self.refund()
+        tables=merchant_console.fetch(self.folder,1,'合成','items')
+        row,=tables['returns']['rows']
+        self.assertEqual((row[3],row[5:8],row[13]),('b',[330,330,0],'部分退款，扣账一致'))
+        self.assertEqual([r[:6] for r in tables['goods']['rows'] if r[0]==self.b],
+                         [[self.b,'102','b',0,1,330]])
+        item,=tables['items']['rows']
+        self.assertEqual([item[k] for k in (6,10,11,14,19)],[3,1200,587,330,283])
+        self.assertEqual(dict(tables['catalog']['rows']),{'101':'样本甲','102':'样本乙'})
+        for sku in ('a','b'):self.assertIn('SKU '+sku,item[4])
+        parts=tables['components']['rows']
+        self.assertEqual(parts,[[self.a,'cart','101','a','样本甲','红',2],
+                                [self.a,'cart','102','b','样本乙','蓝',1]])
+        with zipfile.ZipFile(io.BytesIO(merchant_console.fetch(self.folder,1,'合成','export'))) as z:
+            def read(label):
+                name,=[n for n in z.namelist() if n.endswith(label+'.csv')]
+                return list(csv.reader(io.StringIO(z.read(name).decode('utf-8-sig'))))[1:]
+            self.assertEqual(read('多规格订单组成'),[list(map(str,r)) for r in parts])
+            self.assertEqual(read('售后明细')[0][3],'b')
+            whole,=read('成交订单')
+            self.assertEqual([whole[i] for i in (10,11,14,19)],['12.00','5.87','3.30','2.83'])
+
+    def test_same_variant_name_needs_exact_product_evidence_and_quantity_is_not_a_key(self):
+        self.save(dict(self.one,商品规格='蓝'),self.two)
+        self.price()
+        self.refund()
+        def read():
+            _,t,_=merchant_console.build(self.folder,1,'合成')
+            refund,=t['returns']['rows']
+            self.assertEqual(refund[5:8],[330,330,0])
+            return refund[3]
+        self.assertIsNone(read())
+        for title,sn,sku in [('样本','cart',None),('样本乙','another',None),('样本乙','cart','b')]:
+            with self.db:
+                self.db.execute('create table if not exists profit_source(shop,kind,id,data,primary key(shop,kind,id))')
+                source=dict(id='r',goodsName=title,goodsSpec='蓝',orderSn=sn)
+                self.db.execute("insert or replace into profit_source values(1,'refunds','r',?)",(json.dumps(source),))
+            self.assertEqual(read(),sku)
+        with self.aux:self.aux.execute('update cases set qty=2')
+        self.assertIsNone(read())
+
+    def test_separate_returns_across_days_reach_each_sku_and_one_order_margin(self):
+        self.save()
+        self.price()
+        self.refund()
+        self.fx.report(self.c,110,1)
+        self.fx.case('r2',self.c,110,sn='cart')
+        self.fx.bill('b2',self.c,-110,sn='cart')
+        with self.aux:self.aux.execute("update cases set spec='红',order_amount=1000 where ref='r2'")
+        self.fx.results()
+        info,tables,data=merchant_console.build(self.folder,1,'合成')
+        item,=merchant_console.item_tables(self.folder,1,tables,data)['items']['rows']
+        self.assertEqual({r[3]:r[5] for r in tables['returns']['rows']},{'a':110,'b':330})
+        days={d['day']:d['profit'] for d in info['days']}
+        self.assertEqual([days[d] for d in self.fx.days],[613,-330,-110])
+        self.assertEqual((item[14],item[19]),(440,173))
+
+    def test_different_skus_of_one_product_keep_the_product_but_never_pick_a_primary_sku(self):
+        self.save(self.one,dict(self.two,商品id='101',商品='样本甲'))
+        self.price()
+        self.closed_ads()
+        data=merchant_console.fetch(self.folder,1,'合成','items')
+        item,=data['items']['rows']
+        self.assertEqual(item[2:5],['101','','样本甲'])
+        for sku in ('a','b'):self.assertIn('SKU '+sku,item[5])
+        self.assertEqual(item[10:12],[1200,587])
+        self.assertEqual({r[3] for r in data['components']['rows']},{'a','b'})
+
+    def test_refund_line_value_cannot_replace_what_the_buyer_paid_for_the_cart(self):
+        def line(row,paid,amount):
+            return dict(row,**{'商品总价(元)':amount,'平台优惠折扣(元)':'1',
+                '邮费(元)':'0','店铺优惠折扣(元)':'0','用户实付金额(元)':paid,'商家实收金额(元)':amount})
+        self.save(line(self.one,'4','5'),line(self.two,'6','7'))
+        self.price()
+        self.refund(amount=600)
+        _,tables,_=merchant_console.build(self.folder,1,'合成')
+        refund,=tables['returns']['rows']
+        self.assertEqual((refund[3],refund[13]),('b','部分退款，扣账一致'))
+        self.assertEqual(tables['refundlinks']['rows'][0][7],1000)
+
+    def test_all_items_refunded_before_dispatch_are_counted_without_guessing_sku_revenue(self):
+        self.whole_return()
+        info,tables,_=merchant_console.build(self.folder,1,'合成')
+        refunds,=tables['returns']['rows']
+        self.assertEqual((refunds[3],refunds[18],info['missingSku']),(None,'多规格整单退款',0))
+        self.assertEqual(refunds[5:8],[1200,1200,0])
+        self.assertEqual(sorted(r[1:6] for r in tables['goods']['rows'] if r[0]==self.b),
+                         [['101','a',0,2,None],['102','b',0,1,None]])
+        self.assertEqual(sorted(r[1:5] for r in tables['products']['rows'] if r[0]==self.b),
+                         [['101',0,2,None],['102',0,1,None]])
+        days={d['day']:d for d in info['days']}
+        self.assertEqual((days[self.a]['cost'],days[self.a]['profit'],days[self.b]['profit']),(0,1200,-1200))
+        self.assertEqual(self.book()['orders'][0]['locked'],'发货前全额退款')
+        with self.aux:self.aux.execute("update cases set qty=1")
+        info,tables,_=merchant_console.build(self.folder,1,'合成')
+        self.assertEqual(tables['returns']['rows'][0][18],'待核')
+        self.assertFalse(any(d['profitConfirmed'] for d in info['days'] if d['day'] in (self.a,self.b)))
+
+    def whole_return(self,*,one_product=False,status='未发货，退款成功'):
+        if one_product:self.two.update(商品id='101',商品='样本甲')
+        self.save(*(dict(r,订单状态=status,**{'用户实付金额(元)':'12','平台优惠折扣(元)':'0'})
+                    for r in (self.one,self.two)))
+        self.price()
+        self.refund(spec='',qty=3,amount=1200)
+        with self.aux:self.aux.execute("update cases set order_amount=1200,kind='未发货退款'")
+        with self.db:self.db.execute("update p_ref set kind='未发货退款'")
+
+    def test_whole_return_in_one_product_retains_one_product_amount(self):
+        self.whole_return(one_product=True)
+        _,tables,_=merchant_console.build(self.folder,1,'合成')
+        self.assertEqual([r[1:5] for r in tables['products']['rows'] if r[0]==self.b],
+                         [['101',0,3,1200]])
+        self.assertEqual(sorted(r[4] for r in tables['goods']['rows'] if r[0]==self.b),[1,2])
+        self.assertTrue(all(r[5] is None for r in tables['goods']['rows'] if r[0]==self.b))
+
+    def test_pre_dispatch_claim_against_a_shipped_bundle_pauses_both_days(self):
+        self.whole_return(status='已发货')
+        info,tables,_=merchant_console.build(self.folder,1,'合成')
+        self.assertEqual(tables['returns']['rows'][0][18],'待核')
+        self.assertEqual(self.book()['orders'][0]['locked'],'发货前退款履约凭据待核')
+        self.assertIsNone(self.book()['orders'][0]['cost'])
+        for day in info['days']:
+            if day['day'] in (self.a,self.b):
+                self.assertIsNone(day['profit'])
+                self.assertFalse(day['profitConfirmed'])
 
     def test_payment_and_deal_dates_remain_separate_for_a_single_mixed_order(self):
         self.report(self.b,0,'0')
@@ -155,6 +303,37 @@ class MixedCart(unittest.TestCase):
         self.assertIsNone(self.fx.results()[1][self.a]['profit'])
         self.assertEqual(self.fx.results()[0][self.a]['missingCostOrders'],1)
         self.assertEqual(set(self.fx.results()[0][self.a]['unpriced']),{'a','b'})
+
+    def test_excel_prices_each_item_but_the_preview_counts_one_order(self):
+        from test_cost_book import filled
+        import cost_sheet
+        self.save()
+        sheet=cost_sheet.template(self.book(),1)
+        _,*lines=cost_sheet.xlsx(sheet)
+        self.assertEqual({(r[0],r[6]) for r in lines},{('a','101'),('b','102')})
+        entries={}
+        for i,line in enumerate(lines,2):
+            entries[f'D{i}']=self.a
+            entries[f'E{i}']={'a':'1.31','b':'3.25'}[line[0]]
+        edited=filled(sheet,entries)
+        with self.assertRaises(ValueError):cost_sheet.decode(edited,2)
+        rows=cost_sheet.decode(edited,1,with_source=True)
+        impact=self.edit('import',rows=rows)
+        self.assertEqual((impact['orders'],impact['filled'],impact['filledCost']),(1,1,587))
+        self.assertEqual(self.fx.results()[1][self.a]['profit'],613)
+        with self.assertRaises(ValueError):self.edit('import',rows=rows)
+        self.assertEqual(len(self.book()['log']),1)
+        self.edit('undo',event=self.book()['log'][0]['id'])
+        self.assertIsNone(self.fx.results()[1][self.a]['profit'])
+
+    def test_live_primary_amount_is_not_evidence_for_an_entire_mixed_order(self):
+        import receivable_check
+        confirm=incremental_collect.midnight(dt.date.fromisoformat(self.a))+3600
+        primary=dict(confirm_time=confirm,pay_status=2,order_status_str='已发货，退款成功',
+                     goods_amount=1200,shipping_amount=0,merchant_discount=0)
+        for field in ('extraGoodsList','supplementItems'):
+            _,amount=receivable_check.verify_record(dict(primary,**{field:[{'goods_id':12}]}),self.a)
+            self.assertIsNone(amount)
 
     def test_verified_line_level_prices_and_shared_once_per_order_freight(self):
         def line(row,paid,amount):

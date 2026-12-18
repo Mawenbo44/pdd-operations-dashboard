@@ -227,7 +227,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     import order_bundles
     # Unit counts above use the actual lines. The following money, refund,
     # order-count and settlement checks each need just one verified order.
-    order_bundles.collapse(parts,order_bundles.load(db,mid,'mainshop'))
+    carts=order_bundles.load(db,mid,'mainshop')
+    order_bundles.collapse(parts,carts)
     refunds=defaultdict(list)
     by_sn=defaultdict(list)
     broken_receipts=set()
@@ -359,13 +360,17 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     unverified_openings.update(rejected['refunds'])
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)},
                                      conflicts=conflicts)
-    if refund_facts:
+    facts={}
+    if refund_facts or carts:
         import refund_stages
         # Keep all earlier successful refunds for each displayed order, even before the window.
         targets={r['sn'] for r in cases if r['status']=='退款成功' and lo<=(r['day'] or '')<=hi}
-        result['disputedOrders']=disputed
-        result['refundFacts']=refund_stages.classify(
+        if not refund_facts:targets.intersection_update(carts)
+        facts=refund_stages.classify(
             db,mid,[r for r in cases if r['sn'] in targets],parts,links,conflicts=disputed)
+        if refund_facts:
+            result['disputedOrders']=disputed
+            result['refundFacts']=facts
     for d in conflicts:
         result['saleTotals'].pop(d,None)
     history_start=start
@@ -497,11 +502,22 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             if len(originals[item['sn']])==1:history[item['sn']].clear()
             history[item['sn']].append(item)
     titles={}
+    refund_sources={}
     if db.execute("select 1 from mainshop.sqlite_master where type='table' and name='profit_source'").fetchone():
-        titles={k:v for k,v in query("""select id,json_extract(data,'$.goodsName') from mainshop.profit_source
-                    where shop=? and kind='refunds' and json_valid(data)""")}
+        cart_refs={r['ref'] for r in cases if r['sn'] in carts} if carts else set()
+        columns="id,json_extract(data,'$.goodsName')"
+        if cart_refs:
+            columns+=""",json_extract(data,'$.orderSn'),json_extract(data,'$.id'),
+                    json_extract(data,'$.goodsSpec'),json_extract(data,'$.goodsNumber')"""
+        for ref,title,*source in query(f"""select {columns} from mainshop.profit_source
+                where shop=? and kind='refunds' and json_valid(data)"""):
+            titles[ref]=title
+            if ref in cart_refs:refund_sources[ref]=(title,*source)
     refs=Counter(r['sn'] for r in cases)
     refund_amount=Counter();refqty=Counter();unknown_qty=set()
+    whole_skus=set()
+    whole_products=Counter()
+    cross_products=set()
     claimed_qty=Counter()
     touched=defaultdict(set)
     uncertain=set()
@@ -512,7 +528,23 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         matches=[p for p in candidates if p['spec']==r['spec'] and p['sku'] and r['spec']]
         line=matches[0] if len(matches)==1 else None
         hint=basis=exact=None
-        if not line and len(candidates)==1 and len(originals.get(sn,()))==1:
+        debit,v,reason,booking,refid=links[r['ref']]
+        whole=()
+        if len(candidates)==1 and 'bundle' in candidates[0].keys():
+            order=candidates[0]
+            if sn not in disputed and sn not in conflicts.get(order['day'],()):
+                full=(d in settled and complete('refunds',r['opened']) and success_count[sn]==1
+                      and order['day'] in result['saleTotals'] and order['day']<=r['opened']<=d
+                      and (payments or {}).get(order['day'],{}).get('verified')
+                      and order_bundles.full_refund(order,r,facts.get(r['ref'],{}),debit,v))
+                items=order_bundles.refund_items(order,r,refund_sources.get(r['ref']),full=full)
+                if len(items)==1:
+                    line=dict(items[0],gid=items[0]['goods_id'])
+                    exact='多规格订单，已匹配原商品行'
+                elif items:
+                    whole=items
+                    exact='多规格整单退款'
+        elif not line and len(candidates)==1 and len(originals.get(sn,()))==1:
             single=candidates[0];source=originals[sn][0]
             # No specification exists on either source. Require the order's own
             # explicit SKU, matching quantities and an exact after-sale title.
@@ -529,7 +561,6 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                 hint,basis=candidates[0]['sku'],'同单单行且件数相符，规格为空'
             elif not candidates and len(by_title)==1:
                 hint,basis=next(iter(by_title)),'同店商品名与规格唯一对应，缺原单'
-        debit,v,reason,booking,refid=links[r['ref']]
         if r['ref'] in accrued:
             reason=ACCRUAL_NOTE
         elif d and (debit is None or v is None or not refid):
@@ -542,15 +573,26 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             exceptions.append([d,sn,r['ref'],r['amount'],debit,-seen['amount'] if seen else None,
                                seen['day'] if seen else booking,seen['bid'] if seen else refid,reason])
         partial='待核'
-        if line and len(parts.get(sn,()))==1 and line['paid'] and r['amount'] is not None and d:
-            partial='低于实付，待核' if r['amount']<line['paid'] else '与实付相同' if r['amount']==line['paid'] else '高于实付，待核'
+        paid=parts[sn][0]['paid'] if (line or whole) and len(parts.get(sn,()))==1 else None
+        if paid and r['amount'] is not None and d:
+            partial='低于实付，待核' if r['amount']<paid else '与实付相同' if r['amount']==paid else '高于实付，待核'
         if r['ref'] in accrued:
             partial='部分退款，已冲减应收'
         elif partial=='低于实付，待核' and debit==r['amount'] and v==0 and refid:
             partial='部分退款，扣账一致'
         if d:
             refunds[d].append((sn,r['amount'],debit,r['coupon']))
-            if not line:
+            if whole:
+                # The units are explicit. The refund is a single amount, even
+                # when a repeated order price appears on every SKU line.
+                gids={i['goods_id'] for i in whole}
+                for i in whole:
+                    key=(d,i['goods_id'],i['sku'])
+                    refqty[key]+=i['qty']
+                    whole_skus.add(key)
+                if len(gids)==1:whole_products[d,next(iter(gids))]+=r['amount']
+                else:cross_products.update((d,gid) for gid in gids)
+            elif not line:
                 missing[d].append('退款 SKU 待核')
                 uncertain.add(d)
             else:
@@ -563,7 +605,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                     refqty[key]+=r['qty']
                     if claimed_qty[item]>line['qty']:unknown_qty.update(touched[item])
                 else:unknown_qty.add(key)
-        returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],'待核' if not line else exact or ('历史订单' if sn in history else '本期订单'),booking,refid,hint,basis])
+        match=exact or ('待核' if not line else '历史订单' if sn in history else '本期订单')
+        returns.append([d or r['opened'],r['ref'],sn,line['sku'] if line else None,r['qty'],r['amount'],debit,v,None,r['kind'],r['status'],r['reason'],refs[sn],partial,reason,r['opened'],d,r['coupon'],match,booking,refid,hint,basis])
     raw_ref={}
     for d,v in query('select state_date,payload from detail_daily where mall_id=?'):
         raw=json.loads(v)
@@ -579,7 +622,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                          yuan(rawday.get('payOrdrAmt')),rawday.get('payOrdrCnt'),rawday.get('payOrdrUsrCnt'),
                          rawday.get('payUvRto'),yuan(rawday.get('sucRfOrdrAmt1d')),rawday.get('sucRfOrdrCnt1d')])
     summary=defaultdict(list)
-    for d,gid,sku in sorted(set(q)|set(refund_amount)):
+    for d,gid,sku in sorted(set(q)|set(refund_amount)|whole_skus):
         s=(d,gid,sku)
         qty=q.get(s,0 if complete('orders',d) else None)
         zero=0 if complete('refunds',d) and d not in uncertain and count(
@@ -588,11 +631,17 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if s in unknown_qty:rc=None
         goods.append([d,gid,sku,qty,rc,refund_amount.get(s,zero),
                       '售后商品件数待核' if s in unknown_qty else '按成交日和退款完成日分别汇总'])
+        if s in whole_skus:goods[-1][5:]=[None,'含多规格整单退款，金额未分摊到 SKU']
         if d in uncertain:goods[-1][-1]='当日有无法匹配的售后，仅列已匹配记录'
         summary[d,gid].append(goods[-1])
     for (d,gid),lines in summary.items():
         values=[sum(x[i] for x in lines) if all(x[i] is not None for x in lines) else None for i in (3,4,5)]
+        if (d,gid) in whole_products:
+            values[2]=whole_products[d,gid]+sum(refund_amount[d,gid,x[2]] for x in lines)
+        if (d,gid) in cross_products:values[2]=None
         products.append([d,gid,*values,'当日有未匹配售后' if d in uncertain else '部分数据待核' if None in values else '已匹配记录汇总'])
+        if (d,gid) in cross_products and d not in uncertain:
+            products[-1][-1]='含跨商品整单退款，金额未分摊到商品'
     shopflow={}
     product_flow=defaultdict(list)
     from traffic import verified_shop_flow

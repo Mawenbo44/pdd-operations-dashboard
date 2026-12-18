@@ -1066,22 +1066,38 @@ function fullRows(d,k,daily){
  if(k==='adproducts')return {fields:[...d.adproducts.fields,'归因投产倍','净投产倍','点击率%','每次点击费用¥'],rows:d.adproducts.rows.filter(r=>between(r[0])).map(r=>[...r,ratio(r[5],r[4]),ratio(r[6],r[4]),ratio(r[10],r[9]),ratio(r[4],r[10])])};
  if(k==='economics'){
   const marketed=group(d.adproducts.rows.filter(r=>between(r[0])),r=>r[1]);
-  const items=group(active,r=>r[2]),rows=[];
+  // A cross-product checkout is paid once. Its advertising can be known per
+  // product even though its share of revenue, returns and costs is unknown.
+  const parts=group((d.components?.rows||[]).filter(r=>between(r[0])),r=>r[1]);
+  const mixed=new Set(),separate=[],rows=[];
+  for(const order of active){
+   const lines=parts.get(order[1])||[];
+   if(order[2]||lines.length<2||lines.some(x=>!x[2]||x[0]!==order[0])||add(lines,6)!==order[6]){
+    separate.push(order);continue
+   }
+   for(const line of lines)mixed.add(line[2])
+  }
+  const items=group(separate,r=>r[2]),byDay=group(active,r=>r[0]);
   const covered=period().length===daily.length&&daily.every(r=>r.adByProduct!=null);
-  const ordersReady=daily.every(r=>ok(r.income)&&ok(r.orders)&&!r.available?.dealConflict)&&daily.length===period().length;
-  for(const gid of new Set([...items.keys(),...marketed.keys()])){
+  const ordersReady=separate.every(r=>r[2])&&daily.length===period().length&&daily.every(r=>{
+   const sales=byDay.get(r.day)||[];
+   return !r.available?.dealConflict&&ok(r.income)&&r.income===(sales.length?add(sales,10):0)
+    &&sales.length===(r.detailOrders===undefined?r.orders:r.detailOrders)&&new Set(sales.map(x=>x[1])).size===sales.length
+  });
+  for(const gid of new Set([...items.keys(),...mixed,...marketed.keys()])){
    const ads=marketed.get(gid)||[],sales=items.get(gid)||[];
-   if(!sales.length&&!ads.some(x=>x[4]>0||x[5]>0||x[9]>0))continue;
+   if(!mixed.has(gid)&&!sales.length&&!ads.some(x=>x[4]>0||x[5]>0||x[9]>0))continue;
    const spend=covered&&gid?sum(daily.map(r=>Object.hasOwn(r.adByProduct,gid)?r.adByProduct[gid]:0)):null;
    const amount=!covered?null:ads.length?add(ads,6):0;
-   const income=!ordersReady?null:sales.length?add(sales,10):0;
-   const charged=sales.length?sum(sales.map(x=>sum(accrued(x)?[accrued(x),x[16]]:[x[14],x[15],x[16]]))):0;
-   const cost=sales.length?add(sales,11):0;
+   const allocated=ordersReady&&!mixed.has(gid);
+   const income=!allocated?null:sales.length?add(sales,10):0;
+   const charged=!allocated?null:sales.length?sum(sales.map(x=>sum(accrued(x)?[accrued(x),x[16]]:[x[14],x[15],x[16]]))):0;
+   const cost=!allocated?null:sales.length?add(sales,11):0;
    const loss=[income,charged,cost].every(ok)?income-charged-cost:null;
    const maxSpend=ok(loss)?Math.max(0,loss):null;
    const margin=ok(loss)&&ok(spend)?loss-spend:null;
-   const status=!covered||!ok(spend)?'推广消耗或归属待核':!ok(income)?'订单待核':!ok(charged)?'售后待核':!ok(cost)?'缺商品成本':margin<0?'推广后毛利为负':'可核对';
-   rows.push([gid?sales[0]?.[4]||ads[0]?.[2]||gid:'商品待核',gid,income,spend,amount,ratio(amount,spend),charged,cost,maxSpend,ratio(income,maxSpend),margin,status])
+   const status=mixed.has(gid)?'含跨商品整单，金额未分摊':!covered||!ok(spend)?'推广消耗或归属待核':!ok(income)?'订单待核':!ok(charged)?'售后待核':!ok(cost)?'缺商品成本':margin<0?'推广后毛利为负':'可核对';
+   rows.push([gid?sales[0]?.[4]||names.get(gid)||ads[0]?.[2]||gid:'商品待核',gid,income,spend,amount,ratio(amount,spend),charged,cost,maxSpend,ratio(income,maxSpend),margin,status])
   }
   rows.sort((a,b)=>(b[3]??-1)-(a[3]??-1));
   return {fields:['商品名称','商品ID','订单实收¥','推广花费¥','推广净交易额¥','推广净投产倍','退款及售后净扣¥','商品成本¥','可承受推广费上限¥','保本实收投产倍','推广后毛利¥','核算状态'],rows}
@@ -1089,7 +1105,7 @@ function fullRows(d,k,daily){
  const tail=success.filter(r=>between(r[16]));
  if(k==='causes'||k==='skuReturns'){
   const offset=refundOffset(d.returns);
-  const groups=group(tail,r=>k==='causes'?String(r[11]||'').trim()||'原因未提供':r[3]||'SKU 待核');
+  const groups=group(tail,r=>k==='causes'?String(r[11]||'').trim()||'原因未提供':r[3]||(r[18]==='多规格整单退款'?r[18]:'SKU 待核'));
   const unallocated=r=>!ok(r[7])&&String(r[14]||'').includes('同单退券待分配');
   return {fields:[k==='causes'?'售后原因':'SKU','成功退款笔数','订单数','售后金额¥','已核扣账¥','待核笔数','退券¥','整单退券涉及笔数','应收冲减¥'],rows:[...groups].map(([key,v])=>{
    const posted=v.filter(r=>!offset(r));
@@ -1099,7 +1115,7 @@ function fullRows(d,k,daily){
  }
  const perOrder=group(success,r=>r[2]),costs=active.filter(r=>!ok(r[11]));
  if(k==='costGaps')return {fields:['SKU','商品','规格','涉及件数','订单数','首单日期','最近成交日'],rows:[...group(costs,r=>JSON.stringify([r[2],r[3],r[5],r[3]?'':r[1]]))].map(([_,v])=>{
-  const dates=v.map(r=>r[0]).sort();return [v[0][3]||(v[0][4]?.startsWith('整单 · ')?'整单 '+v[0][1]:'待补充'),v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
+  const dates=v.map(r=>r[0]).sort();return [v[0][3]||(v[0][4]?.startsWith('整单 · ')||v[0][5]?.startsWith('整单 · ')?'整单 '+v[0][1]:'待补充'),v[0][4],v[0][5],add(v,6),v.length,dates[0],dates.at(-1)]
  }).sort((a,b)=>b[3]-a[3])};
  if(k==='orderMargin')return {fields:['成交日','订单号','商品','订单实收¥','已关联退款扣账¥','退券¥','售后净成本¥','商品成本¥','商品毛利¥','核算说明','其中售后补偿¥','应收冲减¥'],
   rows:active.map(r=>[r[0],r[1],r[4],r[10],r[14],r[15],r[16],r[11],orderMargin(r),r[17],r[18],accrued(r)||null])};
@@ -1201,9 +1217,9 @@ const messages={
  subsidies:'按成交日核对买家实付和平台优惠，分别匹配订单回款与优惠券入账。已含在订单实收中的优惠不重复计入收入。退款与退券另列。',
  fundchanges:'比较同一店铺相邻有效快照，按限制原因汇总。采集时间只表示何时观察到变化。金额未披露时留空，“本次未见”仍需在平台核实是否解除。',
  aging:'固定核对最近 90 天。仅列未见全额回款的订单，按成交日至今天计算账龄。退款订单另列，未确认的资金扣账不作实收冲减。',sources:'按近 89 个已结束经营日计算覆盖，记录时间为北京时间。历史资金与实时资金权限分别显示，成本暂缺会影响利润核算。',
- attribution:'推广交易额与净交易额取自官方推广分天报表，平台归因可能随退款变化。列表快照仅反映采集时可见的计划。',adproducts:'官方报表按日期和推广商品列示。全店托管不提供逐件分摊的花费，相关花费和单品投产比保留为空。',economics:'按成交日归集商品实收，扣同单退款、退券、售后净成本和商品成本，得到可承受推广费上限。保本实收投产倍数按实收除以上限，未分摊店铺级费用。',
+ attribution:'推广交易额与净交易额取自官方推广分天报表，平台归因可能随退款变化。列表快照仅反映采集时可见的计划。',adproducts:'官方报表按日期和推广商品列示。全店托管不提供逐件分摊的花费，相关花费和单品投产比保留为空。',economics:'按成交日归集商品实收，扣同单退款、退券、售后净成本和商品成本，得到可承受推广费上限。保本实收投产倍数按实收除以上限，未分摊店铺级费用。跨商品整单无法分开实收时，只展示涉及商品的推广数据，整单毛利见订单明细。',
  care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'流水按资金发生日列示，支出为负，收入为正。售后补偿已含运费补偿。其他经营净扣款含消费者体验提升计划及售后额外成本，已冲抵平台补贴汇入、申诉补回和回收价值。',
- top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。',variants:'按店铺和规格汇总成交订单。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。售后净成本含按单扣取的补偿和额外成本，减回收价值。申诉补回只在店铺利润按入账日冲抵。',profits:'其他扣款含消费者体验提升计划，扣成本前余额已冲抵平台补贴汇入、申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。「部分退款」只比较本笔售后金额与实付，同单累计是否退足见退款分类。商家实扣和退券分列。',causes:'按退款完成日分组，同单多次售后分别计笔。本金和退券分别核对，各项有未核记录时对应合计留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
+ top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。跨商品整单单独列示，金额仅计一次。',variants:'多规格一起购买的订单单列，按整单计金额，不分摊到各 SKU。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。售后净成本含按单扣取的补偿和额外成本，减回收价值。申诉补回只在店铺利润按入账日冲抵。',profits:'其他扣款含消费者体验提升计划，扣成本前余额已冲抵平台补贴汇入、申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。「部分退款」只比较本笔售后金额与实付，同单累计是否退足见退款分类。商家实扣和退券分列。',causes:'按退款完成日分组，同单多次售后分别计笔。本金和退券分别核对，各项有未核记录时对应合计留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
 };
 function dayBanner(a){
  const list=chosen(),bad=list.filter(s=>!byShop.has(s.id));

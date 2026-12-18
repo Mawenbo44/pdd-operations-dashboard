@@ -667,6 +667,7 @@ def item_tables(folder,mid,tables,data):
     from cost_book import Rates
     rates=Rates(data['costs'],data.get('costSettings'))
     orderRows=[]
+    components=[]
     exempt=data['incremental'].get('care',{}).get('exempt',{})
     pending_cost=set(data['incremental'].get('care',{}).get('pendingCostOrders',()))
     associated=defaultdict(list)
@@ -689,9 +690,19 @@ def item_tables(folder,mid,tables,data):
         sale=sales.get(str(sn),{})
         unique=len(purchased[sn])==1
         label=names.get(str(gid)) or sale.get('goods') or str(gid or '未关联商品')
+        spec=sale.get('spec') if unique else None
         bundle=rates.bundle(sn,sku,d,qty) if unique else None
-        if bundle:
-            label='整单 · '+'、'.join(f"{i['goods']} {i['spec']} ×{i['qty']}" for i in bundle['items'])
+        if bundle and sn not in disputed:
+            products={i['goods_id'] for i in bundle['items']}
+            for i in bundle['items']:
+                if i['goods']:names.setdefault(i['goods_id'],i['goods'])
+                components.append([d,sn,i['goods_id'],i['sku'],i['goods'],i['spec'],i['qty']])
+            if len(products)==1:
+                gid=next(iter(products))
+                label=names.get(gid) or gid
+                spec='整单 · '+'、'.join(f"{i['spec']}（SKU {i['sku']}）×{i['qty']}" for i in bundle['items'])
+            else:
+                label='整单 · '+'、'.join(f"{i['goods'] or i['goods_id']} {i['spec']}（SKU {i['sku']}）×{i['qty']}" for i in bundle['items'])
         if not d and x[9] in UNDATED:
             # Preserve evidence of payment, without implying a completed sale,
             # a merchant debit, a zero margin or a missing SKU cost.
@@ -756,12 +767,13 @@ def item_tables(folder,mid,tables,data):
         deduction=offset if offset else (principal+coupon if type(principal) is int and type(coupon) is int else None)
         margin=(income-cost-deduction-net if all(type(v) is int for v in
                 (income,cost,deduction,net)) else None)
-        orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
+        orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,spec,qty,
             x[5] if unique else None,x[6] if unique else None,x[7] if unique else None,
             income,cost,x[9],x[10],principal,coupon,net,reason,paid,margin,offset])
     def table(fields,rows):
         return dict(fields=fields.split(),rows=rows)
     return dict(items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥ 应收冲减¥',orderRows),
+                components=table('成交日 订单号 商品ID SKU 商品名称 规格 件数',components),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),
                 catalog=table('商品ID 商品名称',list(names.items())))
 
@@ -842,6 +854,6 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
         if section=='export':
             from merchant_archive import package
             returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),None)
-            return package(info,{**tables,'items':extra['items'],'returns':returns})
+            return package(info,{**tables,'items':extra['items'],'components':extra['components'],'returns':returns})
         if section in tables:return tables[section]
         raise ValueError('未找到数据表')
