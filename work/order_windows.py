@@ -7,6 +7,7 @@ import sqlite3
 
 import business_ledger as ledger
 import order_evidence as evidence
+import snapshot_guard as guard
 from profit_calc import count,yuan
 from profit_import import check_trade_date
 
@@ -76,8 +77,15 @@ def outside_count(folder,mid,rows,lo,hi,expected):
                 if sn in ledger_rows[d]:raise ValueError('原单重复，保留上次核验结果')
                 ledger_rows[d][sn]=amount
         results=defaultdict(list)
+        rejected=[]
         for d in ledger.dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)):
             new={sn:signature(r) for sn,r in days[d].items()}
+            # A partial list cannot prove coverage. An explicit change to a
+            # known receipt still invalidates the old confirmation.
+            for sn,sig in new.items():
+                prior=previous[d].get(sn)
+                if prior and prior[-1] is not None and sig[-1] is not None and prior[-1]!=sig[-1]:
+                    rejected.append(guard.Conflict('orders',sn,sn,[d],'income',prior[-1],sig[-1]))
             if (any(known.get(sn,d)!=d or None in sig or sig[2]<=0 for sn,sig in new.items())
                     or {sn:x[-1] for sn,x in previous[d].items()}!=ledger_rows[d]):
                 results['待核'].append(d)
@@ -88,13 +96,15 @@ def outside_count(folder,mid,rows,lo,hi,expected):
             results[result].append(d)
             if result=='可补':
                 subset=list(days[d].values())
-                save_orders(subset,d,d,mid)
-                evidence.parts(db,mid,subset,d,d)
+                save_orders(subset,d,d,mid,folder=folder)
     unresolved=results['待核']
     retained=results['保留']+results['沿用']
     note=f"滚动列表 {expected} 笔，导出 {len(rows)} 笔。逐日一致 {len(results['一致'])} 天，补齐 {len(results['可补'])} 天。"
     if retained:note+=f"沿用完整记录 {len(retained)} 天（{', '.join(retained[:3])}）。"
     if unresolved:note+=f"待核 {len(unresolved)} 天。"
     ledger.mark(folder,mid,'order_window','error' if unresolved else 'retained',note)
+    if rejected:
+        with closing(ledger.connect(folder)) as evidence_db,guard.transaction(evidence_db,mid):
+            guard.reject_all(rejected)
     if unresolved:raise ValueError('滚动订单报表存在待核日期，保留原始记录')
     return True

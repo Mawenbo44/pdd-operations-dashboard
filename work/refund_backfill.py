@@ -72,10 +72,16 @@ def _save(folder, mid, sn, items):
         if db.execute("""select 1 from evidence.cases where mid=? and sn=? and status='退款成功'
                          and day is not null""", (mid, sn)).fetchone():
             return 0
-        for row in cases:
-            old = db.execute("select sn,opened,day from evidence.cases where mid=? and ref=?", row[:2]).fetchone()
+        for i,row in enumerate(cases):
+            old = db.execute("select sn,opened,day,coupon,checked from evidence.cases where mid=? and ref=?", row[:2]).fetchone()
             if old and (tuple(old[:2]) != row[2:4] or old['day'] is not None):
                 raise ValueError('原售后单与跨期证据冲突')
+            if old and old['coupon'] is not None:
+                if row[11] is None:
+                    cases[i] = row[:11]+(old['coupon'],row[12],old['checked'])
+                    success[row[1]]['returnCouponAmount'] = old['coupon']
+                elif row[11] != old['coupon']:
+                    raise ValueError('跨期退券金额与原售后冲突')
         closed = {day for day, in db.execute("""
             select day from evidence.source_days s where s.mid=? and s.source='bills'
             and s.status='complete' and substr(s.stamp,1,10)>s.day

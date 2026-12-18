@@ -58,3 +58,21 @@ class Window(unittest.TestCase):
             with closing(ledger.connect(root,True)) as db:
                 self.assertEqual(db.execute('select received,checked from parts').fetchone()[:],(1804,'old'))
                 self.assertEqual(db.execute('select status from source_state').fetchone()[0],'retained')
+
+    def test_changed_receipt_on_partial_export_blocks_day(self):
+        from test_payment_evidence import order,A
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            with closing(ledger.connect(root)) as db:
+                evidence.init(db)
+                evidence.parts(db,5,[order('a',income='12')],A,A)
+            with closing(sqlite3.connect(root/'pdd.db')) as db:
+                db.executescript("""create table p_sale(mid,sn,day,income);
+                    create table detail_daily(mall_id,state_date,payload);
+                    create table detail_coverage(mall_id,day,kind,status,row_count,updated_at);
+                    insert into p_sale values(5,'a','2026-01-07',1200);""")
+            with self.assertRaisesRegex(ValueError,'0.50'):
+                outside_count(root,5,[order('a',income='12.50')],A,A,2)
+            with closing(ledger.connect(root,True)) as db:
+                self.assertNotIn(A,ledger.verified_days(db,5,'orders'))
+                self.assertEqual(db.execute('select received from parts').fetchone()[0],1200)

@@ -49,6 +49,50 @@ class ReconciliationGuards(unittest.TestCase):
         self.items={r[1]: r for r in rows}
         return self.days[self.sale]
 
+    def test_rejected_refund_reaches_daily_profit_and_debit(self):
+        from unittest.mock import patch
+        from profit_collect import save_window
+        import profit_collect
+        f=self.f
+        self.sale_rows([('a',1000,1000)])
+        f.case('r',f.b,400)
+        f.report(f.b,400,1)
+        f.bill('principal',f.b,-400)
+        f.results()
+        self.view()
+        self.assertTrue(self.days[f.b]['available']['debits'])
+        self.assertEqual(self.days[f.b]['profit'],-400)
+        day=dt.date.fromisoformat(f.b)
+        row=dict(orderSn='a',createdAt=incremental_profit.midnight(day),
+                 closeTime=incremental_profit.midnight(day),refundAmount=300,
+                 afterSalesTitle='退款成功',returnCouponAmount=0)
+        with patch.object(profit_store,'DB',f.root/'pdd.db'),patch.object(profit_collect,'DATA',f.root):
+            with self.assertRaises(ValueError):
+                save_window(1,{'r':row},day,day)
+            self.view()
+            self.assertFalse(self.days[f.b]['available']['debits'])
+            self.assertIsNone(self.days[f.b]['profit'])
+            self.assertIsNone(self.data['incremental']['days'][f.b]['profit'])
+            self.assertEqual(self.days[f.a]['profit'],500)
+            save_window(1,{'r':dict(row,refundAmount=400)},day,day)
+            self.view()
+            self.assertEqual(self.days[f.b]['profit'],-400)
+
+    def test_rejected_sale_freezes_only_disputed_item(self):
+        from unittest.mock import patch
+        from test_payment_evidence import order
+        from profit_import import save_orders
+        f=self.f
+        self.sale_rows([('a',1000,1000),('b',1500,1500)])
+        rows=[order(sn,paid=f.a,deal=f.a,income=value) for sn,value in [('a','10.50'),('b','15')]]
+        with patch.object(profit_store,'DB',f.root/'pdd.db'),self.assertRaisesRegex(ValueError,'0.50'):
+            save_orders(rows,f.a,f.a,1,folder=f.root)
+        d=self.view()
+        self.assertIsNone(d['profit'])
+        self.assertTrue(d['available']['dealConflict'])
+        self.assertIsNone(self.items['a'][19])
+        self.assertEqual(self.items['b'][19],1000)
+
     def test_order_disagreement_propagates_to_both_profit_paths_items_and_decisions(self):
         f=self.f
         self.sale_rows([('a',1000,1500)])

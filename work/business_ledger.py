@@ -257,9 +257,11 @@ def category(kind,detail,text):
 def verified_days(db,mid,source):
     table,key={'bills':('bills','day'),'ad_account':('ad_flow','day'),
                'orders':('parts','day'),'refunds':('cases','opened')}[source]
+    from snapshot_guard import pending
+    blocked=pending(db,mid,source) if source in ('refunds','orders') else {}
     return {day:ts for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
         where s.mid=? and s.source=? and s.status='complete' and s.n=(
-        select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))}
+        select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source)) if day not in blocked}
 
 
 def closed_bill_reports(folder,mid,today):
@@ -358,7 +360,10 @@ def enrich(cache,folder,mid,*,sales_db=None):
     if cache and cache['mid']!=mid:raise ValueError('店铺不匹配')
     with closing(connect(folder,True)) as db:
         tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
-        if not {'bills','ad_flow','parts','cases','source_days'}<=tables:return cache
+        if not {'bills','parts','cases','source_days'}<=tables:return cache
+        if 'ad_flow' not in tables and ('snapshot_conflicts' not in tables or not db.execute(
+                'select 1 from snapshot_conflicts where mid=? and resolved is null limit 1',(mid,)).fetchone()):
+            return cache
         db.execute('begin')
         today=dt.datetime.now(TZ).date()
         start=str(today-dt.timedelta(days=89))
@@ -374,6 +379,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
         out=dict(old,since=start,through=str(today),bills=dict(old['bills']))
         from payment_reconciliation import read_checked
         out['payment_proof']=read_checked(folder,mid,db,cache)
+        from snapshot_guard import pending,block_links
+        rejected={k:pending(db,mid,k) for k in ('orders','refunds')}
         for key,source in [('bill_days','bills'),('order_days','orders'),('refund_days','refunds')]:
             covered=set(old.get(key,old_dates)) & old_dates
             accepted={d for d,t in verified_days(db,mid,source).items() if start<=d<str(today) and t[:10]>d}
@@ -401,12 +408,12 @@ def enrich(cache,folder,mid,*,sales_db=None):
                     if row[0] in out['bills'] and list(row[1:4])!=out['bills'][row[0]][:3]:
                         accepted.discard(row[1]);covered.discard(row[1]);continue
                     out['bills'][row[0]]=list(row[1:])
-            out[key]=sorted(covered|accepted)
+            out[key]=sorted((covered|accepted)-set(rejected.get(source,{})))
         import service_expenses
         choices=service_expenses.decisions(folder,mid)
         out['service_decisions']={bid:service_expenses.match(choices,mid,bid,values)
                                   for bid,values in out['bills'].items() if bid in choices}
-        out['account_days']=ad_days(db,mid)
+        out['account_days']=ad_days(db,mid) if 'ad_flow' in tables else {}
         if 'promotion_report' in tables:
             out['daily_ads']={d:v for d,v in db.execute(
                 'select day,amount from promotion_report where mid=? and day<?',(mid,str(today)) ) if type(v) is int and v>=0}
@@ -415,6 +422,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
         cases=list(db.execute("select * from cases where mid=? and status='退款成功' and day is not null",(mid,)))
         debits=list(db.execute("select * from bills where mid=? and (kind='退款' or detail='退款退优惠券')",(mid,)))
         matched=reconcile(cases,debits,complete)
+        blocked=block_links(cases,matched,rejected['refunds'])
         verified=verified_order_ids(cases,debits,matched,complete)
         # A coupon booking can post later than the refund it accompanies.
         # Require exact agreement with the merged cache before carrying proof.
@@ -467,6 +475,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
                     (not r['opened'] or r['opened']>r['day'] or
                      (r['opened']>=start and r['opened'] not in closed_applications))]
         out['refund_application_gaps']={r['day'] for r in incomplete}
+        out['refund_application_gaps'].update(rejected['refunds'])
+        out['pending_refund_orders'].update(blocked)
         out['pending_refund_orders'].update(r['sn'] for r in incomplete if r['sn'])
         # Inspect retained postings even outside the live profit window. An
         # absent charge is not proof of how much the platform or shop bore.
@@ -478,6 +488,8 @@ def enrich(cache,folder,mid,*,sales_db=None):
             _,out['sale_conflicts']=reconcile_sales(sales_db,mid,db.execute(
                 'select sn,day,received from parts where mid=? and day between ? and ?',(mid,start,str(today))),
                 closed_orders & window)
+        for day,keys in rejected['orders'].items():
+            out.setdefault('sale_conflicts',{}).setdefault(day,set()).update(keys)
         care=policy(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)).fetchall(),
                     db.execute("select * from parts where mid=?",(mid,)),matched,reviews(folder,mid),
                     complete,closed_orders,closed_applications)

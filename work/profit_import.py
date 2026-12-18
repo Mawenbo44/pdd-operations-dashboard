@@ -70,12 +70,13 @@ from profit_store import connect, cash, shop
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 
-def save_orders(orders, lo, hi, expected_mid):
+def save_orders(orders, lo, hi, expected_mid, *, folder=None):
     """A completed CSV is usable independently of the after-sales report."""
     dt.date.fromisoformat(lo)
     dt.date.fromisoformat(hi)
     if lo > hi:
         raise ValueError('订单日期范围无效')
+    if folder is not None:orders=list(orders)
     full = {}
     for row in orders:
         sn = row['订单号'].strip()
@@ -90,12 +91,24 @@ def save_orders(orders, lo, hi, expected_mid):
             raise ValueError('已成交订单缺少商家实收或有效件数')
         full[sn] = (expected_mid,sn,sn,row['样式ID'].strip(),row['商品'],row['商品规格'],
                     day,qty,cash(amount) if amount else None,when or None,row['商品id'].strip(),status)
-    with closing(connect()) as db, db:
-        if shop(db) != expected_mid:
-            raise ValueError('订单报表店铺不符')
+    from snapshot_guard import paired,Conflict,reject_all
+    from order_evidence import parts
+    import profit_store
+    with paired(folder or Path(profit_store.DB).parent,expected_mid) as db:
         previous = {r[0] for r in db.execute('select sn from p_sale where mid=? and day between ? and ?', (expected_mid,lo,hi))}
         if previous - full.keys() or any(not full[sn][6] for sn in previous):
             raise ValueError('订单报表缺少历史成交单，保留上次快照')
+        conflicts=[]
+        for sn,day,income in db.execute('select sn,day,income from p_sale where mid=? and day is not null',(expected_mid,)):
+            if sn not in full:continue
+            new=full[sn]
+            if day!=new[6]:
+                conflicts.append(Conflict('orders',sn,sn,[day,new[6]],'day',day,new[6]))
+            if income is not None and income!=new[8]:
+                conflicts.append(Conflict('orders',sn,sn,[day],'income',income,new[8]))
+        reject_all(conflicts)
+        if folder is not None:
+            parts(db,expected_mid,orders,lo,hi,paired=True)
         db.executemany('''insert or replace into p_sale
             (mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status)
             values (?,?,?,?,?,?,?,?,?,?,?,?)''',full.values())

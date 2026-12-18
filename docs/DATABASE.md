@@ -134,3 +134,32 @@ LIMIT 1;
 
 - `collection.db.bills` 继续按店铺与原始编号索引。导出本地编号与实时编号互验时，先保留已有对应，再逐项匹配同店、入账秒、日期、订单号、有符号金额、类型、明细及描述。导出日须整日一一匹配。原主键、人工核对和导出证据保留，平台编号写入 `meta.platformBillId`。冲突、歧义或缺行时回滚。
 - `product_payment` 由商品流量采集初始化，主键为 `mid,day,gid`，保存金额分值与原始元值、支付单数和件数、成功时间与最近尝试状态。缺字段或重新采集失败保留旧值并标记过期。读取不建表，旧库缺表时不输出商品定位。只读证据不改变利润。回退程序时可保留此表和元数据。
+
+## 退款和实收复采的事务边界
+
+售后整窗、历史申请日回查和单行订单正式导入使用同一店铺目录的文件库。主连接打开 `pdd.db`，附加 `collection.db`，两库均要求使用 SQLite 回滚日志。按完整窗口或单个历史申请日提交。初始化表结构可以单独完成，业务明细、来源快照及覆盖标记在同一事务内生效。多商品行仍只保存商品凭据，暂停覆盖正式实收。独立跨期单笔核查不证明整日覆盖。
+
+`collection.db.snapshot_conflicts` 是新增的冲突日志。按店铺 `mid`、来源 `source`、业务键 `item`、订单 `sn` 和受影响日期 `day` 查询。订单以订单号为键，售后以售后编号为键。字段 `field` 标识差异类型，`prior` 和 `incoming` 保存 JSON 值，金额单位为分。退款申请日、原结案日和新结案日可能不同，同一冲突可以对应多行，不能将这些行汇总为退款。检测时间为 `detected`，复核通过后填写 `resolved`。查询旧库时没有此表视为没有新增日志，不在只读路径建表。
+
+拒绝批次时回滚业务写入，单独保留冲突和受影响的覆盖状态。用以下只读查询按店铺定位待核日期。
+
+```sql
+SELECT source, day, field, count(DISTINCT item) AS affected
+FROM snapshot_conflicts
+WHERE mid = :mid AND resolved IS NULL
+GROUP BY source, day, field
+ORDER BY day, source;
+```
+
+升级前先暂停该店写入，成对备份并在副本验证两库。旧版可能已产生主账有成功退款而售后库缺行的记录。可将凭据库以只读方式附加为 `evidence`，对主账执行下列检查。仅凭差异不能判定哪一侧正确，须核对原始报表和资金流水。
+
+```sql
+SELECT p.day, count(*) AS affected
+FROM p_ref p LEFT JOIN evidence.cases c ON c.mid=p.mid AND c.ref=p.ref
+WHERE p.mid=:mid AND p.status='退款成功'
+  AND (c.ref IS NULL OR c.sn IS NOT p.sn OR c.day IS NOT p.day
+       OR c.amount IS NOT p.cents OR c.status IS NOT p.status)
+GROUP BY p.day;
+```
+
+保留历史备份和原始导出，按申请日补取售后、按成交日补取订单，再逐笔核对结案日和资金入账日。缺失的旧退券金额无法从空值推断。回退时应同时恢复同一备份时点的两库，旧版程序不能完整识别新冲突日志。

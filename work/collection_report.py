@@ -260,12 +260,15 @@ def build(db,mid,label,official,choices=None,payments=None):
     cases=list(rows('cases'))
     settled={d for d in scopes['bills'] if complete('bills',d)}
     links=refund_links(cases,all_bills,settled)
+    from snapshot_guard import pending as pending_conflicts,block_links
+    rejected=pending_conflicts(db,mid,'refunds')
+    block_links(cases,links,rejected)
     from refund_links import posting_dates
     result['refundTiming']=posting_dates(cases,all_bills,links,settled)
     order_only=order_vouchers(cases,all_bills,links,settled)
     refunded_sn,charged_sn,unresolved=refund_totals(cases,links,order_only)
     success_count=Counter()
-    unverified_openings=set()
+    unverified_openings=set(rejected)
     assigned={}
     order_bids=set()
     for sn,vouchers in order_only.items():
@@ -308,6 +311,8 @@ def build(db,mid,label,official,choices=None,payments=None):
     conflicts={}
     result['saleTotals']=sale_totals(db,mid,parts,{d for d in span if d<hi and complete('orders',d)},
                                      conflicts=conflicts)
+    for day,keys in pending_conflicts(db,mid,'orders').items():
+        conflicts.setdefault(day,set()).update(keys)
     history_start=start
     while str(history_start-dt.timedelta(days=1)) in settled:history_start-=dt.timedelta(days=1)
     last_gap=max((d for d in span if d<hi and d not in settled),default='')

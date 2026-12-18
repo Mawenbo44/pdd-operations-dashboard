@@ -186,12 +186,12 @@ def _refresh(shop,step):
    if outside_count(DATA,int(mid),orders,lo,hi,expected):return
    from order_evidence import persist,parts
    step[0]='核对并保存订单商品行'
-   multi=persist(DATA,parts,int(mid),orders,lo,hi)
-   if multi:
+   if len({r['订单号'].strip() for r in orders})!=len(orders):
+    persist(DATA,parts,int(mid),orders,lo,hi)
     # Do not count a repeated order-level amount once per SKU in legacy profit tables.
     raise ValueError('已保留所有商品行。多行订单金额分摊待核，暂停覆盖正式实收')
    step[0]='核对并保存订单实收'
-   save_orders(orders,lo,hi,int(mid))
+   save_orders(orders,lo,hi,int(mid),folder=DATA)
    mark(DATA,int(mid),'order_window','ok','')
    if include_payments and orders and all('支付时间' in r for r in orders):
     try:

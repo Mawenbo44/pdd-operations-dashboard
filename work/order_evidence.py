@@ -1,6 +1,7 @@
 """Persist only selected business columns and cross-reference after-sale records."""
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
+import snapshot_guard as guard
 import datetime as dt
 from business_ledger import connect,record,dates,stamp
 from profit_store import cash
@@ -12,6 +13,7 @@ REFUND_FIELDS = ('id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus
 
 
 def init(db):
+    guard.init(db)
     db.executescript("""
        create table if not exists parts(mid integer,sn text,line integer,day text,gid text,sku text,
         spec text,qty integer,total integer,paid integer,platform integer,received integer,status text,checked text,
@@ -31,7 +33,7 @@ def money(row,field):
     return cash(value) if value and value not in ('-','--') else None
 
 
-def parts(db,mid,rows,lo,hi):
+def parts(db,mid,rows,lo,hi,*,paired=False):
     from profit_import import check_trade_date
     counts=dict.fromkeys(dates(dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)),0)
     groups=defaultdict(list)
@@ -53,20 +55,32 @@ def parts(db,mid,rows,lo,hi):
             raise ValueError('同单商品行重复或成交时间冲突')
         groups[sn].append(item)
         if day in counts:counts[day]+=1
-    with db:
-        db.execute('begin immediate')
+    with nullcontext() if paired else guard.transaction(db,mid):
         old=defaultdict(list)
-        for sn,day,sku,qty,status,gid in db.execute('select sn,day,sku,qty,status,gid from parts where mid=?',(mid,)):
-            old[sn].append((day,sku,qty,status,gid))
+        for sn,day,sku,qty,status,gid,*amounts in db.execute('select sn,day,sku,qty,status,gid,total,paid,platform,received from parts where mid=?',(mid,)):
+            old[sn].append((day,sku,qty,status,gid,amounts))
             if day and lo<=day<=hi and sn not in groups:raise ValueError('官方报表缺少历史订单')
+        conflicts=[]
         for sn,lines in groups.items():
-            for day,sku,qty,status,gid in old[sn]:
-                if day and not any((r[3],r[5],r[7],r[4])==(day,sku,qty,gid) for r in lines):
-                    raise ValueError('订单商品行缺失')
+            for day,sku,qty,status,gid,amounts in old[sn]:
+                if day:
+                    candidates=[r for r in lines if (r[3],r[5],r[7],r[4])==(day,sku,qty,gid)]
+                    if not candidates:
+                        raise ValueError('订单商品行缺失')
+                    # A previously absent component may be filled, never silently revised.
+                    def matches(r):
+                        return all(v is None or v==r[8+i] for i,v in enumerate(amounts))
+                    if not any(matches(r) for r in candidates):
+                        for i,field in enumerate(('total','paid','platform','income')):
+                            current=candidates[0][8+i]
+                            if amounts[i] is not None and amounts[i]!=current:
+                                conflicts.append(guard.Conflict('orders',sn,sn,[day],field,amounts[i],current))
                 if status!=lines[0][-2]:
                     db.execute('insert or replace into changes values(?,?,?,?,?)',(mid,sn,now,status,lines[0][-2]))
+            if paired:guard.resolve(db,mid,'orders',sn)
             db.execute('delete from parts where mid=? and sn=?',(mid,sn))
             db.executemany('insert into parts values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lines)
+        guard.reject_all(conflicts)
         record(db,mid,'orders',counts)
     return {sn for sn,g in groups.items() if len(g)>1}
 
@@ -77,12 +91,15 @@ def case_row(mid,key,r,now):
     opened=day_of(r['createdAt'])
     if closed and closed<opened:
         raise ValueError('售后结案日早于申请日')
+    coupon=r.get('returnCouponAmount')
+    if coupon is not None and (type(coupon) is not int or coupon<0):
+        raise ValueError('退券金额无效')
     return (mid,key,sn,opened,closed,amount,r.get('goodsNumber'),str(r.get('goodsSpec') or '').strip(),
             r.get('afterSalesReasonDesc'),r.get('afterSalesTypeName'),status,r.get('returnCouponAmount'),
             r.get('orderAmount'),now)
 
 
-def cases(db,mid,items,start,end):
+def cases(db,mid,items,start,end,*,paired=False):
     counts=dict.fromkeys(dates(start,end),0)
     now=stamp()
     values=[]
@@ -93,15 +110,36 @@ def cases(db,mid,items,start,end):
             raise ValueError('售后来源缺少关键字段')
         counts[opened]+=1
         values.append(row)
-    with db:
-        db.execute('begin immediate')
-        for key,opened in db.execute('select ref,opened from cases where mid=?',(mid,)):
-            if opened in counts and key not in items:raise ValueError('已记录的售后单缺失')
-        for v in values:
-            old=db.execute('select sn,day,amount from cases where mid=? and ref=?',v[:2]).fetchone()
-            if old and (old[0]!=v[2] or old[1] and (old[1],old[2])!=(v[4],v[5])):
-                raise ValueError('已确认售后变化')
+    with nullcontext() if paired else guard.transaction(db,mid):
+        conflicts=[]
+        for key,opened,sn,day in db.execute('select ref,opened,sn,day from cases where mid=?',(mid,)):
+            if opened in counts and key not in items:
+                conflicts.append(guard.Conflict('refunds',key,sn,[opened,day],'missing',True,False))
+        merged={}
+        for i,v in enumerate(values):
+            key,sn,opened,day,amount=v[1:6]
+            old=db.execute('select sn,opened,day,amount,coupon,checked from cases where mid=? and ref=?',v[:2]).fetchone()
+            raw=dict(items[key])
+            if old:
+                days=[opened,day,old[1],old[2]]
+                if old[0]!=sn or old[1]!=opened or old[2] and old[2:4]!=(day,amount):
+                    conflicts.append(guard.Conflict('refunds',key,old[0],days,'case',old[:4],v[2:6]))
+                if old[4] is not None:
+                    if v[11] is None:
+                        values[i]=v[:11]+(old[4],v[12],old[5])
+                        raw['returnCouponAmount']=old[4]
+                    elif old[4]!=v[11]:
+                        conflicts.append(guard.Conflict('refunds',key,sn,days,'coupon',old[4],v[11]))
+            if paired:
+                prior=db.execute('select sn,day,cents from p_ref where mid=? and ref=?',v[:2]).fetchone()
+                if prior and (prior[0]!=sn or prior[1] and prior[1:]!=(day,amount)):
+                    conflicts.append(guard.Conflict('refunds',key,prior[0],[opened,day,prior[1]],'posting',prior[:],(sn,day,amount)))
+            if paired:guard.resolve(db,mid,'refunds',key,coupon_present=v[11] is not None)
+            merged[key]=raw
+        guard.reject_all(conflicts)
         db.executemany('insert or replace into cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',values)
+        if paired:
+            return merged,counts
         record(db,mid,'refunds',counts)
 
 

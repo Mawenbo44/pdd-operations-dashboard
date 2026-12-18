@@ -7,9 +7,27 @@ os.environ.update(PDD_DATA_DIR=str(DATA),PDD_DB_PATH=str(DATA/'pdd.db'),PDD_HEAL
 from collect_details import CM,DS,connect_shop,post,resolve_mall_id
 TZ=dt.timezone(dt.timedelta(hours=8))
 
+def save_window(mid,items,first,last,scope=None):
+    from snapshot_guard import paired
+    from order_evidence import cases
+    from profit_import import save_refunds
+    from business_ledger import record
+    with paired(DATA,mid) as db:
+        merged,counts=cases(db,mid,items,first,last,paired=True)
+        db.execute('create table if not exists profit_source(shop integer,kind text,id text,data text,primary key(shop,kind,id))')
+        db.executemany('insert or replace into profit_source values(?,?,?,?)',
+                       [(mid,'refunds',k,json.dumps(v,ensure_ascii=False)) for k,v in merged.items()])
+        through=last
+        if scope:
+            db.execute('create table if not exists profit_scope(shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))')
+            db.execute('insert or replace into profit_scope values(?,?,?,?,?)',(mid,'refunds',*scope,len(items)))
+            through-=dt.timedelta(days=1)
+        save_refunds(db,mid,merged,str(first),str(through))
+        record(db,mid,'refunds',counts)
+
+
 def run():
     """Collect the platform's after-sales list with a stable total, including open cases."""
-    from profit_import import connect, save_refunds
     from incremental_profit import midnight
     from contextlib import closing
     shop = CM.find_shop('新店铺')
@@ -48,16 +66,7 @@ def run():
         else:
             raise ValueError('售后列表超出本次采集上限')
         resolve_mall_id(c,[],mid)
-        with closing(connect()) as db, db:
-            db.execute('create table if not exists profit_source(shop integer,kind text,id text,data text,primary key(shop,kind,id))')
-            db.executemany('insert or replace into profit_source values(?,?,?,?)',
-                           [(mid,'refunds',k,json.dumps(v,ensure_ascii=False)) for k,v in items.items()])
-            db.execute('create table if not exists profit_scope(shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))')
-            db.execute('insert or replace into profit_scope values(?,?,?,?,?)',(mid,'refunds',start,end,total))
-            # Scope is by application date. Closed-day amounts still need the daily cross-check.
-            save_refunds(db,mid,items,str(since),str(today-dt.timedelta(days=1)))
-        from order_evidence import persist,cases
-        persist(DATA,cases,mid,items,since,today)
+        save_window(mid,items,since,today,(start,end))
         print('售后列表行数',total,flush=True)
         # Refresh the original application dates of unresolved cases that rolled out of the main window.
         for day in pending:
@@ -77,9 +86,7 @@ def run():
                 if not data['list'] or len(follow)>expected:raise ValueError('历史售后分页未完成')
             else:raise ValueError('历史售后分页超过上限')
             resolve_mall_id(c,[],mid)
-            persist(DATA,cases,mid,follow,day,day)
-            with closing(connect()) as db,db:
-                save_refunds(db,mid,follow,str(day),str(day))
+            save_window(mid,follow,day,day)
     finally:
         c.close()
 
