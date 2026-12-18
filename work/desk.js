@@ -1387,7 +1387,16 @@ async function load(){
   const shops=rows.filter(s=>s.status==='ready'),loadedDay=today();
   if(state.loadedDay&&(state.role!==me.role||state.primary!==me.primary||
     state.shops.some(old=>!shops.some(s=>s.id===old.id&&s.mall===old.mall))))return changeAccount(true);
-  const ready=await Promise.allSettled(shops.map(s=>request('/shop/'+s.id+'/desk/summary')));
+  const loading=!state.loadedDay&&$('view').querySelector('.loading');
+  let completed=0;
+  const progress=()=>{
+   if(loading&&tick===refreshSeq&&shops.length)loading.textContent=`正在核对店铺数据（${completed}/${shops.length}）…`;
+  };
+  progress();
+  const ready=await Promise.allSettled(shops.map(async s=>{
+   try{return await request('/shop/'+s.id+'/desk/summary')}
+   finally{completed++;progress()}
+  }));
   if(tick!==refreshSeq)return;
   const next=new Map();
   ready.forEach((res,i)=>{

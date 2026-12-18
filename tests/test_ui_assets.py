@@ -1,6 +1,8 @@
 """Exercise the authenticated asset routes that the browser fixture serves from disk."""
 
 import base64
+import gzip
+import json
 import hashlib
 import io
 import re
@@ -15,7 +17,7 @@ from deploy.auto import health, source
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / 'work'
 with patch.object(sys, 'path', [str(WORK), *sys.path]):
-    from native_web import Gateway
+    from native_web import Gateway, summary_gate
 
 NEW = {'/desk/' + name for name in ('typography.css', 'surface.css', 'orbit.css', 'orbit.js', 'motion.js', 'scene.js')}
 SCENE = '/desk/atmosphere.css'
@@ -34,7 +36,7 @@ class DeskLinks(HTMLParser):
             self.paths.append(attrs['href'])
 
 
-def request(path, *, workspace='a' * 32, role='viewer', method='GET'):
+def request(path, *, workspace='a' * 32, role='viewer', method='GET', http_headers=None):
     # Run both dispatch and send without opening a socket, store or account registry.
     gateway = Gateway.__new__(Gateway)
     gateway.command = method
@@ -44,6 +46,7 @@ def request(path, *, workspace='a' * 32, role='viewer', method='GET'):
         gateway.headers['X-Pdd-Workspace'] = workspace
     if role is not None:
         gateway.headers['X-Pdd-Role'] = role
+    gateway.headers.update(http_headers or {})
     gateway.wfile = io.BytesIO()
     gateway.send_response = Mock()
     gateway.send_header = Mock()
@@ -63,8 +66,53 @@ class DeskAssets(unittest.TestCase):
         headers = dict(call.args for call in gateway.send_header.call_args_list)
         self.assertEqual(headers['Content-Type'], mime + '; charset=utf-8')
         self.assertEqual(headers['Content-Length'], str(len(body)))
-        self.assertEqual(headers['Cache-Control'], 'no-store')
+        if route.endswith(('.css','.js')):
+            self.assertEqual(headers['Cache-Control'], 'private, no-cache')
+            self.assertIn('ETag', headers)
+        else:
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertNotIn('ETag', headers)
         return body
+
+    def test_gzip_and_authorized_revalidation(self):
+        path = '/desk/app.css'
+        def response(**headers):
+            result = request(path, http_headers=headers)
+            values = dict(call.args for call in result.send_header.call_args_list)
+            return result, values, result.wfile.getvalue()
+
+        _, default, raw = response()
+        _, headers, compressed = response(**{'Accept-Encoding':'br, gzip;q=0.8'})
+        self.assertEqual(gzip.decompress(compressed), raw)
+        self.assertLess(len(compressed), len(raw))
+        self.assertEqual(headers['Vary'], 'Accept-Encoding')
+        self.assertNotEqual(headers['ETag'], default['ETag'])
+        options = {'Accept-Encoding':'gzip','If-None-Match':headers['ETag']}
+        cached, _, body = response(**options)
+        cached.send_response.assert_called_once_with(304)
+        self.assertEqual(body, b'')
+        request(path, workspace=None, http_headers=options).send_error.assert_called_once_with(403)
+        options['Accept-Encoding']='gzip;q=0, br'
+        full, _, body = response(**options)
+        self.assertEqual(body,raw)
+        full.send_response.assert_called_once_with(200)
+
+    def test_summary_compression_preserves_business_data_and_never_caches(self):
+        row = dict(label='测试店', status='ready', mall='1', workspace='a'*32)
+        data = {'days':[{'profit':None, 'income':123, 'cost':None}]*90}
+        with patch('account_manager.belongs',return_value=True), patch('account_manager.get',return_value=row), patch('merchant_console.fetch',return_value=data):
+            result = request('/shop/'+'f'*32+'/desk/summary',http_headers={
+                'Accept-Encoding':'gzip','If-None-Match':'*'})
+        result.send_response.assert_called_once_with(200)
+        values = dict(call.args for call in result.send_header.call_args_list)
+        self.assertEqual(values['Cache-Control'],'no-store')
+        self.assertNotIn('ETag',values)
+        self.assertEqual(json.loads(gzip.decompress(result.wfile.getvalue())), data)
+
+    def test_gate_is_scoped_to_the_current_workspace(self):
+        with summary_gate('primary'):
+            self.assertTrue(summary_gate('primary').locked())
+            self.assertFalse(summary_gate('b'*32).locked())
 
     def test_entry_points_and_release_health_hashes(self):
         hashes = health.asset_hashes(ROOT)

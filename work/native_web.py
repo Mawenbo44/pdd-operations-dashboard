@@ -1,5 +1,11 @@
 """Authenticated public traffic reaches this loopback gateway through Nginx."""
 import datetime
+import gzip
+import hashlib
+import threading
+import weakref
+from contextlib import nullcontext
+from functools import lru_cache
 import html
 import http.client
 import json
@@ -115,6 +121,38 @@ def overview(day,rows=None):
                 estimated=any(r['estimated'] for r in items))
 
 
+# Concurrent SQLite/Python summaries in one process contend on the GIL.
+# Hold the workspace gate only for computation, never during client I/O.
+_summary_gates = weakref.WeakValueDictionary()
+_summary_guard = threading.Lock()
+
+
+def summary_gate(workspace):
+    with _summary_guard:
+        gate = _summary_gates.get(workspace)
+        if gate is None:
+            gate = threading.Lock()
+            _summary_gates[workspace] = gate
+        return gate
+
+
+def accepts_gzip(header):
+    for item in header.lower().split(','):
+        token, _, params = item.partition(';')
+        if token.strip() == 'gzip':
+            if not params.strip():
+                return True
+            q = re.fullmatch(r'\s*q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)\s*',params)
+            return bool(q and float(q[1]) > 0)
+    return False
+
+
+@lru_cache(maxsize=64)
+def static_variant(raw, compress):
+    body = gzip.compress(raw, compresslevel=5, mtime=0) if compress else raw
+    return body, '"' + hashlib.sha256(body).hexdigest() + '"'
+
+
 class Gateway(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options","nosniff")
@@ -124,15 +162,33 @@ class Gateway(BaseHTTPRequestHandler):
     def send(self, status, body, kind="text/html; charset=utf-8"):
         if isinstance(body,str):
             body = body.encode()
+        # Revalidate only generic scripts and styles after authorization.
+        # Never cache JSON, member identity, exports or any business response.
+        path=urlsplit(self.path).path
+        static=(status==200 and self.command=='GET' and path.startswith('/desk/')
+                and kind.split(';')[0] in ('text/css','application/javascript'))
+        summary=(status==200 and self.command=='GET'
+                 and re.fullmatch('/shop/[0-9a-f]{32}/desk/summary',path))
+        compressed=(static or summary) and len(body)>=1024 and accepts_gzip(self.headers.get('Accept-Encoding',''))
+        if static:
+            body,tag=static_variant(body,bool(compressed))
+            if self.headers.get('If-None-Match')==tag:
+                status=304
+        elif compressed:
+            body=gzip.compress(body,compresslevel=3,mtime=0)
         self.send_response(status)
+        if static or summary:self.send_header('Vary','Accept-Encoding')
+        if static:self.send_header('ETag',tag)
+        if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header("Content-Type",kind)
         if kind=='application/zip':
             self.send_header("Content-Disposition",'attachment; filename="shop-reports.zip"')
         if kind.endswith('spreadsheetml.sheet'):
             self.send_header("Content-Disposition",'attachment; filename="sku-costs.xlsx"')
-        self.send_header("Cache-Control","no-store")
+        self.send_header("Cache-Control","private, no-cache" if static else "no-store")
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
+        if status==304:return
         try:self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError):pass
 
@@ -421,11 +477,12 @@ class Gateway(BaseHTTPRequestHandler):
         if not post and re.fullmatch('/desk/[a-z]+',endpoint):
             if endpoint=='/desk/export' and role!='owner':return self.send_error(403)
             try:
-                row=accounts.get(key)
-                if row['status']!='ready' or not row['mall']:return self.send_error(404)
-                if row['workspace']!=workspace:return self.send_error(404)
-                if endpoint=='/desk/decisions':return self.send_error(404)
-                info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
+                with summary_gate(workspace) if endpoint=='/desk/summary' else nullcontext():
+                    row=accounts.get(key)
+                    if row['status']!='ready' or not row['mall']:return self.send_error(404)
+                    if row['workspace']!=workspace:return self.send_error(404)
+                    if endpoint=='/desk/decisions':return self.send_error(404)
+                    info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
                 if endpoint=='/desk/export':return self.send(200,info,'application/zip')
                 payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
                 return self.send(200,payload,'application/json; charset=utf-8')
