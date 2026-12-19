@@ -107,7 +107,7 @@ def split_refund(case,ledger,unique,verified):
     return p,v,('退款已含退券' if v and p+v==case['amount'] else '同日扣账匹配')
 
 
-def report(folder,mid,label,*,refund_facts=False):
+def report(folder,mid,label,*,refund_facts=False,on_evidence=None):
     with closing(connect(folder,True)) as db:
         db.execute('attach database ? as mainshop',((folder/'pdd.db').resolve().as_uri()+'?mode=ro',))
         db.execute('begin')
@@ -119,10 +119,11 @@ def report(folder,mid,label,*,refund_facts=False):
             cache=read_cache(folder,mid)
             return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
                          read_checked(folder,mid,db,cache),refund_facts=refund_facts,
+                         on_evidence=on_evidence,
                          cached_bills=(cache or {}).get('bills',{}),cached_refunds=(cache or {}).get('refunds',{}))
 
 
-def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None,cached_refunds=None):
+def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None,cached_refunds=None,on_evidence=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
     from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL,delivery_progress
@@ -377,6 +378,9 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if refund_facts:
             result['disputedOrders']=disputed
             result['refundFacts']=facts
+    if on_evidence is not None:
+        # Keep the raw inputs in this read transaction, out of report responses.
+        on_evidence(db,mid,span[:-1],parts,carts,cases,links,accrued,facts,all_bills,shares,choices)
     for d in conflicts:
         result['saleTotals'].pop(d,None)
     history_start=start

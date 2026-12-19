@@ -8,6 +8,8 @@ from profit_store import cash
 from payment_reconciliation import accounting_matches as payment_matches
 
 TZ = dt.timezone(dt.timedelta(hours=8))
+PRICE_CONFLICT='商品成本与版本明细复算不符'
+FEE_CONFLICT='平台净费用与变更记录复算不符'
 ORDER_COST_GAP='多规格订单需补整单实际成本'
 SKU_COST_GAP='SKU 成本或件数待核'
 SUPPLEMENT_COST_GAP='补差价 SKU 成本计法待确认'
@@ -101,7 +103,7 @@ def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=F
     return gaps
 
 
-def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, costs, today, inc,*,exemptions=None):
+def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, costs, today, inc,*,exemptions=None,line_costs=None):
     gaps = []
     if day >= today:
         gaps.append('当日尚未结算' if day == today else '日期尚未到达')
@@ -128,7 +130,12 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     for row in sales:
         sku, qty = row['sku'], row['qty']
         amount,waived=costs.sale_cost(row['sn'],sku,day,qty,row['income'],exempt)
+        if line_costs is not None and day in line_costs:
+            line_costs[day][row['sn']]=amount
         if waived and amount==0:continue
+        if amount is None and costs.price_conflict(row['sn'],sku,day,qty):
+            gaps.append(PRICE_CONFLICT)
+            continue
         if costs.bundle(row['sn'],sku,day,qty):
             if amount is None:
                 missing_lines=costs.missing_items(row['sn'],day)
@@ -153,7 +160,7 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         gaps.append(f'{missing} 件缺成本')
     if need_total:gaps.append(ORDER_COST_GAP)
     if need_supplement:gaps.append(SUPPLEMENT_COST_GAP)
-    if need_total or need_supplement or missing or unmatched or not all(orders) or len(orders)!=len(sales):
+    if PRICE_CONFLICT in gaps or need_total or need_supplement or missing or unmatched or not all(orders) or len(orders)!=len(sales):
         cost = None
     if (inc or {}).get('fulfilmentGap'):
         cost=None
@@ -257,7 +264,7 @@ def _confirmed_before_cost(row,inc):
     return inc.get('before_cost')==row['income']-sum(row[k] for k in ('refund','spend','fee','other'))
 
 
-def reconcile(data, today=None):
+def reconcile(data, today=None, *, line_costs=None):
     """One result per observed day. The UI flags unobserved days in the range."""
     today = today or dt.datetime.now(TZ).date().isoformat()
     sales, refunds, promos = (grouped(data[key]) for key in ('sales', 'refunds', 'promo'))
@@ -267,7 +274,7 @@ def reconcile(data, today=None):
     coverage = {(r['kind'], r['day']): r for r in data['coverage']}
     days = set(daily) | set(sales) | set(refunds) | set(promos) | set(fees) | {d for _, d in coverage}
     from cost_book import Rates
-    costs = Rates(data['costs'],data.get('costSettings'))
+    costs = Rates(data['costs'],data.get('costSettings'),isolate_conflicts=True)
 
     loaded = defaultdict(list)
     for row in data['loaded']:
@@ -283,13 +290,16 @@ def reconcile(data, today=None):
                    for record in (r,r['conflictRecord']) if record['day']}
     summaries = [
         calculate_day(day, sales[day], refunds[day], promos[day], fees.get(day), daily.get(day),
-                      coverage, loaded, costs, today, incremental.get(day),exemptions=exemptions)
+                      coverage, loaded, costs, today, incremental.get(day),exemptions=exemptions,line_costs=line_costs)
         for day in sorted(days)
     ]
     # An import can reject a correction older than the rolling dashboard.
     # The old row remains available for audit, never for a confirmed total.
     for row in summaries:
         day=row['day']
+        if day in data.get('feeConflicts',()):
+            row.update(fee=None,fee_source=None,balanceBeforeOther=None,profit=None)
+            row['gaps'].append(FEE_CONFLICT)
         if day in incremental:continue
         if day in conflict_days:
             row.update(refund=None,profit=None)

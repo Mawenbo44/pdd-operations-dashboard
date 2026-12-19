@@ -101,7 +101,7 @@ def plan(today,full,only_today):
     if full=='review':
         return [('昨日交易与流量复查',['review-daily']),('生成看板',['report'])]
     if full=='repair':
-        return [('推广、流量和资金补采',['phase-data']),('生成看板',['report'])]
+        return [('交易、售后、推广、流量和资金补采',['phase-data','--repair']),('生成看板',['report'])]
     if only_today:
         return [('今日订单、退款和资金流水',['today-sync']),('生成看板',['report'])]
     stages = [('交易日报、商品和推广',['details','--shop','新店铺','--start',str(today-dt.timedelta(days=1)),
@@ -226,7 +226,7 @@ def _run_stages(full,only_today,folder,mode,job,journal):
                 result='未完整'
                 failed.append(label)
         if job:journal(job_history.finish,job,n,result)
-        if args==['phase-data'] and needs_discount_refresh(folder):
+        if args[0]=='phase-data' and needs_discount_refresh(folder):
             queue.insert(n,('逐单核对店铺优惠',['order-discounts']))
     if pending_trade is not None:
         # The trade list can legitimately lack zero values. Verify it after

@@ -111,9 +111,24 @@ class PaymentViews(unittest.TestCase):
         self.addCleanup(shop.doCleanups)
         shop.seed([(6,3),(1,0)])
         window=(shop.a,shop.b)
+        # The payment proof alone cannot close profit. Supply both official
+        # zero-spend confirmations before checking the numeric profit card.
+        pending=desk.fetch(shop.root,1,'演示','summary')
+        unconfirmed=[r for r in pending['days'] if r['day'] in window]
+        self.assertEqual(len(unconfirmed),2)
+        self.assertTrue(all(r['profit'] is None and not r['profitConfirmed'] and
+                            '推广账户' in r['profitPendingReason'] for r in unconfirmed))
+        import business_ledger as ledger
+        import merchant_exports
+        merchant_exports.init(shop.aux)
+        with shop.aux:
+            ledger.record(shop.aux,1,'ad_account',dict.fromkeys(window,0))
+            shop.aux.executemany('insert into promotion_report values(1,?,0,?,?)',
+                                 [(d,ledger.stamp(),'proof') for d in window])
         summary=desk.fetch(shop.root,1,'演示','summary')
         days={r['day']:r for r in summary['days']}
         self.assertEqual([days[d]['profit'] for d in window],[300,0])
+        self.assertTrue(all(days[d]['profitConfirmed'] and days[d]['accounting']['replay']=='verified' for d in window))
         report=desk.fetch(shop.root,1,'演示','decisions',window)
         current=report['totals']['current']
         self.assertEqual((current['orders'],current['detailOrders'],current['noDealRefunds']),(7,3,4))

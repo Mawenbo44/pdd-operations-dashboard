@@ -51,12 +51,14 @@
 | GET 后缀 | 用途与结构 |
 | --- | --- |
 | `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取。`snapshot` 是同店数据版本的非空字符串，仅作相等比较 |
+| `/desk/summary` 的 `inspection` | 当前店铺从 `first` 到 `through` 的已结日检查。`expected` 等于 `verified`、`beforeCost`、`incomplete`、`replayConflicts` 四类天数之和。今天不计入。`missing` 按来源列缺口天数，`causes` 按处理类别列受影响天数，两组均可重叠，不可相加 |
+| `days[].accounting.replay` | `verified` 逐项相符，`beforeCost` 仅核到扣商品成本前，`incomplete` 依据未齐，`conflict` 复算不符，`open` 当日未结。与 `profitConfirmed` 配合判断，旧响应缺此字段不能直接推定通过。已结日未确认时，工作台摘要统一返回 `profit=null`，今日暂估仍单列。经营日报 CSV 末尾追加「明细复算」，不移动旧列 |
 | `/desk/summary` 的 `productTraffic` | `goods` 为已有流量行的实物商品数，包含当前已下架的实物。`adjustments` 为单列的补差价链接数。`unpublished` 为当前已下架且经核实昨日未披露的商品数。`published` 为披露访客及浏览量的行数。`waiting` 表示商品流量有待复查项。未披露的指标保留空值 |
 | `/desk/summary` 的 `days[]` | `orders` 为展示单数，`orderSource` 可为订单明细、订单增量、交易日报或待核。`reportedOrders` 为日报单数，`detailOrders` 为可用订单记录单数，未采全时为空。使用交易日报补充展示时 `available.orders` 仍为假，`income`、`cost` 和 `profit` 留空 |
 | `/desk/items` | 一次返回 `items`、`returns`、`traffic`、`goods`、`products`、`adproducts`、`campaigns`、`catalog` 等表。`causeAdvice` 将去除首尾空白的退款成功原因映射到抽查建议，空原因用「原因未提供」。商品盈亏、售后原因及 SKU 退款分析仅在本响应与同店 `/desk/summary` 的 `snapshot` 均存在且相同时计算，缺失或变化须刷新后复核 |
 | `/desk/{section}` | 读取下表中的明细，常用结构为 `fields` 列名与 `rows` 二维数组。执行历史独立生成 |
 | `/desk/export` | 店主下载整店 ZIP 报表包。与浏览器导出当前筛选表格的范围不同 |
-| `/status` | 单店同步状态。部分完成时可带 `notices` 字符串列表和 `sourceProgress`。后者包含已结日截止时间 `through`、总天数 `total`、综合核验通过天数 `passed`、各来源覆盖天数 `rows`，可代替首条说明展示。无提示时展示 `message`。原始 `ok`、`failed`、`revision` 不变 |
+| `/status` | 单店同步状态。部分完成时可带 `notices` 字符串列表和 `sourceProgress`。后者包含已结日截止时间 `through`、总天数 `total`、综合核验通过天数 `passed`、各来源覆盖天数 `rows`，可代替首条说明展示。六项来源行不能单独证明退款扣账完整。上次任务部分完成时，当前资料覆盖与已确认利润天数由当次巡检另行说明。无提示时展示 `message`。原始 `ok`、`failed`、`revision` 不变 |
 | `/desk/costs`、`/desk/costtemplate` | 店主读取成本账本、下载 XLSX 模板 |
 
 | 分区 | `section` |

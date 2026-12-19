@@ -8,6 +8,31 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import operations_status as ops
 
 class OperationsStatus(unittest.TestCase):
+    def test_old_partial_job_is_preserved_separately_from_current_data(self):
+        now=dt.datetime(2026,5,3,12,tzinfo=ops.TZ)
+        days=[dict(day=d,audit='核心核验通过') for d in ('2026-05-01','2026-05-02')]
+        fields=('trade','orders','bills','refunds','ad_report','traffic')
+        for missing in (0,1):
+            failed=['交易、售后、推广、流量和资金补采']
+            sync=dict(ok=False,busy=False,revision=8,failed=failed,message='请查看缺口后重试')
+            counts=dict(trade=0,orders=0,refunds=0,debits=missing,ads=0,bills=0,traffic=0)
+            inspection=dict(expected=2,verified=1,beforeCost=1-missing,incomplete=missing,
+                            replayConflicts=0,missing=counts)
+            info=dict(today='2026-05-03',days=days,sync=sync,coverage=dict.fromkeys(fields,2),
+                      inspection=inspection)
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                ops.explain_sync(tmp,1,info,{},now)
+                self.assertEqual((sync['ok'],sync['revision'],sync['failed']),(False,8,failed))
+                self.assertIn('已确认利润 1 天',sync['message'])
+                self.assertNotIn('重试',sync['message'])
+                self.assertEqual(len(sync['sourceProgress']['rows']),6)
+                if missing:
+                    self.assertNotIn('七项资料已齐',sync['message'])
+                    self.assertIn('退款扣账缺 1 天',sync['message'])
+                else:
+                    self.assertIn('七项资料已齐',sync['message'])
+                    self.assertIn('1 天仅核到扣商品成本前',sync['message'])
+
     def test_bill_export_wait_is_independent_of_a_realtime_block(self):
         now=dt.datetime(2026,12,14,15,tzinfo=ops.TZ)
         pending=dict(status='ok',stamp=(now-dt.timedelta(hours=2)).isoformat(),msg='')

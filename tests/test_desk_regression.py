@@ -616,6 +616,22 @@ class DeskBrowser(unittest.TestCase):
         p.locator('[data-job="/sync"]').click()
         self.assertEqual(self.posts,[(self.b,'sync/full')])
 
+    def test_old_job_status_cannot_claim_all_evidence_from_six_source_counts(self):
+        self.open('shop='+self.a)
+        progress=dict(through='2025-05-06',total=6,passed=5,
+                      rows=[dict(label=key,days=6) for key in ('交易','成交','资金','退款','推广','流量')])
+        response=dict(ok=False,busy=False,revision=3,failed=['历史补采'],
+                      notices=['六项摘要','退款扣账缺 1 天。已确认利润 5 天。'],sourceProgress=progress)
+        self.page.route('**/shop/*/status',lambda route:route.fulfill(json=response))
+        self.page.locator('#sync').click()
+        jobs=self.page.locator('#jobs')
+        jobs.get_by_text('退款扣账缺 1 天',exact=False).wait_for()
+        self.assertNotIn('历史已采全',jobs.inner_text())
+        self.assertIn('上次任务部分完成',jobs.inner_text())
+        jobs.locator('summary').click()
+        self.assertIn('历史补采',jobs.inner_text())
+        self.assertIn('5 / 6',jobs.inner_text())
+
     def test_removing_selected_shop_does_not_redirect_to_all(self):
         self.open('shop='+self.a)
         self.rows=self.rows[1:]

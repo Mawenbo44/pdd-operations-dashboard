@@ -83,6 +83,15 @@ def adjustment_sale(sn,sku,gid,title,qty,income,rule=None):
                 and (qty*rule['denomination']==income if rule else qty==income and adjustment_title(title)))
 
 
+def read_version(body):
+    """An unreadable version must shadow older prices, even in read-only views."""
+    try:
+        rate=json.loads(body)
+    except (TypeError,ValueError):
+        return None
+    return rate if isinstance(rate,dict) else None
+
+
 def settings(db,mid):
     import order_bundles
     result={'details':{},'orders':{}}
@@ -96,7 +105,7 @@ def settings(db,mid):
     if bundles:result['bundles']=bundles
     if has_table(db,'p_cost_detail'):
         for sku,day,raw in db.execute('SELECT sku,since,body FROM p_cost_detail WHERE mid=?',(mid,)):
-            result['details'].setdefault(str(sku),{})[day]=json.loads(raw)
+            result['details'].setdefault(str(sku),{})[day]=read_version(raw)
     if has_table(db,'p_cost_order'):
         result['orders']={str(sn):json.loads(raw) for sn,raw in db.execute(
             'SELECT sn,body FROM p_cost_order WHERE mid=?',(mid,))}
@@ -118,10 +127,24 @@ def settings(db,mid):
     return result
 
 
+def consistent_price(rate,base):
+    if not isinstance(rate,dict) or type(base) is not int or type(rate.get('unit')) is not int:
+        return False
+    if base<0 or rate['unit']!=base or type(rate.get('fixed')) is not int or rate['fixed']<0:
+        return False
+    if 'parts' not in rate:return True
+    parts,once=rate['parts'],rate.get('once')
+    return (isinstance(parts,dict) and set(parts)==set(PARTS)
+            and isinstance(once,list) and all(k in ('freight','pack') for k in once)
+            and len(once)==len(set(once)) and all(type(v) is int and v>=0 for v in parts.values())
+            and rate['fixed']==sum(parts[k] for k in once) and sum(parts.values())==base+rate['fixed'])
+
+
 class Rates:
-    def __init__(self,prices,options=None):
+    def __init__(self,prices,options=None,*,isolate_conflicts=False):
         options=options or {}
         self.prices=defaultdict(dict)
+        self.invalid=set()
         self.orders=dict(options.get('orders',{}))
         self.bundle_fees=dict(options.get('bundleFees',{}))
         self.bundles=options.get('bundles',{})
@@ -132,16 +155,28 @@ class Rates:
         self.money_skus={x[0] for x in self.supplements.values()}|set(self.link_conflicts.values())
         for row in prices:
             sku,day=str(row['sku']),row['since']
-            detail=options.get('details',{}).get(sku,{}).get(day)
-            rate=detail or {'unit':row['cents'],'fixed':0}
-            require(rate['unit']==row['cents'],'单件成本与明细不一致，请核对')
+            rate=options.get('details',{}).get(sku,{}).get(day,{'unit':row['cents'],'fixed':0})
+            if not consistent_price(rate,row['cents']):
+                # Never fall through to a cheaper, older version. Cost edits remain strict.
+                require(isolate_conflicts,'单件成本与明细不一致，请核对')
+                self.invalid.add((sku,day))
+                rate=None
             self.prices[sku][day]=rate
 
     @classmethod
-    def from_db(cls,db,mid):
+    def from_db(cls,db,mid,*,isolate_conflicts=False):
         rows=[dict(sku=s,since=d,cents=c) for s,d,c in db.execute(
             'SELECT sku,since,cents FROM p_cost WHERE mid=?',(mid,))]
-        return cls(rows,settings(db,mid))
+        return cls(rows,settings(db,mid),isolate_conflicts=isolate_conflicts)
+
+    def price_conflict(self,sn,sku,day,qty):
+        if not self.invalid or not day:return False
+        override=self.orders.get(str(sn),{})
+        if 'total' in override and not override.get('charge'):return False
+        effective=override.get('dispatch',day)
+        bundle=self.bundle(sn,sku,day,qty)
+        skus=[item['sku'] for item in bundle['items']] if bundle else [str(sku)]
+        return any((s,self.version(s,effective)[0]) in self.invalid for s in skus)
 
     def version(self,sku,day):
         versions=self.prices.get(str(sku),{})
@@ -185,6 +220,8 @@ class Rates:
         from aftercare import no_fulfilment
         waived=official and no_fulfilment(exempt,sn,day,income,qty)
         if self.anchor_gap(sku,day,exempt):return None,waived
+        if self.price_conflict(sn,sku,day,qty) and (not waived or str(sku) in self.money_skus):
+            return None,waived
         if waived:return 0,True
         return self.resolve(sn,sku,day,qty),False
 
@@ -335,6 +372,7 @@ def cost_orders(data,rates):
                                     official=counts[sn]==1 and x.get('status')!='成交估算')
         conflict=sn in disputed or (d in conflicts and not conflicts[d])
         locked=('成交凭据冲突，待核' if conflict else
+                '商品成本与版本明细复算不符' if total is None and rates.price_conflict(sn,sku,d,qty) else
                 '发货前退款履约凭据待核' if sn in pending_cost else
                 '发货前全额退款' if waived else '多行订单待分摊' if counts[sn]>1 else
                 'SKU 或件数待核' if (not sku and not bundle) or type(qty)!=int or qty<=0 else

@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
+from itertools import chain
 from business_ledger import connect,record,dates,stamp
 from profit_store import cash
 from incremental_profit import day_of
@@ -145,12 +146,29 @@ def disputed_coupons(db, mid, *, attached=False):
             where mid=? and source='refunds' and reason='退券金额变化' and resolved is null""", (mid,))}
 
 
-def case_conflicts(db, mid, rows, counts, *, disputed=()):
+def orphan_cases(db, mid):
+    """A missing case row cannot erase an application still present in the original list."""
+    import json
+    from profit_store import has_table
+    if not has_table(db,'profit_source'):
+        return
+    for ref,sn,raw in db.execute("""select s.id,p.sn,s.data from main.profit_source s
+            left join main.p_ref p on p.mid=s.shop and p.ref=s.id
+            left join evidence.cases c on c.mid=s.shop and c.ref=s.id
+            where s.shop=? and s.kind='refunds' and c.ref is null""",(mid,)):
+        row=json.loads(raw)
+        if str(row.get('id')).strip()!=ref or (sn is not None and str(row.get('orderSn')).strip()!=sn):
+            raise ValueError('售后归档与主账不符')
+        old=case_row(mid,ref,row,None)
+        yield ref,old[2],old[3],old[4],old[5],old[11],old[6],None
+
+
+def case_conflicts(db, mid, rows, counts, *, disputed=(), archived=()):
     """Validate the batch and retain prior coupon evidence in prepared rows."""
     from import_conflicts import Conflict
     issues = []
-    for ref, sn, opened, day, amount, coupon, qty, checked in db.execute(
-            'select ref,sn,opened,day,amount,coupon,qty,checked from cases where mid=?', (mid,)):
+    previous = db.execute('select ref,sn,opened,day,amount,coupon,qty,checked from cases where mid=?', (mid,))
+    for ref, sn, opened, day, amount, coupon, qty, checked in chain(previous, archived):
         row = rows.get(ref)
         reason = None
         touched = {opened, day}

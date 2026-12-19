@@ -1,0 +1,220 @@
+"""Synthetic application-day repair through the real dual-ledger importer."""
+import datetime as dt
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
+import business_ledger as ledger
+import collect_phase
+import collect_details
+import ledger_import
+import profit_collect
+import test_ledger_import
+from incremental_profit import midnight
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.src=test_ledger_import.RefundImport()
+        self.addCleanup(self.src.doCleanups)
+        self.src.setUp()
+        self.f=self.src.f
+        self.today=dt.datetime.now(ledger.TZ).date()
+        self.last=self.today-dt.timedelta(days=1)
+        self.first=self.today-dt.timedelta(days=89)
+        self.row=self.src.row
+        self.cdp=Mock()
+        self.shop=dict(name='合成',mall_id=1,cdp_port=1234)
+        self.enterContext(patch.object(collect_details,'resolve_mall_id',return_value=1))
+
+    def phase(self):
+        # The repair stage must use the real plan, not depend on a full import.
+        stack=self.enterContext
+        stack(patch.dict(os.environ,PDD_ACCOUNT_DIR=str(self.f.root)))
+        stack(patch.object(collect_phase.account_manager,'get',return_value=dict(
+            id=self.f.root.name,status='ready',mall='1',chrome=1234)))
+        stack(patch.object(collect_phase.account_manager,'BASE',self.f.root.parent))
+        stack(patch.object(collect_details.CM,'find_shop',return_value=self.shop))
+        stack(patch.object(collect_details,'connect_shop',return_value=(self.cdp,1)))
+        for module,method in ((ledger,'collect_cash'),(collect_phase.statement_sync,'repair_closed_days'),
+                              (collect_phase.statement_sync,'collect_reports')):
+            stack(patch.object(module,method))
+        for module in ('refund_backfill','fund_view','ad_ledger','traffic','trade_display','archived_orders',
+                       'receivable_check','promotion_goods','discount_evidence','competition','ops_sourcing',
+                       'ops_reviews','retail_feed'):
+            stack(patch.object(getattr(collect_phase,module),'collect'))
+        stack(patch('launch_monitor.collect'))
+        stack(patch('morning_review.repair_prior'))
+        return collect_phase.run(repair=True)
+
+    def collect(self):
+        import refund_recovery
+        return refund_recovery.collect(self.f.root,self.cdp,self.shop,1,self.today)
+
+    def test_phase_recovers_exactly_the_failed_day_and_checks_both_books(self):
+        f=self.f
+        self.src.collect(self.row)
+        with f.db:
+            f.db.execute("delete from p_loaded where kind='refunds' and lo=?",(f.b,))
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.assertEqual(self.phase(),0)
+            self.assertEqual(read.call_count,1)
+            body=read.call_args.args[3]
+            self.assertEqual((body['startCreatedTime'],body['endCreatedTime']),
+                             (midnight(self.src.day),midnight(self.src.day+dt.timedelta(days=1))-1))
+            self.collect()
+            self.assertEqual(read.call_count,1)
+        self.assertEqual(tuple(f.db.execute("select rows from p_loaded where kind='refunds' and lo=?",(f.b,)).fetchone()),(1,))
+        self.assertEqual(tuple(f.db.execute('select count(*),sum(cents) from p_ref').fetchone()),(1,700))
+        self.assertEqual(tuple(f.ledger.execute('select count(*),sum(amount) from cases').fetchone()),(1,700))
+
+    def test_today_and_full_collection_do_not_repeat_the_repair_phase(self):
+        import serve_dashboard
+        for name,only,want in [('repair',False,1),('review',False,0),(True,False,0),(False,True,0)]:
+            with self.subTest(mode=name):
+                stages=serve_dashboard.plan(self.today,name,only)
+                self.assertEqual(sum(args==['phase-data','--repair'] for _,args in stages),want)
+
+    def test_only_holes_in_the_trade_list_change_even_if_platform_returns_more(self):
+        import detail_store, morning_review
+        def report(day,n=0):
+            return dict(stateDate=str(day),payOrdrAmt=n,payOrdrCnt=n,payOrdrUsrCnt=n,payUvRto=0,
+                        sucRfOrdrAmt1d=0,sucRfOrdrCnt1d=0)
+        days=ledger.dates(self.first,self.last)
+        detail_store.save_daily(self.f.db,1,[report(d) for d in days])
+        hole=self.today-dt.timedelta(days=35)
+        with self.f.db:self.f.db.execute("delete from detail_daily where state_date=?",(str(hole),))
+        more=[report(hole),report(days[0],2),report(self.last,3),report(self.today,4)]
+        with patch.object(collect_details,'post',return_value=dict(dayList=more)) as read:
+            morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
+            morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(read.call_args.args[3]['queryDate'],str(hole+dt.timedelta(days=1)))
+        import json
+        rows=dict(self.f.db.execute('select state_date,payload from detail_daily'))
+        self.assertEqual(set(rows),set(days))
+        self.assertTrue(all(json.loads(v)['payOrdrAmt']==0 for v in rows.values()))
+        with self.f.db:self.f.db.execute("delete from detail_daily where state_date=?",(str(hole),))
+        for data in ([],[dict(report(hole),mallId=9)],[report(hole),report(hole)]):
+            with self.subTest(response=data),patch.object(collect_details,'post',return_value=dict(dayList=data)):
+                with self.assertRaises(ValueError):morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
+                self.assertFalse(self.f.db.execute("select * from detail_daily where state_date=?",(str(hole),)).fetchone())
+
+    def test_old_open_case_and_missing_yesterday_but_never_today(self):
+        self.src.collect()
+        old=self.first-dt.timedelta(days=20)
+        pending=dict(self.row,afterSalesTitle='待消费者寄货',createdAt=midnight(old),closeTime=None)
+        ledger_import.refund_snapshot(self.f.root,1,{'r':pending},old,old)
+        with self.f.ledger:
+            self.f.ledger.execute("update source_days set stamp=? where day=? and source='refunds'",
+                (str(self.last)+'T11:00:00+08:00',str(old)))
+            self.f.ledger.execute("delete from source_days where day=? and source='refunds'",(str(self.last),))
+        finished=dict(self.row,createdAt=midnight(old),closeTime=midnight(self.last)+59)
+        def answer(c,shop,path,body,*a,**k):
+            rows=[finished] if body['startCreatedTime']==midnight(old) else []
+            return dict(total=len(rows),list=rows)
+        with patch.object(profit_collect,'post',side_effect=answer) as read:
+            self.collect()
+            self.collect()
+            self.assertEqual(sorted(c.args[3]['startCreatedTime'] for c in read.call_args_list),
+                             [midnight(old),midnight(self.last)])
+            self.assertLess(max(c.args[3]['endCreatedTime'] for c in read.call_args_list),midnight(self.today))
+        self.assertEqual(tuple(self.f.ledger.execute('select opened,day,amount from cases').fetchone()),
+                         (str(old),str(self.last),700))
+        self.assertEqual(tuple(self.f.db.execute('select day,cents from p_ref').fetchone()),(str(self.last),700))
+
+    def test_failed_page_retry_is_separate_from_committed_zero_days(self):
+        self.src.collect(self.row)
+        with self.f.ledger:
+            self.f.ledger.execute("delete from source_days where source='refunds' and day in (?,?)",
+                                  (self.f.b,str(self.last)))
+        with patch.object(profit_collect,'post',side_effect=[dict(total=0,list=[]),dict(total=2,list=[self.row]),
+                                                          dict(total=3,list=[])]) as read:
+            with self.assertRaisesRegex(ValueError,'分页总数变化'):self.collect()
+            self.assertEqual(read.call_count,3)
+        self.assertEqual(tuple(self.f.db.execute('select count(*),sum(cents) from p_ref').fetchone()),(1,700))
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.collect()
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(read.call_args.args[3]['startCreatedTime'],midnight(self.src.day))
+
+    def test_one_conflicting_application_does_not_starve_an_independent_window(self):
+        self.src.collect(self.row)
+        older=str(self.src.day-dt.timedelta(days=2))
+        with self.f.ledger:
+            self.f.ledger.execute("delete from source_days where source='refunds' and day in (?,?)",
+                                  (older,self.f.b))
+        with patch.object(profit_collect,'post',side_effect=[
+                dict(total=1,list=[dict(self.row,refundAmount=701)]),dict(total=0,list=[])]) as read:
+            with self.assertRaises(ValueError):self.collect()
+            self.assertEqual(read.call_count,2)
+        closed=ledger.verified_days(self.f.ledger,1,'refunds')
+        self.assertIn(older,closed)
+        self.assertNotIn(self.f.b,closed)
+        self.assertEqual(self.f.db.execute('select cents from p_ref').fetchone()[0],700)
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.collect()
+            self.assertEqual(read.call_count,1)
+        self.assertIn(self.f.b,ledger.verified_days(self.f.ledger,1,'refunds'))
+
+    def test_revised_amount_cannot_replace_archive_and_wrong_shop_stops_all_windows(self):
+        self.src.collect(self.row)
+        older=str(self.src.day-dt.timedelta(days=2))
+        with self.f.ledger:
+            self.f.ledger.execute('delete from cases')
+            self.f.ledger.execute("delete from source_days where source='refunds' and day=?",(older,))
+        with self.f.db:self.f.db.execute('delete from p_ref')
+        for item in (dict(self.row,mallId=7),dict(self.row,refundAmount=701)):
+            with self.subTest(item=item),patch.object(profit_collect,'post',side_effect=[
+                    dict(total=1,list=[item]),dict(total=0,list=[])]) as read:
+                with self.assertRaises(ValueError):self.collect()
+                self.assertEqual(read.call_count,1 if 'mallId' in item else 2)
+                self.assertFalse(self.f.db.execute('select * from p_ref').fetchone())
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])):
+            self.collect()
+        self.assertEqual(self.f.db.execute('select cents from p_ref').fetchone()[0],700)
+
+    def test_lost_rows_do_not_convert_a_previously_observed_refund_to_zero(self):
+        self.src.collect(self.row)
+        with self.f.ledger:self.f.ledger.execute('delete from cases')
+        with self.f.db:self.f.db.execute('delete from p_ref')
+        for remove_archive in (False,True):
+            if remove_archive:
+                with self.f.db:self.f.db.execute("delete from profit_source where kind='refunds'")
+            with self.subTest(lost_archive=remove_archive),patch.object(profit_collect,'post',
+                    return_value=dict(total=0,list=[])):
+                with self.assertRaises(ValueError):self.collect()
+                self.assertNotIn(self.f.b,ledger.verified_days(self.f.ledger,1,'refunds'))
+                self.assertEqual(self.f.db.execute(
+                    "select rows from p_loaded where kind='refunds' and lo=?",(self.f.b,)).fetchone()[0],1)
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])):
+            self.collect()
+        self.assertEqual(self.f.db.execute('select cents from p_ref').fetchone()[0],700)
+        self.assertIn(self.f.b,ledger.verified_days(self.f.ledger,1,'refunds'))
+
+    def test_wrong_mall_empty_or_revised_history_cannot_clear_a_gap(self):
+        self.src.collect(self.row)
+        with self.f.db:
+            self.f.db.execute("delete from p_loaded where kind='refunds' and lo=?",(self.f.b,))
+        for rows in ([dict(self.row,mallId=8)],[],[dict(self.row,refundAmount=701)]):
+            with self.subTest(rows=rows),patch.object(profit_collect,'post',return_value=dict(total=len(rows),list=rows)):
+                with self.assertRaises(ValueError):self.collect()
+                self.assertEqual(self.f.ledger.execute('select amount from cases').fetchone()[0],700)
+                self.assertEqual(self.f.db.execute('select cents from p_ref').fetchone()[0],700)
+                self.assertNotIn(self.f.b,{r[0] for r in self.f.db.execute("select lo from p_loaded where kind='refunds'")})
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])):
+            self.collect()
+        self.assertIn(self.f.b,ledger.verified_days(self.f.ledger,1,'refunds'))
+
+    def test_missing_case_cannot_be_confirmed_as_zero_by_an_empty_page(self):
+        self.src.collect(self.row)
+        with self.f.ledger:self.f.ledger.execute('delete from cases')
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])):
+            with self.assertRaises(ValueError):self.collect()
+        self.assertNotIn(self.f.b,ledger.verified_days(self.f.ledger,1,'refunds'))
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])):
+            self.collect()
+        self.assertEqual(self.f.ledger.execute('select amount from cases').fetchone()[0],700)

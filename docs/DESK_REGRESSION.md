@@ -39,6 +39,8 @@ node --check work/assistant.js
 node --check work/costs.js
 ```
 
+新增回归可用 `PYTHONPATH=tests:work python -B -m unittest test_refund_recovery test_profit_replay test_summary_preparation test_trading_profiles` 单独运行。核实混拍后分次退款、赠品实际成本、运费按单收取和跨期调价。确认日报、单店明细、经营决策与 ZIP 共同拦截差异，核实后台准备和即时读取的金额一致。模拟同步期间版本变化、同名店、费用反向一分和缺少售后申请日，重新执行不能重复记账。
+
 ## 店主试用前的实账验收
 
 经授权后按店铺分别核对，记录来源、日期、覆盖情况、差额和处理结果。对外只报告脱敏汇总。

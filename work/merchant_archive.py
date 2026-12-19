@@ -31,7 +31,9 @@ PAYMENT_KEYS+='goodsTotal freight multiDiscount thresholdDiscount sameDayAmount 
 DAILY+='总营销花费¥ 其中结算券花费¥ 平台补贴退回¥ 应收冲减核对时点 对账规则 处理类别 核对事项'.split()
 RECEIPT_FIELDS=['逐单买家回款¥','逐单券入账¥','订单与回款差额¥','未发货全退冲销¥']
 DAILY+=RECEIPT_FIELDS
-DAILY.append('核算参考')
+DAILY+=['核算参考','明细复算']
+REPLAY={'verified':'逐项相符','beforeCost':'扣成本前相符','open':'当日未结',
+        'conflict':'复算不一致','incomplete':'依据未齐'}
 
 
 def receipt_columns(day):
@@ -126,7 +128,8 @@ def package(summary,tables):
             state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
                          +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS]+checks(day,policy)+receipt_columns(day)
-                         +[(day.get('accounting') or {}).get('reference')])
+                         +[(day.get('accounting') or {}).get('reference'),
+                           REPLAY.get((day.get('accounting') or {}).get('replay'))])
         write_csv(archive,'01 经营日报',DAILY,daily)
         for i,(key,label) in enumerate(BASE_SHEETS,2):
             if key in ('ordercoupons','payments') and key not in tables:continue

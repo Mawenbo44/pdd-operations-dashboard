@@ -102,6 +102,9 @@ def details(days,tables,today,products):
         d=day['day']
         if d>=today:continue
         a=day['available']
+        if day.get('accounting',{}).get('replay')=='conflict':
+            add(d,'明细复算','待核',day['profitPendingReason'],'利润未计入',
+                '系统将按原始明细重新核验。保留原始凭据，差额不作调整。')
         p=day.get('payment') or {}
         if p.get('settlementVerified') and day.get('accounting',{}).get('paymentBasis')=='settlement':
             add(d,'支付','已核实',p['reason'],f"订单与回款差额 {money(p['receiptDelta'])}",

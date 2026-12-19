@@ -1,6 +1,6 @@
 """Shop-scoped read models for the merchant workbench. Amounts are integer fen."""
 import datetime as dt
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, OrderedDict
 from contextlib import closing
 import json
 import sqlite3
@@ -512,8 +512,10 @@ def refund_conflict_rows(tables,data):
 
 
 def build(folder,mid,label):
-    report=collection_report.report(folder,mid,label,refund_facts=True)
-    data=profit_store.data(folder,mid)
+    import profit_replay
+    audit_book=profit_replay.ClosedDays(folder)
+    report=collection_report.report(folder,mid,label,refund_facts=True,on_evidence=audit_book.observe)
+    data=profit_store.data(folder,mid,line_costs=audit_book.costs)
     tables=report['tables']
     add_live_cash(tables,data,report['last'])
     daily=tables['daily']['rows']
@@ -561,8 +563,13 @@ def build(folder,mid,label):
     tables['ads']['fields'].extend(['总营销花费¥','其中结算券花费¥'])
     for line in tables['ads']['rows']:
         line.extend(ad_split.get(line[0],[None,None]))
-    for day in days:
+    for day,entry in zip(days,daily,strict=True):
         reconciliation_rules.certify(day,report['last'])
+        audit_book.compare(day)
+        if day['accounting']['replay']=='conflict':
+            note=day['profitPendingReason']
+            entry[1]=day['audit']=note if entry[1]=='核心核验通过' else entry[1]+'；'+note
+    data['costConflicts']=audit_book.conflicts
     tables['payments']=payment_table(days)
     care=data['incremental'].get('care',{})
     tables['care']=dict(title='售后核算',fields=aftercare.FIELDS,rows=[r for r in care.get('rows',[])
@@ -603,6 +610,7 @@ def build(folder,mid,label):
                  carePending=sum('待核' in x[9] or '重新核对' in x[9] for x in tables['care']['rows']),
                  missingRefunds=missing_refunds,
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
+    summary['inspection']=operations_status.inspect_period(days,report['first'],report['last'])
     tables['sources']=operations_status.source_health(folder,mid,summary,
         adjustments=report.get('adjustmentProducts',()),unpublished=report.get('unpublishedProducts',()))
     summary['signals']=operations_status.signals(summary,tables,offsets=offsets)
@@ -682,7 +690,7 @@ def item_tables(folder,mid,tables,data):
     for x in orders+extra:
         purchased[x[1]].append(x)
     from cost_book import Rates
-    rates=Rates(data['costs'],data.get('costSettings'))
+    rates=Rates(data['costs'],data.get('costSettings'),isolate_conflicts=True)
     orderRows=[]
     components=[]
     exempt=data['incremental'].get('care',{}).get('exempt',{})
@@ -733,7 +741,8 @@ def item_tables(folder,mid,tables,data):
                               *(x[5:8] if unique else [None]*3),None,None,x[9],reason,None,None,None,reason,None,None,None])
             continue
         cost,waived=rates.sale_cost(sn,sku,d,qty,x[8],exempt,official=x[9]!='成交估算') if unique else (None,False)
-        if sn in pending_cost or sn in disputed:cost=None
+        cost_conflict=sn in data.get('costConflicts',()) or (cost is None and rates.price_conflict(sn,sku,d,qty))
+        if sn in pending_cost or sn in disputed or cost_conflict:cost=None
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']
         evidence=reported[sn]
@@ -769,6 +778,7 @@ def item_tables(folder,mid,tables,data):
                 or (r[3] in ('退货待核','退货或取回') and type(r[7]) is not int) for r in claims)
         net=None if pending else paid+sum((r[8] or 0)-(r[7] or 0) for r in claims)
         reason=(SALE_CONFLICT if sn in disputed else '多商品分摊待核' if not unique else
+                '商品成本与明细复算不符' if cost_conflict else
                 '发货前退款履约凭据待核' if sn in pending_cost else
                 '已冲减应收，缺商品成本' if offset and cost is None else
                 '已冲减应收，售后成本待核' if offset and pending else
@@ -806,6 +816,9 @@ def item_tables(folder,mid,tables,data):
 
 # One shop per cache entry. Never reuse a snapshot after a sync or a calendar rollover.
 _cache={}
+# Prepared reports hold only the summary, never the order tables or cost history.
+_prepared=OrderedDict()
+PREPARED_LIMIT=64
 _lock=threading.RLock()
 _gates=defaultdict(threading.Lock)
 STABLE_SECONDS=15*60
@@ -828,26 +841,69 @@ def fingerprint(folder):
             signature(folder.parent/'registry.db-wal'))
 
 
-def _reusable(hit,sig):
-    if not hit or hit[0]!=sig:return False
-    status=hit[2].get('sync') or {}
+def _ttl(info):
+    status=info.get('sync') or {}
     stable=status.get('ok') is True and not any(status.get(k) for k in ('busy','waiting','failed'))
-    return time.monotonic()-hit[1] <= (STABLE_SECONDS if stable else RECHECK_SECONDS)
+    return STABLE_SECONDS if stable else RECHECK_SECONDS
+
+
+def _reusable(hit,sig):
+    return bool(hit and hit[0]==sig and time.monotonic()-hit[1]<=_ttl(hit[2]))
+
+
+def _summary_hit(key,sig):
+    with _lock:
+        hits=(_cache.get(key),_prepared.get(key))
+    return max((hit for hit in hits if _reusable(hit,sig)),key=lambda h:h[1],default=None)
+
+
+def prepare_summary(folder,mid,label,sig):
+    """One background attempt. Never wait behind a request or cache a changing book."""
+    folder=Path(folder).resolve()
+    key=(str(folder),int(mid),label)
+    with _lock:gate=_gates[key]
+    if not gate.acquire(blocking=False):return None
+    try:
+        if fingerprint(folder)!=sig:return None
+        hit=_summary_hit(key,sig)
+        now=time.monotonic()
+        if hit and hit[1]+_ttl(hit[2])-now>15:
+            return hit[1]+_ttl(hit[2])-15
+        with payment_reconciliation.shared_read(folder,int(mid)):
+            info,_,_=build(folder,int(mid),label)
+        if info.get('sync',{}).get('busy') or fingerprint(folder)!=sig:return None
+        created=time.monotonic()
+        with _lock:
+            _prepared[key]=(sig,created,info)
+            _prepared.move_to_end(key)
+            if len(_prepared)>PREPARED_LIMIT:_prepared.popitem(last=False)
+        return created+_ttl(info)-15
+    finally:
+        gate.release()
 
 
 def _snapshot(key,sig):
     return sha256(repr((key,sig)).encode()).hexdigest()
 
 
+def _summary_view(info,snapshot):
+    # Keep diagnostic totals in the calculation only. A client which reads
+    # the raw value must never mistake an unconfirmed closed day for profit.
+    view=dict(info,snapshot=snapshot)
+    if 'days' in info:
+        view['days']=[dict(row,profit=None) if row.get('profitConfirmed') is False
+                      and row.get('day')!=info.get('today') else row for row in info['days']]
+    return view
+
+
 def cached_summary(folder,mid,label):
     """Only complete, published summaries may skip the workspace's rebuild queue."""
     folder=Path(folder).resolve()
     key=(str(folder),int(mid),label)
-    with _lock:hit=_cache.get(key)
-    if not hit:return None
     sig=fingerprint(folder)
-    if not _reusable(hit,sig):return None
-    info=dict(hit[2],snapshot=_snapshot(key,sig))
+    hit=_summary_hit(key,sig)
+    if not hit:return None
+    info=_summary_view(hit[2],_snapshot(key,sig))
     return info if fingerprint(folder)==sig else None
 
 
@@ -863,6 +919,10 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
         # checking the lazy order breakdown against the same generation as the totals.
         for attempt in range(3):
             sig=fingerprint(folder)
+            if section=='summary':
+                hit=_summary_hit(key,sig)
+                if hit and fingerprint(folder)==sig:return _summary_view(hit[2],_snapshot(key,sig))
+                if hit:continue
             with _lock:hit=_cache.get(key)
             if not _reusable(hit,sig):
                 with payment_reconciliation.shared_read(folder,int(mid)):
@@ -901,7 +961,7 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
             # Stable across cache expiry, but different after a write, day or shop change.
             # Do not expose local directory names or individual file metadata.
             snapshot=_snapshot(key,sig)
-            if section=='summary':return dict(info,snapshot=snapshot)
+            if section=='summary':return _summary_view(info,snapshot)
             returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),snapshot)
             if section=='returns':return returns
             from refund_analysis import prevention_check

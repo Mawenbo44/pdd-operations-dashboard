@@ -11,6 +11,10 @@ import profit_import
 import profit_store
 
 
+class RefundConflict(ValueError):
+    """History changed in this window. Other closed windows can still be read."""
+
+
 @contextmanager
 def transaction(folder, mid, *, payments=False):
     # executescript() can commit implicitly. Finish schema setup before BEGIN.
@@ -53,7 +57,8 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
         rows, counts = evidence.prepare_cases(mid, items, first, last)
     with transaction(folder, mid) as db:
         disputed = evidence.disputed_coupons(db, mid, attached=True)
-        issues = evidence.case_conflicts(db, mid, rows, counts, disputed=disputed)
+        issues = evidence.case_conflicts(db, mid, rows, counts, disputed=disputed,
+                                         archived=evidence.orphan_cases(db,mid))
         # Old copies may contain a main-ledger row without matching evidence.
         for row in rows.values():
             old = db.execute('select sn,day,cents from p_ref where mid=? and ref=?', row[:2]).fetchone()
@@ -75,6 +80,14 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
         import_conflicts.update(db, mid, 'refunds', valid if not partial else (), issues)
         for day in import_conflicts.pending_days(db, mid, 'refunds'):
             counts.pop(day, None)
+        if counts:
+            # If both row stores and the archive were damaged, matching daily
+            # counts remain a lower bound. A single bad marker is repairable.
+            for day, n in db.execute("""select s.day,s.n from evidence.source_days s join main.p_loaded p
+                    on p.mid=s.mid and p.kind=s.source and p.lo=s.day and p.hi=s.day and p.rows=s.n
+                    where s.mid=? and s.source='refunds' and s.n>0""", (mid,)):
+                if day in counts and counts[day]<n:
+                    raise RefundConflict('售后申请数少于两账原有记录，保留上次覆盖')
         evidence.write_cases(db, mid, valid, counts)
         if window and not issues:
             db.execute("""create table if not exists profit_scope(
@@ -86,7 +99,7 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
         db.executemany("insert or replace into p_loaded values(?,'refunds',?,?,?)",
                        [(mid, day, day, n) for day, n in counts.items()])
     if issues:
-        raise ValueError('已确认售后变化，保留上次快照并等待复核')
+        raise RefundConflict('已确认售后变化，保留上次快照并等待复核')
 
 
 def _boundary_replays(db,mid,scope,sales,orders,terms):

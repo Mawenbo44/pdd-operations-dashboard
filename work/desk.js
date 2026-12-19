@@ -1847,8 +1847,7 @@ function syncResult(label,v){
   <dl class="sync-sources">${p.rows.map(r=>`<div><dt>${esc(r.label)}</dt>
    <dd class="${r.days===p.total?'covered':'partial'}">${esc(r.days)} / ${esc(p.total)} 天</dd></div>`).join('')}</dl>`:'';
  const verification=sources?`<div>各项同时通过核验的天数为 ${esc(p.passed)} / ${esc(p.total)}。下列步骤未完整执行。</div>`:'';
- const status=p?.rows?.length===6&&p.total>0&&p.rows.every(r=>r.days===p.total)?'历史已采全 · 仍有待核项':'部分完成';
- return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>${status}</span></header>
+ return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>上次任务部分完成</span></header>
   ${sources}
   <ul>${v.notices.slice(sources?1:0).map(note=>`<li>${esc(note)}</li>`).join('')}</ul>
   <details><summary>查看核验结果和未完整的步骤</summary>${verification}${v.failed.map(step=>`<div>${esc(step)}</div>`).join('')}</details></section>`;

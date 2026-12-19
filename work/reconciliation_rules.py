@@ -1,8 +1,8 @@
 """One release decision per shop and Beijing business day. All values are integer fen."""
 from payment_reconciliation import matches,settled_matches
-from profit_calc import ORDER_COST_GAP, SUPPLEMENT_COST_GAP, cost_gap
+from profit_calc import ORDER_COST_GAP, SUPPLEMENT_COST_GAP, PRICE_CONFLICT, cost_gap
 
-VERSION='pdd-daily-v3'
+VERSION='pdd-daily-v4'
 
 # The labels, routes and explanations are shared by the workbench and archive.
 _DOMAINS={
@@ -14,7 +14,7 @@ _DOMAINS={
     'cost':('商品成本','profit','costGaps','按成交日、规格和件数匹配生效成本。缺少成本不按零元计算。'),
     'orderCost':('整单成本','costs','orders','多规格订单按各规格件数计成本。按单费用不一致时，用实际整单成本替换，保留变更记录。'),
     'care':('售后成本','returns','care','按确认的实际回收价值和额外支出核算。未发货全退需有履约凭据才免成本。'),
-    'profit':('经营利润','health','reconciliation','订单实收减商品成本、退款本金、推广消耗、平台净费用和其他经营净扣款。逐店逐日核对到分。'),
+    'profit':('经营利润','health','reconciliation','订单实收减商品成本、退款本金、推广消耗、平台净费用和其他经营净扣款。按订单和账单明细逐店逐日复算到分，分项差异不能相互抵消。'),
 }
 _KINDS={'collect':'同步补采','owner':'需商家补充','platform':'等待平台结算','conflict':'凭据不一致'}
 
@@ -169,6 +169,7 @@ def _stops(row,reason):
         add('ads',mode,note)
     for gap in row.get('gaps',()):
         if '回收价值' in gap or '额外成本' in gap:add('care','owner',gap)
+        elif gap==PRICE_CONFLICT:add('cost','conflict',gap)
         elif gap==ORDER_COST_GAP:add('orderCost','owner',gap)
         elif cost_gap(gap) or 'SKU 成本' in gap:add('cost','owner',gap)
         elif '资金流水有待分类' in gap and not issues:add('cash','conflict',gap)

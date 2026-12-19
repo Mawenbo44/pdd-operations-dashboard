@@ -8,6 +8,33 @@ import sqlite3
 from business_ledger import TZ,connect,CASH_COOLDOWN,BILL_EXPORT_INTERVAL,next_request
 
 
+def inspect_period(days, first, today):
+    """Read back every date, including days with no orders. Causes can overlap."""
+    from business_ledger import dates
+    end = dt.date.fromisoformat(today)
+    expected = dates(dt.date.fromisoformat(first), end)
+    if sorted(d['day'] for d in days) != expected:
+        raise ValueError('巡检日期缺失或重复，暂停展示该店汇总')
+    causes = dict.fromkeys(('collect','platform','owner','conflict'),0)
+    missing = dict.fromkeys(('trade','orders','refunds','debits','bills','ads','traffic'),0)
+    counts = dict.fromkeys(('verified','beforeCost','incomplete','conflict'),0)
+    for row in days:
+        if row['day']==today:continue
+        audit=row['accounting']
+        state=audit['replay']
+        confirmed = state=='verified'
+        if state not in counts or row['profitConfirmed'] is not confirmed or (confirmed and type(row['profit']) is not int):
+            raise ValueError('经营利润与复算状态不符')
+        counts[state]+=1
+        for key in missing:
+            if row['available'].get(key) is not True:missing[key]+=1
+        for kind in {s['kind'] for s in audit['stops']}:
+            causes[kind]+=1
+    return dict(first=first,through=str(end-dt.timedelta(days=1)),expected=len(expected)-1,
+                verified=counts['verified'],beforeCost=counts['beforeCost'],incomplete=counts['incomplete'],
+                replayConflicts=counts['conflict'],missing=missing,causes=causes)
+
+
 def explain_sync(folder,mid,summary,sources,now):
     """Annotate the latest incomplete job from independent shop-scoped evidence."""
     sync=summary.get('sync',{})
@@ -71,6 +98,20 @@ def explain_sync(folder,mid,summary,sources,now):
                 if until and until>now:wait=f'，{until:%m-%d %H:%M:%S} 后可再次申请'
             except (KeyError,ValueError,TypeError,sqlite3.Error):pass
         notes.append(f'历史货款还缺 {len(closed)-bills_covered} 天，每批最多 30 天{wait}。')
+    # The last job never changes retroactively. A later independent recovery
+    # can, however, close the data gap without another full run.
+    inspection=summary.get('inspection')
+    if closed and inspection and inspection['expected']==len(closed):
+        labels={'trade':'交易日报','orders':'成交明细','refunds':'退款记录','debits':'退款扣账',
+                'bills':'资金账单','ads':'推广消耗','traffic':'店铺流量'}
+        missing=inspection['missing']
+        if missing.keys()==labels.keys():
+            gaps=[f'{label}缺 {missing[key]} 天' for key,label in labels.items() if missing[key]]
+            notes.append('当前账本'+('、'.join(gaps) if gaps else '七项资料已齐')+'。')
+        counts=[f"已确认利润 {inspection['verified']} 天"]
+        for key,text in [('beforeCost','仅核到扣商品成本前'),('incomplete','依据未齐'),('replayConflicts','明细复算不符')]:
+            if inspection[key]:counts.append(f'{inspection[key]} 天{text}')
+        notes.append('，'.join(counts)+'。')
     if not notes:return
     if closed:
         passed=sum(row.get('audit')=='核心核验通过' for row in closed)
@@ -204,6 +245,18 @@ def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
                 elif source['status']=='ok':result='已取近期明细，空值保留'
                 if unpublished:result+=f'，{len(unpublished)} 个已下架商品昨日未披露'
         rows.append([title,None,None,None,source['stamp'][:19].replace('T',' ') if source else None,result])
+    inspection=summary.get('inspection')
+    if inspection:
+        n=inspection['verified']
+        text='逐项相符' if n==expected else '已核算 '+str(n)+' 天'
+        if inspection['beforeCost']:text+=f"，另有 {inspection['beforeCost']} 天仅核到扣商品成本前"
+        if inspection['incomplete']:text+=f"，{inspection['incomplete']} 天凭据未齐"
+        if inspection['replayConflicts']:text+=f"，{inspection['replayConflicts']} 天复算不符"
+        rows.append(['利润明细复算',n,expected,n/expected if expected else None,None,text])
+    for name,label in [('refund_days','售后申请日补采'),('trade_days','历史交易日报补采')]:
+        source=sources.get(name)
+        if source and source['status']!='ok':
+            rows.append([label,None,None,None,source['stamp'][:19].replace('T',' '),source['msg']])
     window=sources.get('order_window')
     discounts=sources.get('order_discounts')
     pending=[n for r in days if type(n:=(r.get('payment') or {}).get('discountPending')) is int and n>0]
@@ -261,6 +314,10 @@ def signals(summary,tables,*,offsets=None):
     items=[]
     def add(title,why,page,tab,query='',severity='warn'):
         items.append(dict(title=title,why=why,page=page,tab=tab,query=query,severity=severity))
+    conflicts=summary.get('inspection',{}).get('replayConflicts')
+    if conflicts:
+        add(f'{conflicts} 天利润明细复算不符','相关日期已暂停计入利润。系统将随数据更新重新核验。',
+            'health','reconciliation','明细复算',severity='loss')
     if summary.get('needsLogin'):
         add('店铺授权需要更新','请管理员在店铺管理重新登录','tasks','history',severity='loss')
     if summary.get('orderWindow'):

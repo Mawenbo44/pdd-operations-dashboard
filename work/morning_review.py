@@ -44,6 +44,46 @@ def due(folder,mid,day):
     return trade,shop,goods
 
 
+def repair_prior(folder,cdp,mid,today):
+    """Repair older holes only. Yesterday has its own publication and retry schedule."""
+    import detail_store,profit_store,trade_proof
+    from collect_details import DAILY_PATH,post,resolve_mall_id
+    from source_identity import verify_mall
+    first,last=today-dt.timedelta(days=89),today-dt.timedelta(days=2)
+
+    def gaps(db):
+        if profit_store.shop(db)!=mid:
+            raise ValueError('当前交易日报与绑定店铺不符')
+        missing=detail_store.pending_days(db,mid,'daily',first,last,0,gaps_only=True)
+        if not missing:return set()
+        proof=trade_proof.lookup(db,folder,mid)
+        return {day for day in missing if not proof.get(str(day),{}).get('complete')}
+
+    path=Path(folder)/'pdd.db'
+    with closing(profit_store.read_book(path)) as db:
+        db.execute('begin')
+        pending=gaps(db)
+    if not pending:return
+    # A platform response can contain an entire month. Do not rewrite the
+    # other closed days, even when a verified day falls inside that month.
+    with closing(detail_store.connect(path)) as db:
+        while pending:
+            end=max(pending)
+            window={d for d in pending if (end-d).days<28}
+            resolve_mall_id(cdp,[],mid)
+            data=post(cdp,'新店铺',DAILY_PATH,dict(queryType=2,queryDate=str(end+dt.timedelta(days=1))),
+                      lambda r:isinstance(r,dict) and isinstance(r.get('dayList'),list),mid=mid)
+            rows=[]
+            for row in data['dayList']:
+                verify_mall(row,mid)
+                if dt.date.fromisoformat(row['stateDate']) in window:
+                    rows.append(row)
+            resolve_mall_id(cdp,[],mid)
+            detail_store.save_daily(db,mid,rows)
+            pending-=window
+        if gaps(db):raise ValueError('历史日报未能全部核实，保留有效凭据')
+
+
 def run():
     import traffic,trade_display
     folder=Path(os.environ['PDD_ACCOUNT_DIR']).resolve()

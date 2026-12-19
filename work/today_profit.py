@@ -69,9 +69,10 @@ def snapshot():
         orders, exact, duplicates = current_orders(db, mid, day, items)
         mapping = sku_mapping(db, mid)
         from cost_book import Rates
-        costs = Rates.from_db(db,mid)
+        costs = Rates.from_db(db,mid,isolate_conflicts=True)
         fee_row = db.execute('select cents from p_fee where mid=? and day=?', (mid, day)).fetchone()
-        fee = cents(fee_row[0], signed=True) if fee_row else None
+        from profit_store import fee_conflicts
+        fee = cents(fee_row[0], signed=True) if fee_row and day not in fee_conflicts(db,mid) else None
         refunds = db.execute('select cents,status from p_ref where mid=? and day=?', (mid, day)).fetchall()
         pending = db.execute("""select count(*) from p_ref
                                where mid=? and status='退款成功' and (day is null or day='')""",

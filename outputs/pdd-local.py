@@ -23,6 +23,8 @@ elif args[0] == 'today-sync':
     command = [str(ROOT / 'work/quick_sync.py'),'--today']
 elif args[0] == 'phase-data':
     command = [str(ROOT / 'work/collect_phase.py')]
+    if args[1:]==['--repair']:
+        command.append('--repair')
 elif args[0] == 'quick-sync':
     command = [str(ROOT / 'work/quick_sync.py')]
 elif args[0] == 'refund-refresh':

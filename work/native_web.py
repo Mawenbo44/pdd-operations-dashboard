@@ -605,5 +605,6 @@ if __name__ == "__main__":
         raise SystemExit('需要先安装独立的内部服务凭据和托管网关配置')
     del keys
     accounts.init()
-    with BoundedHTTPServer(("127.0.0.1",18767),Gateway) as server:
+    import desk_preload
+    with BoundedHTTPServer(("127.0.0.1",18767),Gateway) as server, desk_preload.running(accounts.BASE):
         server.serve_until_stopped()

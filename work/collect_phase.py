@@ -23,6 +23,7 @@ import ops_sourcing
 import ops_reviews
 import retail_feed
 import refund_backfill
+import refund_recovery
 
 
 def initialize(folder):
@@ -31,7 +32,7 @@ def initialize(folder):
             module.init(db)
 
 
-def run(*, discounts_only=False):
+def run(*, discounts_only=False, repair=False):
     from collect_details import CM,connect_shop,resolve_mall_id
     folder=Path(os.environ['PDD_ACCOUNT_DIR']).resolve()
     account=account_manager.get(folder.name)
@@ -63,9 +64,17 @@ def run(*, discounts_only=False):
                 return 1
             return 0
         archive_due=None
+        recovery=[]
+        if repair:
+            import morning_review
+            recovery=[
+                ('refund_days','售后申请日补采',lambda:refund_recovery.collect(folder,cdp,shop,mid,last)),
+                ('trade_days','历史交易日报补采',lambda:morning_review.repair_prior(folder,cdp,mid,last)),
+            ]
         for source,label,collect in (
             ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
             ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            *recovery,
             ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,last-dt.timedelta(days=1))),
             ('fund_view','资金概览与保证金',lambda:fund_view.collect(folder,cdp,mid,port,first)),
             ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
@@ -135,4 +144,4 @@ def run(*, discounts_only=False):
 
 
 if __name__=='__main__':
-    raise SystemExit(run(discounts_only=sys.argv[1:]==['--discounts-only']))
+    raise SystemExit(run(discounts_only=sys.argv[1:]==['--discounts-only'], repair=sys.argv[1:]==['--repair']))

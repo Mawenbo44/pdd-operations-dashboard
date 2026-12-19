@@ -50,6 +50,15 @@ def shop(c):
     return ids.pop()
 
 def query(c,sql,*args):return [dict(r) for r in c.execute(sql,args)]
+def fee_conflicts(c,mid):
+    """Only an exact copy of the most recent manual change can supersede a bill."""
+    if not has_table(c,'p_fee_log'):return set()
+    return {d for d, in c.execute("""select l.day from p_fee_log l
+        left join p_fee f on f.mid=l.mid and f.day=l.day
+        where l.mid=? and l.revision in (select max(revision) from p_fee_log where mid=? group by day)
+        and (l.new_cents is not f.cents or (f.day is not null and typeof(f.cents)!='integer'))""",(mid,mid))}
+
+
 def save_fee(c,mid,day,obj,actor):
     # Keep the legacy override readable. The audit and its effect share a transaction.
     c.execute("""CREATE TABLE IF NOT EXISTS p_fee_log(
@@ -121,7 +130,7 @@ def read_book(path):
     return conn
 
 
-def data(directory=None, expected_mid=None):
+def data(directory=None, expected_mid=None, *, line_costs=None):
     from profit_calc import reconcile
     from incremental_profit import financials, read_cache, refund_records, sku_mapping
 
@@ -141,6 +150,8 @@ def data(directory=None, expected_mid=None):
           'fees':'select * from p_fee where mid=?',
           'sales':'select * from p_sale where mid=?','refunds':'select * from p_ref where mid=?',
           'loaded':'select * from p_loaded where mid=?'}.items()}
+        conflicts=fee_conflicts(c,m)
+        if conflicts:result['feeConflicts']=sorted(conflicts)
         if directory is None:
             result['feeRevisions']={}
             if has_table(c,'p_fee_log'):
@@ -175,7 +186,7 @@ def data(directory=None, expected_mid=None):
             result['refunds'] = refund_records(cache, c)
             mapping = sku_mapping(c, m)
     # Reconcile the export before adding estimates to the browsable line items.
-    result.update(reconcile(result))
+    result.update(reconcile(result,line_costs=line_costs))
     for day,info in proof.items():
         if day in result['selected']:
             result['selected'][day]['basis']=info['reason']
@@ -200,7 +211,7 @@ def data(directory=None, expected_mid=None):
         # per-order charges, dispatch dates and pre-dispatch exemptions too.
         from cost_book import Rates,cost_orders,product_catalog
         lines=[]
-        for sale,line in cost_orders(result,Rates(result['costs'],result['costSettings'])):
+        for sale,line in cost_orders(result,Rates(result['costs'],result['costSettings'],isolate_conflicts=True)):
             sale['resolvedCost']=line['cost']
             lines.append(line)
         result['catalog']=product_catalog(result,lines)

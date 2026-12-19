@@ -8,7 +8,8 @@ from pathlib import Path
 
 from profit_calc import TZ, cents, count, known_sum, refund_detail, report, report_gaps, yuan
 from profit_calc import ORDER_COST_GAP, SKU_COST_GAP, SUPPLEMENT_COST_GAP, cost_gap
-from profit_store import has_table
+from profit_store import has_table, fee_conflicts
+from profit_calc import PRICE_CONFLICT, FEE_CONFLICT
 from payment_reconciliation import accounting_matches as payment_matches
 from source_identity import matches_mall
 
@@ -404,7 +405,7 @@ def summarize(cache, db, *, pending_orders=None):
             else:days[date]['refundGap']=True
 
     from cost_book import Rates
-    costs = Rates.from_db(db,mid)
+    costs = Rates.from_db(db,mid,isolate_conflicts=True)
     mapping = sku_mapping(db, mid)
     sales = {}
     for sn, (date, amount, gid, spec, qty) in cache['sales'].items():
@@ -450,6 +451,9 @@ def summarize(cache, db, *, pending_orders=None):
         if sn in pending_cost:
             d['fulfilmentGap']=True
             continue
+        if price is None and costs.price_conflict(sn,sku,date,qty):
+            d['priceConflict']=True
+            continue
         if official and costs.bundle(sn,sku,date,qty):
             if price is not None:
                 d['cost']+=price
@@ -476,6 +480,7 @@ def summarize(cache, db, *, pending_orders=None):
 
     spend = promotion_amounts(cache, db, today)
     fees = dict(db.execute('select day,cents from p_fee where mid=?', (mid,)))
+    disputed_fees = fee_conflicts(db,mid)
     daily = dict(db.execute('select state_date,payload from detail_daily where mall_id=?', (mid,))) if has_table(db, 'detail_daily') else {}
     partial = set()
     if has_table(db, 'detail_coverage'):
@@ -508,6 +513,9 @@ def summarize(cache, db, *, pending_orders=None):
             if d.get('missingOrderTotals'):gaps.append(ORDER_COST_GAP)
             if d.get('supplementGap'):gaps.append(SUPPLEMENT_COST_GAP)
             if d.get('skuGap'):gaps.append(SKU_COST_GAP)
+        if d.get('priceConflict'):
+            d['cost']=None
+            gaps.append(PRICE_CONFLICT)
         if d.get('fulfilmentGap'):
             d['cost']=None
             gaps.append('发货前退款履约凭据待核')
@@ -573,7 +581,10 @@ def summarize(cache, db, *, pending_orders=None):
             d['experience_fee']=d['subsidy']=d['subsidy_return']=None
             gaps.append('资金流水有待分类项目' if d['unclassified'] else '资金流水待补采')
         d['fee_source'] = 'bill' if d['bill_ready'] else None
-        if date in fees:
+        if date in disputed_fees:
+            d['fee']=d['fee_source']=None
+            gaps.append(FEE_CONFLICT)
+        elif date in fees:
             d['fee'] = cents(fees[date], signed=True)
             d['fee_source'] = 'manual'
             if d['fee'] is None:
