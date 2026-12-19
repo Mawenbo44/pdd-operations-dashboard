@@ -118,6 +118,25 @@ class DeskAssets(unittest.TestCase):
             self.assertTrue(summary_gate('primary').locked())
             self.assertFalse(summary_gate('b'*32).locked())
 
+    def test_warm_overview_skips_cold_queue_and_revalidates_binding(self):
+        row=dict(label='样例',status='ready',mall='6',workspace='a'*32)
+        path='/shop/'+'f'*32+'/desk/summary'
+        with (patch('account_manager.belongs',return_value=True),patch('account_manager.get') as read,
+              patch('merchant_console.cached_summary',return_value={'days':[]}) as warm,
+              patch('native_web.summary_gate') as gate,patch('merchant_console.fetch') as cold):
+            read.return_value=row
+            result=request(path)
+            result.send_response.assert_called_once_with(200)
+            self.assertEqual(json.loads(result.wfile.getvalue()),{'days':[]})
+            read.side_effect=[row,dict(row,mall='7')]
+            request(path).send_error.assert_called_once_with(404)
+            gate.assert_not_called()
+            warm.return_value=None
+            read.side_effect=[row,dict(row,workspace='b'*32)]
+            request(path).send_error.assert_called_once_with(404)
+            gate.assert_called_once_with(row['workspace'])
+            cold.assert_not_called()
+
     def test_entry_points_and_release_health_hashes(self):
         hashes = health.asset_hashes(ROOT)
         for url, file, mime in (('/desk','desk.html','text/html'),('/desk/app.js','desk.js','application/javascript')):

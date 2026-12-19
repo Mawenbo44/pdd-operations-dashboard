@@ -1,6 +1,8 @@
 """Validate a payment-to-deal explanation against the current, shop-scoped books."""
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 import datetime as dt
 from pathlib import Path
 import sqlite3
@@ -131,7 +133,33 @@ def _compare_sales(db,mid,days,cache):
     return counts,totals,conflicts,disputed
 
 
+_snapshot=ContextVar('payment_snapshot',default=None)
+
+
+@contextmanager
+def shared_read(folder,mid):
+    """Share one proof only inside a read whose caller rejects any source change."""
+    token=_snapshot.set((Path(folder).resolve(),mid,{}))
+    try:yield
+    finally:_snapshot.reset(token)
+
+
 def read_checked(folder,mid,ledger,cache=None):
+    scope=_snapshot.get()
+    if not scope or scope[:2]!=(Path(folder).resolve(),mid) or not ledger.in_transaction:
+        return _read_checked(folder,mid,ledger,cache)
+    # The report and profit model read the same shop through separate read-only
+    # transactions. Never accept a different database or incremental input.
+    path=next((r[2] for r in ledger.execute('pragma database_list') if r[1]=='main'),None)
+    if path!=str(scope[0]/'collection.db'):
+        return _read_checked(folder,mid,ledger,cache)
+    memo=scope[2]
+    if not memo or memo['cache']!=cache:
+        memo.update(cache=cache,proof=_read_checked(folder,mid,ledger,cache))
+    return deepcopy(memo['proof'])
+
+
+def _read_checked(folder,mid,ledger,cache=None):
     """Do not trust persisted flags or allow a payment file to replace a missing export."""
     tables={r[0] for r in ledger.execute("select name from main.sqlite_master where type='table'")}
     started=('source_state' in tables and ledger.execute(

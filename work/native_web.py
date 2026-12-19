@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import threading
 import weakref
-from contextlib import nullcontext
 from functools import lru_cache
 import html
 import http.client
@@ -143,6 +142,13 @@ def summary_gate(workspace):
             gate = threading.Lock()
             _summary_gates[workspace] = gate
         return gate
+
+
+def report_binding(key,workspace):
+    row=accounts.get(key)
+    if row['workspace']==workspace and row['status']=='ready' and row['mall']:
+        return accounts.BASE/key,int(row['mall']),row['label']
+    return None
 
 
 def accepts_gzip(header):
@@ -516,12 +522,18 @@ class Gateway(BaseHTTPRequestHandler):
         if not post and re.fullmatch('/desk/[a-z]+',endpoint):
             if endpoint=='/desk/export' and role!='owner':return self.send_error(403)
             try:
-                with summary_gate(workspace) if endpoint=='/desk/summary' else nullcontext():
-                    row=accounts.get(key)
-                    if row['status']!='ready' or not row['mall']:return self.send_error(404)
-                    if row['workspace']!=workspace:return self.send_error(404)
-                    if endpoint=='/desk/decisions':return self.send_error(404)
-                    info=merchant_console.fetch(accounts.BASE/key,int(row['mall']),row['label'],endpoint.split('/')[-1])
+                binding=report_binding(key,workspace)
+                if not binding or endpoint=='/desk/decisions':return self.send_error(404)
+                if endpoint=='/desk/summary':
+                    # An unchanged shop needn't wait for a different shop's ledger.
+                    info=merchant_console.cached_summary(*binding)
+                    if info is None:
+                        with summary_gate(workspace):
+                            if report_binding(key,workspace)!=binding:return self.send_error(404)
+                            info=merchant_console.fetch(*binding,'summary')
+                    if report_binding(key,workspace)!=binding:return self.send_error(404)
+                else:
+                    info=merchant_console.fetch(*binding,endpoint.split('/')[-1])
                 if endpoint=='/desk/export':return self.send(200,info,'application/zip')
                 payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
                 return self.send(200,payload,'application/json; charset=utf-8')

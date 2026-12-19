@@ -50,6 +50,52 @@ class Operations(unittest.TestCase):
             with self.assertRaises(ValueError):desk.fetch(self.folder,123,'b','summary')
             self.assertNotIn((str(self.folder.resolve()),123,'b'),desk._cache)
 
+    def test_only_healthy_unchanged_summaries_outlive_a_short_refresh(self):
+        with patch.object(desk.time,'monotonic') as clock,patch.object(desk,'build') as build:
+            for i,status in enumerate((dict(ok=True),dict(ok=False),dict(ok=True,busy=True),
+                                       dict(ok=True,waiting=True),dict(ok=True,failed=['同步']),{})):
+                with self.subTest(sync=status):
+                    key=(self.folder,123,str(i))
+                    build.reset_mock()
+                    build.return_value=({'sync':status,'profit':-7},{},{})
+                    clock.return_value=0
+                    original=desk.fetch(*key,'summary')
+                    self.assertEqual(desk.cached_summary(*key),original)
+                    clock.return_value=46
+                    self.assertEqual(desk.cached_summary(*key),original if not i else None)
+                    self.assertEqual(desk.fetch(*key,'summary'),original)
+                    self.assertEqual(build.call_count,2 if i else 1)
+                    clock.return_value=1000
+                    self.assertIsNone(desk.cached_summary(*key))
+
+    def test_warm_report_requires_same_files_shop_and_beijing_cutoffs(self):
+        import os
+        args=self.folder,123,'a'
+        real=dt.datetime
+        with patch.object(desk,'build',return_value=({'sync':dict(ok=True)},{},{})),patch.object(desk.dt,'datetime') as clock:
+            clock.now.return_value=real(2026,2,2,2,59,tzinfo=desk.TZ)
+            desk.fetch(*args,'summary')
+            self.assertIsNone(desk.cached_summary(self.folder,123,'b'))
+            self.assertIsNone(desk.cached_summary(self.folder,124,'a'))
+            for d,h,m in [(2,3,0),(2,5,0),(2,11,35),(3,0,0)]:
+                self.assertIsNotNone(desk.cached_summary(*args))
+                clock.now.return_value=real(2026,2,d,h,m,tzinfo=desk.TZ)
+                self.assertIsNone(desk.cached_summary(*args))
+                desk.fetch(*args,'summary')
+            for file in ['pdd.db-wal','collection.db-wal','incremental-status.json',
+                         'sync-status.json','incremental-v1.json','health.json','aftercare.db','../registry.db-wal']:
+                path=self.folder/file
+                path.write_bytes(b'{}')
+                self.assertIsNone(desk.cached_summary(*args))
+                desk.fetch(*args,'summary')
+                replacement=self.folder/'new'
+                replacement.write_bytes(b'[]')
+                stamp=path.stat().st_mtime_ns
+                os.utime(replacement,ns=(stamp,stamp))
+                replacement.replace(path)
+                self.assertIsNone(desk.cached_summary(*args))
+                desk.fetch(*args,'summary')
+
     def test_backup_restore_and_scope(self):
         import decision_book as history
         import return_rules

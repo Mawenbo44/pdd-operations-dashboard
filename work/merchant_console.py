@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 import threading
 import time
+from hashlib import sha256
 
 from business_ledger import TZ, connect, SALE_CONFLICT
 import collection_report
@@ -793,18 +794,47 @@ def item_tables(folder,mid,tables,data):
 _cache={}
 _lock=threading.RLock()
 _gates=defaultdict(threading.Lock)
+STABLE_SECONDS=15*60
+RECHECK_SECONDS=45
 
 
 def fingerprint(folder):
-    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json','sync-status.json','health.json',aftercare.DB)
+    files=('pdd.db','pdd.db-wal','collection.db','collection.db-wal','incremental-v1.json',
+           'incremental-status.json','sync-status.json','health.json',aftercare.DB)
     def signature(path):
         try:
             stat=path.stat()
-            return stat.st_mtime_ns,stat.st_size
+            return stat.st_dev,stat.st_ino,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size
         except FileNotFoundError:return None
-    return (str(dt.datetime.now(TZ).date()),*(signature(folder/name) for name in files),
+    # The daily report, scheduled sync and ad review change even without a write.
+    now=dt.datetime.now(TZ)
+    phase=sum(now.time()>=t for t in (dt.time(3),dt.time(5),dt.time(11,35)))
+    return (str(now.date()),phase,*(signature(folder/name) for name in files),
             signature(folder/(aftercare.DB+'-wal')),signature(folder.parent/'registry.db'),
             signature(folder.parent/'registry.db-wal'))
+
+
+def _reusable(hit,sig):
+    if not hit or hit[0]!=sig:return False
+    status=hit[2].get('sync') or {}
+    stable=status.get('ok') is True and not any(status.get(k) for k in ('busy','waiting','failed'))
+    return time.monotonic()-hit[1] <= (STABLE_SECONDS if stable else RECHECK_SECONDS)
+
+
+def _snapshot(key,sig):
+    return sha256(repr((key,sig)).encode()).hexdigest()
+
+
+def cached_summary(folder,mid,label):
+    """Only complete, published summaries may skip the workspace's rebuild queue."""
+    folder=Path(folder).resolve()
+    key=(str(folder),int(mid),label)
+    with _lock:hit=_cache.get(key)
+    if not hit:return None
+    sig=fingerprint(folder)
+    if not _reusable(hit,sig):return None
+    info=dict(hit[2],snapshot=_snapshot(key,sig))
+    return info if fingerprint(folder)==sig else None
 
 
 def fetch(folder,mid,label,section,window=None,*,question=''):
@@ -820,8 +850,9 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
         for attempt in range(3):
             sig=fingerprint(folder)
             with _lock:hit=_cache.get(key)
-            if not hit or hit[0]!=sig or time.monotonic()-hit[1]>45:
-                info,tables,data=build(folder,int(mid),label)
+            if not _reusable(hit,sig):
+                with payment_reconciliation.shared_read(folder,int(mid)):
+                    info,tables,data=build(folder,int(mid),label)
                 hit=(sig,time.monotonic(),info,tables,data,{})
             _,created,info,tables,data,extra=hit
             if section in ('orderchecks','export') and 'orderchecks' not in tables:
@@ -855,8 +886,7 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
         if section in ('summary','items','returns'):
             # Stable across cache expiry, but different after a write, day or shop change.
             # Do not expose local directory names or individual file metadata.
-            from hashlib import sha256
-            snapshot=sha256(repr((key,sig)).encode()).hexdigest()
+            snapshot=_snapshot(key,sig)
             if section=='summary':return dict(info,snapshot=snapshot)
             returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),snapshot)
             if section=='returns':return returns

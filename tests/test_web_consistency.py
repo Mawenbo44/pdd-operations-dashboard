@@ -24,7 +24,11 @@ class ReportSnapshots(unittest.TestCase):
         def fetch(section):
             return regression.desk.fetch(f.root, 1, '样例', section)
 
-        first = fetch('summary')['snapshot']
+        payments=regression.desk.payment_reconciliation
+        with patch.object(payments,'_read_checked',wraps=payments._read_checked) as reader:
+            first = fetch('summary')['snapshot']
+            self.assertEqual(reader.call_count,1)
+            self.assertIsNone(payments._snapshot.get())
         self.assertRegex(first, r'^[a-f0-9]{64}$')
         self.assertEqual(fetch('items')['snapshot'], first)
         with f.db:
@@ -233,6 +237,78 @@ class DeskConsistency(unittest.TestCase):
         exported=self.site.export_rows()
         self.assertEqual(len(exported),3)
         self.assertEqual(sorted(r['订单实收（元）'] for r in exported),['12.00','7.00','9.00'])
+
+    def test_selected_shop_avoids_unrelated_fetch_and_loads_each_shop_once(self):
+        p=self.p
+        calls=[]
+        def overview(route):
+            shop=urlsplit(route.request.url).path.split('/')[2]
+            calls.append(shop)
+            route.fulfill(json=dict(days=[dict(self.row,gmv=301 if shop==self.a else 702)],
+                                    sync={},signals=[],unposted={}))
+        p.route('**/desk/summary',overview)
+        self.site.open('shop='+self.a)
+        p.evaluate('checkUpdates()')
+        self.assertEqual(calls,[self.a])
+        p.evaluate("go('home','',{ids:[]})")
+        p.get_by_text('¥10.03',exact=True).first.wait_for()
+        p.go_back()
+        p.locator('[data-metric=gmv]').get_by_text('¥3.01',exact=True).first.wait_for()
+        self.assertEqual(calls,[self.a,self.b])
+        self.site.open('shop='+self.a+'&shop=unavailable')
+        self.assertTrue(p.evaluate('state.noAccess'))
+        self.assertEqual(calls,[self.a,self.b])
+
+    def test_early_shop_navigation_retains_scope_while_another_shop_is_waiting(self):
+        p=self.p
+        queue=[]
+        p.route('**/shop/'+self.b+'/desk/summary',lambda r:queue.append(r))
+        with p.expect_request('**/shop/'+self.b+'/desk/summary'):
+            p.goto('http://offline.invalid/desk',wait_until='domcontentloaded')
+        quick=p.locator('.ready-shops button')
+        quick.wait_for()
+        self.assertIn('店铺a',quick.inner_text())
+        self.assertNotIn('正在读取店铺数据',p.locator('#asof').inner_text())
+        self.assertEqual(p.locator('[data-metric=profit],.orbit-shop').count(),0)
+        quick.click()
+        card=p.locator('[data-metric=profit]')
+        self.assertIn('¥5.00',card.inner_text())
+        self.assertEqual(p.evaluate('state.ids'),[self.a])
+        queue.pop().fulfill(json=dict(days=[dict(self.row,profit=9000)],sync={},signals=[],unposted={}))
+        p.wait_for_function('byShop.size===2')
+        self.assertIn('¥5.00',card.inner_text())
+        p.go_back()
+        self.assertIn('¥95.00',card.inner_text())
+
+    def test_highlighted_profit_is_readable_and_drills_into_the_same_shop(self):
+        p=self.p
+        self.site.days=[dict(self.row,gmv=892312390,profit=-123456789)]
+        self.site.open('shop='+self.a)
+        card=p.locator('.orbit-copy [data-metric=profit]')
+        self.assertIn('−¥1,234,567.89',card.inner_text())
+        for hover in (False,True):
+            if hover:card.hover()
+            self.assertTrue(card.evaluate("""b=>{
+              const s=getComputedStyle(b);
+              return s.backgroundColor==='rgba(0, 0, 0, 0)' && s.backgroundImage==='none' &&
+                     s.borderWidth==='0px' && s.boxShadow==='none'
+            }"""))
+        for width in (1440,768,390,320):
+            p.set_viewport_size(dict(width=width,height=820))
+            layout=p.locator('.orbit-copy .kpi').evaluate_all("""cards=>cards.map(card=>{
+              const n=card.querySelector('strong'),s=getComputedStyle(n);
+              return [card.dataset.metric,card.offsetTop,parseFloat(s.fontSize),s.color,
+                      n.scrollWidth<=n.clientWidth+1 && n.clientHeight<parseFloat(s.lineHeight)*1.5]
+            })""")
+            self.assertEqual([k[0] for k in layout],['gmv','profit','orders','spend','success'])
+            self.assertTrue(all(k[4] for k in layout),layout)
+            self.assertEqual(layout[1][3],'rgb(255, 223, 101)')
+            self.assertGreater(layout[1][2],layout[2][2])
+            self.assertEqual(len({k[1] for k in layout[2:]}),1)
+            self.assertLess(card.bounding_box()['y']+card.bounding_box()['height'],820)
+        card.click()
+        p.wait_for_function("state.page==='profit'")
+        self.assertEqual(p.evaluate('state.ids'),[self.a])
 
     def test_navigation_during_refresh_keeps_latest_valid_rows(self):
         p, site = self.p, self.site

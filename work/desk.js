@@ -67,7 +67,8 @@ const state={page:'home',tab:'',shops:[],all:[],ids:[],lo:'',hi:'',view:'',busy:
 const deskVersion=document.currentScript?.src?new URL(document.currentScript.src).searchParams.get('v'):null;
 let newerDesk=false,reloadingDesk=false;
 let seq=0,refreshSeq=0,tableData,chartObserver,toastTimer;
-const cache=new Map(),byShop=new Map();
+const cache=new Map();
+let reports=reportBatch(),byShop=reports.data;
 const chosen=()=>state.shops.filter(s=>state.ids.includes(s.id));
 const aggregate=(list)=>{const out={};for(const key of ['income','gmv','success','refund','reportedOrders','detailOrders','receivableRefund','spend','fee','other','profit','uv','pv','buyers','cash','refundOrders','reportedRefund','detailRefund','refundCases','refundPending','refundCoupon','refundUnallocated','unallocatedCouponCases','orderCouponCash','experienceFee','subsidy','subsidyReturn','serviceDebit','shippingCompensation','cashRefund','cashRefundCoupon','debited','adCash','adReport','adCredit','cost','beforeCost','cashback','otherGross','extra','recovery','adRevenue','adNet','adOrders','adNetOrders','adSettled','views','clicks','adAssigned','unassigned'])out[key]=sum(list.map(x=>x?.[key]));
  out.orders=out.reportedOrders;out.aov=ratio(out.gmv,out.reportedOrders);out.convert=ratio(out.buyers,out.uv);out.share=ratio(out.spend,out.income);
@@ -91,7 +92,7 @@ async function request(path,body,signal){
  let res=await fetch(path,{...opt,cache:'no-store'});
  if(!body&&res.status===503&&path.includes('/desk/')){
   await new Promise(done=>setTimeout(done,800));
-  res=await fetch(path,{cache:'no-store'})
+  res=await fetch(path,{cache:'no-store',signal})
  }
  if(res.redirected&&new URL(res.url).pathname==='/login'){location.assign('/login');throw Error('请重新登录')}
  if(res.status===400){const bad=await res.json().catch(()=>({}));throw Error(bad.error||'请检查输入内容')}
@@ -110,6 +111,12 @@ function detail(shop,name){
   cache.set(k,pending)
  }
  return cache.get(k)
+}
+function selection(shops,q){
+ const requested=new Set(q.getAll('shop'));
+ const list=requested.size?shops.filter(s=>requested.has(s.id)):shops;
+ const noAccess=requested.size>0&&list.length!==requested.size;
+ return {requested:[...requested],noAccess,list:noAccess?[]:list}
 }
 function params(){
  const q=new URLSearchParams(location.search),d=shift(today(),-1);
@@ -130,11 +137,8 @@ function params(){
  const valid=x=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&shift(x,0)===x;
  if(!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today()){lo=d;hi=d}
  const page=Object.hasOwn(pages,q.get('page'))?q.get('page'):'home',tab=q.get('tab');
- const requested=new Set(q.getAll('shop')),ready=state.shops.map(s=>s.id);
- const ids=requested.size?ready.filter(id=>requested.has(id)):ready;
- state.noAccess=requested.size>0&&ids.length!==requested.size;
- state.requested=[...requested];
- Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:state.noAccess?[]:ids,view:q.get('q')||''})
+ const {requested,noAccess,list}=selection(state.shops,q);
+ Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:list.map(s=>s.id),requested,noAccess,view:q.get('q')||''})
 }
 function href(page,tab='',patch={}){
  if(page==='decisions'&&state.page!=='decisions'&&!patch.lo&&state.lo===state.hi&&state.hi===shift(today(),-1))patch={...patch,lo:shift(state.hi,-6)};
@@ -206,6 +210,9 @@ function navigation(){
  const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
  $('shortcuts').innerHTML=choices.slice(0,4).join('');$('moreDates').innerHTML=choices.slice(4).join('');
  for(const id of ['lo','hi'])Object.assign($(id),{min:shift(today(),-89),max:today(),value:state[id]});
+ showAsOf(sel)
+}
+function showAsOf(sel){
  const stamps=sel.map(s=>byShop.get(s.id)?.sync?.finished||byShop.get(s.id)?.stamp).filter(Boolean).sort();
  $('asof').textContent=`${sel.length} 家店铺  /  ${state.lo===state.hi?'单日数据':period().length+' 天汇总'}`+(stamps.length?'  /  最近同步 '+stamps.at(-1).slice(5,16).replace('T',' '):'');
 }
@@ -230,17 +237,19 @@ function metrics(keys,cur,prev){
   else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
   const reviewing=state.page==='profit'&&scope?.pending.length&&['beforeCost','cost'].includes(k);
   let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):missing&&scope.costDays?'待补成本':k==='profit'||reviewing?'待核算':'待补齐';
+  const home=state.page==='home',headline=home&&(i===0||k==='profit');
+  const width=home&&ok(v)?';--digits:'+Math.max(1,fmt(v,type).length-(headline?2:0)+(unit?2:0)):'';
   if(type==='money')value=value.replace('¥','<span class="unit">¥</span>');
+  if(headline&&ok(v))value=value.replace(/\.(\d{2})$/,'<span class="fraction">.$1</span>');
   if(state.page==='home'&&i===0&&ok(v)){
    // Reveal the actual digits in sequence. Never count through made-up amounts.
    let n=0;
-   value=value.replace(/\.(\d{2})$/,'<span class="fraction">.$1</span>')
-              .replace(/\d/g,d=>`<span class="reel" style="--i:${n++}">${d}</span>`);
+   value=value.replace(/\d/g,d=>`<span class="reel" style="--i:${n++}">${d}</span>`);
    if(state.hi<today()&&ok(prior)&&prior!==0&&v!==prior){
     change+='　'+(v>prior?'+':'−')+money(Math.abs(v-prior))
    }
   }
-  return `<button class="kpi" style="--tint:${fg};--order:${i}" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&!partial&&cur.estimated))?'（含预估）':''}</span><span class="tile">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
+  return `<button class="kpi" style="--tint:${fg};--order:${i}${width}" data-go="${!ok(v)&&k!=='profit'?'health':page}" data-tab="${!ok(v)&&k!=='profit'?'sources':''}" data-metric="${k}"><div class="khead"><span>${label}${ok(v)&&((k==='income'&&cur.incomeEstimated)||(k==='profit'&&!partial&&cur.estimated))?'（含预估）':''}</span><span class="tile">${icon(ic)}</span></div><strong class="${ok(v)?v<0?'loss':'':'unknown'}">${value}</strong><div class="subline">${state.hi<today()&&ok(v)&&ok(prior)&&prior!==0?'较上期 ':''}<span class="${direction}">${change}</span></div></button>`
  }).join('')+'</div>'
 }
 
@@ -1366,7 +1375,7 @@ function comparison(a,prev){
 }
 function home(a,prev){
  const salesKey=ok(a.gmv)?'gmv':'income';
- const cards=metrics([salesKey,'orders','spend','success','profit'],a,prev);
+ const cards=metrics([salesKey,'profit','orders','spend','success'],a,prev);
  $('view').innerHTML=(window.OrbitScene?.hero(cards)||cards)+
    `<div class="split">${trendPanel()}${secondary(a)}</div>`+
    profitReview(a.profitScope)+tableUI('店铺经营明细',false)+
@@ -1565,10 +1574,49 @@ function analysisSummary(tab,fields,reports,rows){
   else go('funds','marketingflows',{funding})
  }
 }
+// One overview per shop and refresh. Navigation can use a completed shop while
+// other requests are still in flight, without publishing a partial aggregate.
+function reportBatch(){
+ return {tasks:new Map(),done:new Set(),data:new Map()}
+}
+async function readShop(batch,id){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),30000);
+ try{
+  const a=await request('/shop/'+id+'/desk/summary',null,controller.signal);
+  if(Array.isArray(a?.days)){
+   a.map=new Map(a.days.map(row=>[row.day,row]));
+   batch.data.set(id,a)
+  }
+ }catch{/* Missing shops are shown explicitly and never contribute zero. */}
+ finally{clearTimeout(timer);batch.done.add(id)}
+}
+function readShops(batch,list,progress){
+ return Promise.all(list.map(({id})=>{
+  if(!batch.tasks.has(id))batch.tasks.set(id,readShop(batch,id));
+  return batch.tasks.get(id).then(()=>progress?.(id))
+ }))
+}
+function loadingShops(list,nonce){
+ const v=$('view'),quick=state.page==='home'&&list.length>1;
+ v.innerHTML='<div class="loading">正在读取经营数据…</div>'+(quick?'<div class="ready-shops"></div>':'');
+ const title=v.querySelector('.loading'),links=v.querySelector('.ready-shops');
+ let completed=0;
+ return id=>{
+  if(nonce!==seq)return;
+  title.textContent=`正在读取经营数据（${++completed}/${list.length}）…`;
+  if(!quick||!byShop.has(id))return;
+  const s=list.find(x=>x.id===id),gmv=summary([s]).gmv;
+  const button=document.createElement('button');
+  button.innerHTML=`<span>${esc(s.label)}</span><b>${ok(gmv)?'支付金额 '+money(gmv):'已读取'}</b>先看这家 ${icon('right')}`;
+  button.onclick=()=>go('home','',{ids:[id]});
+  links.append(button)
+ }
+}
 async function render(){
  const ticket=seq+1;
  await renderPage();
- if(ticket!==seq||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator'||state.tab==='reconciliation'||analysisTabs.has(state.tab))return;
+ if(ticket!==seq||newerDesk||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator'||state.tab==='reconciliation'||analysisTabs.has(state.tab))return;
  if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
 }
 async function renderPage(){
@@ -1590,6 +1638,15 @@ async function renderPage(){
   const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
   v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',state.noAccess?'原选择中有不可用的店铺，请在顶部重新选择后再操作。':first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
   return
+ }
+ const list=chosen();
+ if(list.some(s=>!reports.done.has(s.id))){
+  $('info').replaceChildren();tableData=null;
+  $('askOpen').disabled=true;
+  await readShops(reports,list,loadingShops(list,nonce));
+  if(nonce!==seq||refreshDeskVersion())return;
+  showAsOf(list);
+  $('askOpen').disabled=page==='operator'
  }
  if(page==='operator'){
   $('info').replaceChildren();
@@ -1697,34 +1754,19 @@ async function load(){
   if(state.loadedDay&&(state.role!==me.role||state.primary!==me.primary||
     state.shops.some(old=>!shops.some(s=>s.id===old.id&&s.mall===old.mall))))return changeAccount(true);
   if(refreshDeskVersion())return;
-  const loading=!state.loadedDay&&$('view').querySelector('.loading');
-  let completed=0;
-  const progress=()=>{
-   if(loading&&tick===refreshSeq&&shops.length)loading.textContent=`正在核对店铺数据（${completed}/${shops.length}）…`;
-  };
-  progress();
-  const ready=await Promise.allSettled(shops.map(async s=>{
-   try{return await request('/shop/'+s.id+'/desk/summary')}
-   finally{completed++;progress()}
-  }));
-  if(tick!==refreshSeq)return;
-  if(refreshDeskVersion())return;
-  const next=new Map();
-  ready.forEach((res,i)=>{
-   if(res.status==='fulfilled'&&Array.isArray(res.value?.days)){
-    const a=res.value;
-    a.map=new Map(a.days.map(row=>[row.day,row]));
-    next.set(shops[i].id,a)
-   }
-  });
-  // Keep the last complete view navigable until the new set is assembled.
+  // Expose the selector immediately on entry. During a refresh keep the last
+  // complete view navigable until the replacement for this scope is ready.
+  const next=reportBatch();
+  if(state.loadedDay){
+   await readShops(next,selection(shops,new URLSearchParams(location.search)).list);
+   if(tick!==refreshSeq||refreshDeskVersion())return
+  }
   state.role=me.role;state.primary=me.primary;
   $('manage').hidden=me.role!=='owner';$('sync').hidden=me.role==='viewer';
   $('identity').textContent={owner:'管',operator:'运',viewer:'阅'}[me.role]||'店';
   state.all=rows;state.shops=shops;
   state.loadedDay=loadedDay;$('fresh').hidden=true;
-  params();cache.clear();byShop.clear();
-  for(const [id,a] of next)byShop.set(id,a);
+  params();cache.clear();reports=next;byShop=reports.data;
   view=seq+1;
   await render()
  }catch(e){
@@ -1773,7 +1815,7 @@ async function checkUpdates(){
   if(state.all.some(previous=>!rows.some(row=>row.id===previous.id&&row.mall===previous.mall&&
     (previous.status!=='ready'||row.status==='ready'))))return changeAccount(true);
   if(refreshDeskVersion()||!$('fresh').hidden)return;
-  if(state.loadedDay===today()&&byShop.size===state.shops.length&&runVersion(state.all)===runVersion(rows))return;
+  if(state.loadedDay===today()&&chosen().every(s=>byShop.has(s.id))&&runVersion(state.all)===runVersion(rows))return;
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||$('askPanel').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
    state.busy||document.activeElement?.closest('input,select,button,textarea')||window.scrollY>60||$('query')?.value;
