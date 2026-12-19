@@ -89,6 +89,27 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
         raise ValueError('已确认售后变化，保留上次快照并等待复核')
 
 
+def _boundary_replays(db,mid,scope,sales,orders,terms):
+    """An unchanged edge row is evidence of payment, not a new closed sale batch."""
+    keep=set()
+    for sn,sale in sales.items():
+        if not sale[6] or sale[6] in scope:continue
+        old=db.execute("""select mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status
+                          from p_sale where mid=? and line=?""",(mid,sn)).fetchone()
+        if not old or tuple(old)!=sale:continue
+        if not db.execute('select 1 from parts where mid=? and sn=? and day=? and status=?',
+                          (mid,sn,sale[6],sale[11])).fetchone():continue
+        if sn in orders:
+            old=db.execute("""select sn,paid_at,deal_at,status,buyer,platform,instant,income,shipped,received
+                              from payment_orders where mid=? and sn=?""",(mid,sn)).fetchone()
+            if not old or tuple(old)!=orders[sn]:continue
+            if sn in terms:
+                old=db.execute('select freight,discount from payment_terms where mid=? and sn=?',(mid,sn)).fetchone()
+                if not old or tuple(old)!=terms[sn]:continue
+        keep.add(sn)
+    return keep
+
+
 def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     """Persist all uncontested orders. A bad order can only invalidate its related days."""
     import payment_evidence
@@ -109,6 +130,8 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     terms = payment_evidence.price_terms(singles) if payments else {}
     with transaction(folder, mid, payments=payments) as db:
         bundles=order_bundles.certify(db,mid,groups,rows,multi,payment_rows,scope) if payments else {}
+        if payments and multi:
+            bundles.update(order_bundles.boundary_replays(db,mid,groups,rows,multi,scope))
         for sn,bundle in bundles.items():
             sales[sn],payment_rows[sn],term=order_bundles.projections(bundle)
             if term!=(None,None):terms[sn]=term
@@ -153,13 +176,19 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
             groups.pop(sn, None)
             sales.pop(sn, None)
             payment_rows.pop(sn, None)
+        # Run conflict detection first. A partial replay may neither change
+        # the original timestamps nor resolve an earlier rejected revision.
+        retained=_boundary_replays(db,mid,scope,sales,payment_rows,terms)
+        for sn in retained:
+            groups.pop(sn)
+            sales.pop(sn)
         import_conflicts.update(db, mid, 'orders', sales, issues)
         complete = scope - import_conflicts.pending_days(db, mid, 'orders')
         evidence.write_parts(db, mid, groups, complete, observed_at=observed)
         profit_import.write_sales(db, sales)
         order_bundles.persist(db,mid,{sn:b for sn,b in bundles.items() if sn in sales})
         if payments:
-            payment_evidence.write(db, mid, payment_rows, complete, terms, observed_at=observed)
+            payment_evidence.write(db, mid, payment_rows, complete, terms, observed_at=observed,retained=retained)
         counts = dict.fromkeys(complete, 0)
         for row in sales.values():
             if row[6] in counts:

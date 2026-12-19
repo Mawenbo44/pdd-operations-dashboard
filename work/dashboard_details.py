@@ -173,9 +173,7 @@ def payload(c):
              'legacy':False,**{key:raw.get(source) for key,source in mapping.items()}}
     data={kind:rows('detail_'+kind) for kind in DS.KINDS}
     data['orders']=order_details(c, tables, data['orders'])
-    coverage = c.execute("""SELECT mall_id,kind,day,status,row_count,
-                            datetime(updated_at,'+8 hours')>=datetime(day,case when kind='daily' then '+27 hours' else '+24 hours' end) AS settled
-                            FROM detail_coverage WHERE mall_id>0""") if 'detail_coverage' in tables else []
+    coverage = DS.coverage_rows(c) if 'detail_coverage' in tables else []
     runs=rows('detail_runs')
     for row in [*daily.values(),*runs,*[r for group in data.values() for r in group]]:
         mid=row['mall_id']

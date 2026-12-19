@@ -203,7 +203,10 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         refund = None
 
     spend = known_sum(yuan(row['spend_yuan']) for row in promos)
-    if inc and inc.get('spend_source')=='官方分天报表':
+    if inc and inc.get('adEvidenceGap'):
+        spend=None
+        gaps.append(inc['adEvidenceGap'])
+    elif inc and inc.get('spend_source')=='官方分天报表':
         spend=inc['spend']
     elif not valid_coverage(coverage.get(('promotion', day)), len(promos)) or spend is None:
         if inc and inc.get('spend_source')=='推广账户':

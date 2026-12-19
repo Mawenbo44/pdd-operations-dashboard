@@ -41,7 +41,8 @@ def snapshot():
     from profit_store import DB
     expected = account_manager.process_mall()
 
-    day = dt.datetime.now(TZ).date().isoformat()
+    now=dt.datetime.now(TZ)
+    day = now.date().isoformat()
     with closing(read_book(DB)) as db:
         db.execute('BEGIN')
         mid = shop(db)
@@ -59,6 +60,8 @@ def snapshot():
                          (mid, day)).fetchone()
         if not row:
             return {'day': day}
+        if type(row['stamp']) is not int or not 0<row['stamp']<=int(now.timestamp()):
+            raise ValueError('今日快照采集时间无效，请重新刷新')
         stamp = dt.datetime.fromtimestamp(row['stamp'], TZ)
         items = json.loads(row['items'])
         if stamp.date().isoformat() != day or not isinstance(items, list):

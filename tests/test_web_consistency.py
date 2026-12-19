@@ -400,10 +400,11 @@ class DeskConsistency(unittest.TestCase):
                             daily=[dict(day=self.day, payload=json.dumps(dict(payOrdrAmt=60, payOrdrCnt=1)))],
                             selected={self.day: dict(orders=1, income=2000, profit=None, gaps=['缺成本'])})
         headers = {'X-Pdd-Gateway': 'public', 'X-Pdd-Proxy-Token': 'a'*64, 'X-Pdd-Workspace': 'primary', 'X-Pdd-Role': role}
-        shop = dict(mall='1', workspace='primary', status='ready')
+        shop = dict(mall='1', workspace='primary', status='ready', label='合成店铺')
         gateway = Mock(command='GET', path=prefix+'/checks', headers=headers)
         with patch.object(web.accounts, 'belongs', return_value=True), patch.object(web.accounts, 'get', return_value=shop):
             with patch('gateway_identity.credential',return_value='a'*64):web.Gateway.dispatch(gateway)
+        self.assertEqual(gateway.send.call_args.args[0], 200)
         checks = gateway.send.call_args.args[1]
 
         def serve(route):

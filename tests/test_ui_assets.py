@@ -137,6 +137,21 @@ class DeskAssets(unittest.TestCase):
             gate.assert_called_once_with(row['workspace'])
             cold.assert_not_called()
 
+    def test_finished_reads_recheck_the_original_shop_before_returning_data(self):
+        row=dict(label='样例',status='ready',mall='6',workspace='a'*32)
+        prefix='/shop/'+'f'*32
+        for route in ('/desk/cash','/desk/items','/desk/export','/checks/data',
+                      '/desk/costs','/desk/costtemplate'):
+            for change in (dict(row,status='retry'),dict(row,mall='7'),dict(row,workspace='b'*32)):
+                with (self.subTest(route=route,change=change),patch('account_manager.belongs',return_value=True),
+                      patch('account_manager.get',side_effect=[row,change]),patch('account_manager.account_operation'),
+                      patch('merchant_console.fetch',return_value=b'data' if route.endswith('export') else {}),
+                      patch('cost_book.handle',return_value={}),patch('cost_sheet.template',return_value=b'file'),
+                      patch('collection_report.report',return_value={})):
+                    response=request(prefix+route,role='owner')
+                    response.send_error.assert_called_once_with(404)
+                    self.assertFalse(response.wfile.getvalue())
+
     def test_entry_points_and_release_health_hashes(self):
         hashes = health.asset_hashes(ROOT)
         for url, file, mime in (('/desk','desk.html','text/html'),('/desk/app.js','desk.js','application/javascript')):

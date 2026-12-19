@@ -114,12 +114,15 @@ def conflicts(db, mid, orders, terms=None):
     return result
 
 
-def write(db, mid, orders, days, terms=None, *, observed_at=None):
+def write(db, mid, orders, days, terms=None, *, observed_at=None, retained=()):
     checked = observed_at or ledger.stamp()
     if any(d >= checked[:10] for d in days):
         raise ValueError('只接收完整自然日的支付报表')
     paid = Counter(row[1][:10] for row in orders.values() if row[1])
     deals = Counter(row[2][:10] for row in orders.values() if row[2])
+    if retained:
+        # A later sale on the trailing edge still counts on its full payment day.
+        orders={sn:row for sn,row in orders.items() if sn not in retained}
     db.executemany("insert or replace into payment_orders values(?,?,?,?,?,?,?,?,?,?,?,?)",
                    ((mid, *row, checked) for row in orders.values()))
     if terms:
@@ -159,14 +162,16 @@ def save(folder, mid, rows, lo, hi):
 
 def _daily(db, mid, lo, hi, folder=None):
     """Original totals or a complete shop-scoped trade proof. Never coalesce a blank to zero."""
+    from detail_store import report_released
     result = {}
     partial = {}
-    for day, raw, status in db.execute("""
-            select d.state_date,d.payload,c.status from detail_daily d join detail_coverage c
+    for day, raw, status, checked in db.execute("""
+            select d.state_date,d.payload,c.status,c.updated_at from detail_daily d join detail_coverage c
             on c.mall_id=d.mall_id and c.kind='daily' and c.day=d.state_date
             where d.mall_id=? and d.state_date between ? and ? and c.status in ('complete','partial')
-            and c.row_count=1 and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",
+            and c.row_count=1""",
             (mid, lo, hi)):
+        if not report_released(day,checked):continue
         try:
             info = json.loads(raw)
         except (TypeError, ValueError):

@@ -1,4 +1,18 @@
-"""Validate explicit shop identities without loading any ledger or collector."""
+"""Validate shop identity and capture times without loading any ledger or collector."""
+import datetime as dt
+
+TZ=dt.timezone(dt.timedelta(hours=8))
+
+
+def observed_stamp(value,*,timespec='seconds'):
+    """Only an explicit offset can identify the business day of a capture."""
+    try:
+        when=dt.datetime.fromisoformat(value)
+        if when.tzinfo is not None:
+            return when.astimezone(TZ).isoformat(timespec=timespec)
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
 
 
 class MallMismatch(ValueError):

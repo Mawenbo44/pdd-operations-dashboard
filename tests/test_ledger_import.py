@@ -243,6 +243,32 @@ class OrderImport(unittest.TestCase):
         from ledger_import import order_snapshot
         order_snapshot(self.folder, 5, rows, self.a, self.b, payments=include_payments)
 
+    def test_boundary_replay_keeps_the_deal_batch_even_when_payment_day_is_reloaded(self):
+        import ledger_import
+        import payment_evidence
+        self.f.daily(self.a, 2, '24')
+        rows=[dict(payments.order(sn,self.a,day,income='12'),
+                   **{'商品总价(元)':'12','邮费(元)':'0','店铺优惠折扣(元)':'0'})
+              for sn,day in [('today',self.a),('later',self.b)]]
+        with patch.object(ledger,'stamp',return_value='2026-01-09T05:00:00+08:00'):
+            self.save(rows)
+        for day in (self.a,self.b):
+            with patch.object(ledger,'stamp',return_value='2026-01-10T05:00:00+08:00'):
+                ledger_import.order_snapshot(self.folder,5,rows,day,day,payments=True)
+            with closing(ledger.connect(self.folder,True)) as db:
+                tables={t[0] for t in db.execute("select name from sqlite_master where type='table'")}
+                self.assertFalse(list(payment_evidence.mixed_export_rows(db,5,self.a,self.b,tables)))
+                self.assertEqual(db.execute('select paid_n from payment_days where day=?',(self.a,)).fetchone()[0],2)
+            self.assertTrue(all(x['verified'] for x in self.f.proof().values()))
+        changed=dict(rows[0],**{'店铺优惠折扣(元)':'0.01'})
+        with self.assertRaises(ValueError):
+            ledger_import.order_snapshot(self.folder,5,[changed,rows[1]],self.b,self.b,payments=True)
+        self.assertFalse(self.f.proof()[self.a]['verified'])
+        ledger_import.order_snapshot(self.folder,5,rows,self.b,self.b,payments=True)
+        self.assertFalse(self.f.proof()[self.a]['verified'])
+        self.save(rows)
+        self.assertTrue(self.f.proof()[self.a]['verified'])
+
     def test_pending_or_cancelled_order_cannot_be_a_sale(self):
         self.f.daily(self.a,1,'12')
         self.save([payments.order('x',deal=None,status='待成交')])

@@ -68,6 +68,16 @@ class ProductPayment(unittest.TestCase):
         self.assertEqual(self.db.execute("select orders,qty from product_payment where gid='14'").fetchone()[0],0)
         self.assertFalse(self.payment['verified'])
 
+    def test_future_payment_file_or_product_report_cannot_explain_a_delta(self):
+        future='2099-01-01T05:00:00+08:00'
+        self.assertIn(self.date,self.explain())
+        with self.db:self.db.execute("update product_payment set stamp=? where gid='11'",(future,))
+        self.assertFalse(self.explain())
+        self.save()
+        self.assertIn(self.date,self.explain())
+        with self.db:self.db.execute('update payment_days set checked=?',(future,))
+        self.assertFalse(self.explain(checked=future))
+
     def test_incomplete_or_conflicting_refresh_preserves_only_the_last_valid_snapshot(self):
         sql="""select amount_cent,amount_yuan,orders,qty,stamp,status from product_payment
                where mid=1 and gid='11'"""

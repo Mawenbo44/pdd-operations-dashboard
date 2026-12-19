@@ -575,15 +575,25 @@ def evidence_hash(card,ids,*,supplement=None):
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
-def dashboard(base,workspace,ids,window,fetch,*,visible_labels=None):
+def _visible(db,workspace):
+    return {k:(label,mid) for k,label,mid in db.execute(
+        "select id,label,mall from accounts where workspace=? and status='ready' and mall is not null",(workspace,))}
+
+
+def check_bindings(base,workspace,bindings):
+    """An optional provider call can finish long after the dashboard read."""
+    with closing(sqlite3.connect((base/'registry.db').resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        current=_visible(db,workspace)
+    if any(current.get(k)!=binding for k,binding in bindings.items()):
+        raise LookupError('店铺已变化')
+
+
+def dashboard(base,workspace,ids,window,fetch,*,visible_labels=None,bindings=None):
     import re
     if not ids or len(ids)!=len(set(ids)) or any(not re.fullmatch('[a-f0-9]{32}',k) for k in ids):
         raise LookupError('店铺不可用')
     with closing(sqlite3.connect((base/'registry.db').resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
-        def visible():
-            return {k:(label,mid) for k,label,mid in db.execute(
-                "select id,label,mall from accounts where workspace=? and status='ready' and mall is not null",(workspace,))}
-        scope=visible()
+        scope=_visible(db,workspace)
         if not set(ids)<=scope.keys():raise LookupError('店铺不可用')
         if visible_labels is not None:
             # The assistant can detect an explicit shop outside the selection.
@@ -602,10 +612,11 @@ def dashboard(base,workspace,ids,window,fetch,*,visible_labels=None):
                 results.append(item)
             except (sqlite3.Error,ValueError,TypeError,KeyError,OSError):
                 missing.append(dict(id=k,label=label,reason='店铺报表暂不可读，请检查同步和来源'))
-        current=visible()
+        comparison=compare(results,missing)
+        comparison['evidenceHash']=evidence_hash(comparison,ids)
+        comparison.update(owner='店主',stop='若店铺范围或核算口径变化，暂停排名。')
+        current=_visible(db,workspace)
         if any(current.get(k)!=scope[k] for k in ids):raise LookupError('店铺已变化')
-    comparison=compare(results,missing)
-    comparison['evidenceHash']=evidence_hash(comparison,ids)
-    comparison.update(owner='店主',stop='若店铺范围或核算口径变化，暂停排名。')
+        if bindings is not None:bindings.update((k,scope[k]) for k in ids)
     return dict(version=1,shops=results,missing=missing,comparison=comparison,
                 selected=len(ids),covered=len(results),asOf=dt.datetime.now(TZ).isoformat(timespec='seconds'))

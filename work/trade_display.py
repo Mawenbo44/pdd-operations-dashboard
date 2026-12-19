@@ -75,6 +75,12 @@ def collect(folder,cdp,mid,port,first,last):
     return _collect(folder,cdp,mid,port,first,last)
 
 
+def released_markers(db,mid):
+    from detail_store import report_released
+    return {d:v for d,v,ts in db.execute("select day,markers,checked from trade_display where mid=?",(mid,))
+            if report_released(d,ts)}
+
+
 def _collect(folder,cdp,mid,port,first,last):
     import sqlite3,json
     from collect_details import resolve_mall_id
@@ -86,7 +92,7 @@ def _collect(folder,cdp,mid,port,first,last):
             (folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as main:
         init(db)
         needed=set()
-        prior=dict(db.execute("select day,markers from trade_display where mid=? and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')",(mid,)))
+        prior=released_markers(db,mid)
         for day,payload in main.execute('select state_date,payload from detail_daily where mall_id=? and state_date between ? and ?',
                                         (mid,str(first),str(last))):
             raw=json.loads(payload)

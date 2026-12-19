@@ -121,14 +121,18 @@ def backlog(table,today):
 
 
 def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
+    from detail_store import observed_stamp,report_released
+    from business_ledger import promotions
     now=now or dt.datetime.now(TZ)
+    as_of=now.isoformat(timespec='seconds')
     stamps=dict(summary['stamps'])
     with closing(connect(folder,True)) as db:
         sources={r['source']:r for r in db.execute('select * from source_state where mid=?',(mid,))}
         if db.execute("select 1 from sqlite_master where name='traffic'").fetchone():
             excluded=set(adjustments)
+            db.create_function('released',2,lambda day,ts:report_released(day,ts,as_of=as_of))
             current=[r for r in db.execute("""select gid,min(day),max(day),count(*),
-                sum(case when uv>=0 and pv>=uv and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') then 1 else 0 end)
+                sum(case when uv>=0 and pv>=uv and released(day,stamp) then 1 else 0 end)
                 from traffic where mid=? and gid<>'' and day>=? and day<? group by gid""",
                 (mid,summary['first'],summary['today'])) if str(r[0]) not in excluded]
             summary['productTraffic']=dict(first=min((r[1] for r in current),default=None),
@@ -152,12 +156,13 @@ def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
         pending_ads=db.execute("""select count(*) from source_days where mid=? and source='ad_performance'
             and day>=? and day<? and status!='complete'""",(mid,summary['first'],summary['today'])).fetchone()[0]
         if db.execute("select 1 from sqlite_master where name='promotion_report'").fetchone():
-            stamps['ad_report']=db.execute('select max(checked) from promotion_report where mid=?',(mid,)).fetchone()[0]
+            accepted=promotions(db,mid,as_of=as_of)
+            stamps['ad_report']=max((observed_stamp(ts) for d,ts in db.execute(
+                'select day,checked from promotion_report where mid=?',(mid,)) if d in accepted),default=None)
     with closing(sqlite3.connect((folder/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
-        value=db.execute("""select max(datetime(updated_at,'+8 hours')) from detail_coverage
-            where mall_id=? and kind='daily' and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')
-            and status in ('partial','complete')""",(mid,)).fetchone()
-        stamps['trade']=value[0] if value else None
+        stamps['trade']=max((observed_stamp(ts) for d,ts in db.execute("""select day,updated_at from detail_coverage
+            where mall_id=? and kind='daily' and status in ('partial','complete')""",(mid,))
+            if report_released(d,ts,as_of=as_of)),default=None)
     summary['stamps']=stamps
     days=[x for x in summary['days'] if x['day']<summary['today']]
     expected=len(days)

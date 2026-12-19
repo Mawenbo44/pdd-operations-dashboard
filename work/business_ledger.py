@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from cash_rules import category, match_key as bill_match_key, shipping as is_shipping_compensation
+from source_identity import observed_stamp
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 CASH_COOLDOWN = dt.timedelta(hours=12)
@@ -185,9 +186,7 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
     from collect_details import resolve_mall_id
     recheck=allow_cash(folder,mid)
     with closing(connect(folder)) as db:
-        done={d for d,n,actual in db.execute("""select s.day,s.n,count(b.bid) from source_days s
-            left join bills b on b.mid=s.mid and b.day=s.day where s.mid=? and s.source='bills'
-            and s.status='complete' and substr(s.stamp,1,10)>s.day group by s.day""",(mid,)) if n==actual}
+        done={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
         missing=set(dates(first,last))-(set() if force else done)
         # The next phase covers closed days via verified official statements.
         # Do not page through months of historical activity on the live screen.
@@ -237,23 +236,15 @@ def cash_recovered(folder,mid):
             (now.isoformat(timespec='seconds'),mid,(now-CASH_COOLDOWN).isoformat(timespec='seconds')))
 
 
-def observed_stamp(value):
-    """Coverage is measured at the observation time in Beijing, not the last attempt."""
-    try:
-        when=dt.datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-    if when.tzinfo is None:return None
-    return when.astimezone(TZ).isoformat(timespec='seconds')
-
-
-def verified_days(db,mid,source):
+def verified_days(db,mid,source,*,as_of=None):
+    """Coverage cannot precede its business day or come from a future snapshot."""
+    now=observed_stamp(as_of or stamp())
     table,key={'bills':('bills','day'),'ad_account':('ad_flow','day'),
                'orders':('parts','day'),'refunds':('cases','opened')}[source]
     return {day:checked for day,ts in db.execute(f"""select s.day,s.stamp from source_days s
         where s.mid=? and s.source=? and s.status='complete' and s.n=(
         select count(*) from {table} x where x.mid=s.mid and x.{key}=s.day)""",(mid,source))
-            if (checked:=observed_stamp(ts)) is not None}
+            if now and isinstance(day,str) and (checked:=observed_stamp(ts)) and day<=checked[:10] and checked<=now}
 
 
 def closed_bill_reports(folder,mid,today):
@@ -276,11 +267,7 @@ def closed_ad_reports(folder,mid,today,*,goods=False):
     try:
         with closing(connect(folder,True)) as db:
             db.execute('begin')
-            days={r[0] for r in db.execute("""select p.day from promotion_report p
-                join ad_performance a on a.mid=p.mid and a.day=p.day and a.digest=p.digest
-                where p.mid=? and p.day<? and date(p.checked,'+8 hours')>p.day
-                and typeof(p.amount)='integer' and p.amount>=0 and length(p.digest)>0""",(mid,str(today)))}
-            days.difference_update(promotion_conflicts(db,mid))
+            days={d for d in promotion_performance(db,mid) if d<str(today)}
             if goods:
                 from promotion_goods import valid_days
                 days.intersection_update(valid_days(db,mid))
@@ -295,10 +282,36 @@ def promotion_conflicts(db,mid):
         "select day from source_days where mid=? and source='ad_spend_conflict'",(mid,))}
 
 
-def promotions(db,mid):
+def promotions(db,mid,*,as_of=None):
+    now=observed_stamp(as_of or stamp())
     conflicts=promotion_conflicts(db,mid)
-    return {d:v for d,v in db.execute('select day,amount from promotion_report where mid=?',(mid,))
-            if d not in conflicts and type(v) is int and v>=0}
+    return {d:v for d,v,ts,digest in db.execute(
+            'select day,amount,checked,digest from promotion_report where mid=?',(mid,))
+            if now and isinstance(d,str) and d not in conflicts and type(v) is int and v>=0 and digest
+            and (seen:=observed_stamp(ts)) and d<seen[:10] and seen<=now}
+
+
+def promotion_performance(db,mid):
+    """Use optional metrics only from the same valid file and observation as spend."""
+    amounts=promotions(db,mid)
+    metrics=('gmv','net','settled','orders','netorders','settledorders','views','clicks')
+    result={}
+    for row in db.execute("""select a.*,p.checked as captured from ad_performance a
+            join promotion_report p using(mid,day,digest) where a.mid=?""",(mid,)):
+        day=row['day']
+        if (day in amounts and observed_stamp(row['checked'],timespec='auto')==
+                observed_stamp(row['captured'],timespec='auto') and
+                all(type(row[k]) is int and row[k]>=0 for k in metrics)):
+            result[day]=dict(row,amount=amounts[day])
+    return result
+
+
+def promotion_holds(db,mid,reports):
+    """A rejected official snapshot cannot be replaced by a matching list total."""
+    holds={d:'推广分天报表凭据无效，待补采' for d, in db.execute(
+        'select day from promotion_report where mid=?',(mid,)) if d not in reports}
+    holds.update(dict.fromkeys(promotion_conflicts(db,mid),'推广报表修订，与已结账户待核对'))
+    return holds
 
 
 def promotion_rechecks(db,mid,accounts):
@@ -311,10 +324,10 @@ def promotion_rechecks(db,mid,accounts):
     return review
 
 
-def ad_days(db,mid):
+def ad_days(db,mid,*,as_of=None):
     from ad_ledger import settled
     days={k:dict(cash=0,spend=0,credit=0,unknown=0,settled=settled(k,v))
-          for k,v in verified_days(db,mid,'ad_account').items()}
+          for k,v in verified_days(db,mid,'ad_account',as_of=as_of).items()}
     for day,amount,fund,category in db.execute("select day,amount,fund,category from ad_flow where mid=?",(mid,)):
         if day not in days:continue
         d=days[day]
@@ -484,8 +497,9 @@ def enrich(cache,folder,mid,*,sales_db=None,_care_only=False):
                                   for bid,values in out['bills'].items() if bid in choices}
         out['account_days']=ad_days(db,mid)
         if 'promotion_report' in tables:
-            out['ad_conflicts']=promotion_conflicts(db,mid)
-            out['daily_ads']={d:v for d,v in promotions(db,mid).items() if d<str(today)}
+            reports=promotions(db,mid)
+            out['ad_holds']=promotion_holds(db,mid,reports)
+            out['daily_ads']={d:v for d,v in reports.items() if d<str(today)}
         from refund_links import reconcile,verified_order_ids
         cases=list(db.execute("select * from cases where mid=? and status='退款成功' and day is not null",(mid,)))
         matched=reconcile(cases,debits,complete)

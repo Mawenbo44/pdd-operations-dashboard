@@ -7,7 +7,7 @@ from contextlib import closing
 from business_ledger import TZ,connect,ad_days,verified_days,dates,reconcile_sales,SALE_CONFLICT
 from profit_calc import count,yuan
 from cash_rules import classify
-from detail_store import verified_promotion_days
+from detail_store import verified_promotion_days,report_released
 from refund_links import reconcile as refund_links,order_vouchers
 from payment_reconciliation import accounting_matches as payment_matches,read_checked
 from source_identity import matches_mall
@@ -24,8 +24,8 @@ def awaiting_ad_review(day,stamp,now):
             and captured.astimezone(TZ).date()==now.date())
 
 
-def coverage(db,mid):
-    return {source:verified_days(db,mid,source) for source in ('bills','orders','refunds','ad_account')}
+def coverage(db,mid,*,as_of=None):
+    return {source:verified_days(db,mid,source,as_of=as_of) for source in ('bills','orders','refunds','ad_account')}
 
 
 def sale_totals(db,mid,parts,closed,*,conflicts=None):
@@ -178,9 +178,10 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     empty={(r['checked'][:10],r['checked'][11:19]) for r in rows('fund_limit_checks')
            if r['rows_seen']==0} if 'fund_limit_checks' in tables else set()
     result['tables']['fundchanges']=dict(title='限制变化',**restriction_changes(balance,limits,empty))
-    from business_ledger import promotions,promotion_conflicts
-    ad_conflicts=promotion_conflicts(db,mid)
-    reports=promotions(db,mid) if 'promotion_report' in tables else {}
+    from business_ledger import promotions,promotion_holds
+    as_of=now.isoformat(timespec='seconds')
+    reports=promotions(db,mid,as_of=as_of) if 'promotion_report' in tables else {}
+    ad_holds=promotion_holds(db,mid,reports) if 'promotion_report' in tables else {}
     exported=set()
     if 'verified_files' in tables:
         for r in rows('verified_files'):
@@ -191,7 +192,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     checked={r['sn']:r for r in rows('order_recheck')} if 'order_recheck' in tables else {}
     from business_ledger import bill_conflicts
     all_bills=list(rows('bills'))
-    scopes=coverage(db,mid)
+    scopes=coverage(db,mid,as_of=as_of)
     conflicts_in_bills=bill_conflicts(all_bills,cached_bills or {},
         {d for d,t in scopes['bills'].items() if d<hi and t[:10]>d})
     for d in conflicts_in_bills:
@@ -202,7 +203,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     result['warnings']=[r['msg'] for r in sources.values() if r['status']!='ok']
     result['stamps']={s:max(v.values(),default=None) for s,v in scopes.items()}
     result['coverage']={s:sum(complete(s,d) for d in span) for s in scopes}
-    account=ad_days(db,mid)
+    account=ad_days(db,mid,as_of=as_of)
     result['coverage']['ad_account']=sum(bool(account.get(d,{}).get('settled')) for d in span)
     product_spend=Counter()
     for d,v in query('select date,spend_yuan from detail_promotion where mall_id=?'):
@@ -659,8 +660,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     product_flow=defaultdict(list)
     from traffic import verified_shop_flow,unpublished_products
     good_traffic=set(verified_shop_flow(db,mid,lo,hi))
-    for r in query("""select *,datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') as published
-                     from traffic where mid=?"""):
+    for r in query("select * from traffic where mid=?"):
         d,gid=r['day'],r['gid']
         if not lo<=d<=hi:continue
         if not gid:
@@ -672,17 +672,20 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         else:
             if str(gid) in adjustments_only:continue
             sold=saleqty.get((d,gid),0 if complete('orders',d) else None)
-            pair=r['published'] and None not in (r['uv'],r['pv']) and 0<=r['uv']<=r['pv']
-            actual=r['sold'] if r['published'] and (pair or (r['uv'] is None and r['pv'] is None)) else None
+            released=report_released(d,r['stamp'],as_of=as_of)
+            pair=released and None not in (r['uv'],r['pv']) and 0<=r['uv']<=r['pv']
+            actual=r['sold'] if released and (pair or (r['uv'] is None and r['pv'] is None)) else None
             diff=sold-actual if sold is not None and actual is not None else None
             traffic.append([d,gid,r['uv'] if pair else None,r['pv'] if pair else None,actual,sold,diff])
-            product_flow[d].append((traffic[-1],r['published']))
+            product_flow[d].append((traffic[-1],released))
     # The 03:00 publication window applies to the acquisition timestamp.
     # An early placeholder must not become a final value merely as time passes.
-    premature={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
-        and datetime(updated_at,'+8 hours')<datetime(day,'+27 hours')""")}
-    day_ok={d for (d,) in query("""select day from mainshop.detail_coverage where mall_id=? and kind='daily'
-        and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""")}
+    premature=set()
+    day_ok=set()
+    for d,state,n,ts in query("""select day,status,row_count,updated_at from mainshop.detail_coverage
+                                 where mall_id=? and kind='daily'"""):
+        if not report_released(d,ts,as_of=as_of):premature.add(d)
+        elif state=='complete' and n==1:day_ok.add(d)
     day_ok.intersection_update(raw_ref)
     day_ok.update(d for d,v in proof.items() if v['complete'])
     result['availability']={}
@@ -706,7 +709,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         listing=product_spend[d] if verified else None
         promo=reports.get(d)
         diff=debit-promo if debit is not None and promo is not None else None
-        if d in ad_conflicts:note='推广报表修订，与已结账户待核对'
+        if d in ad_holds:note=ad_holds[d]
         elif a and a['unknown']:note='账户有未分类流水'
         elif a and not final and awaiting_ad_review(d,scopes['ad_account'][d],now):
             if promo is None:note='推广账户已采，分天报表待补'

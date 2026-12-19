@@ -5,7 +5,8 @@ from pathlib import Path
 import json
 
 from business_ledger import connect,TZ,verified_days
-from trade_display import FIELDS
+from trade_display import FIELDS,released_markers
+from detail_store import report_released
 from source_identity import matches_mall
 
 
@@ -50,7 +51,7 @@ def derive(main,db,mid):
     bills=closed('bills')
     orders=closed('orders')
     refunds=closed('refunds')
-    display={d:v for d,v in db.execute("select day,markers from trade_display where mid=? and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')",(mid,))}
+    display=released_markers(db,mid)
     if not display:return {}
     required={'p_sale','p_loaded','p_ref','detail_daily','detail_coverage'}
     schema='mainshop' if db is main else 'main'
@@ -80,8 +81,8 @@ def derive(main,db,mid):
     zero_days=set()
     if 'payment_days' in tables:
         if 'payment_orders' in tables:
-            zero_days={r[0] for r in db.execute('''select day from payment_days where mid=? and paid_n=0
-                and deal_n=0 and datetime(checked,'+8 hours')>=datetime(day,'+27 hours')''',(mid,))}
+            zero_days={d for d,ts in db.execute('''select day,checked from payment_days where mid=?
+                and paid_n=0 and deal_n=0''',(mid,)) if report_released(d,ts)}
         paid.update(d for d, in db.execute(
             "select day from payment_days where mid=? and paid_n is not 0",(mid,)))
     cases=list(db.execute("select * from cases where mid=? and status='退款成功'",(mid,)))
@@ -96,11 +97,11 @@ def derive(main,db,mid):
     # A later bank posting belongs to its verified earlier refund, not to a new refund on posting day.
     unknown={r['day'] for r in charges if r['bid'] not in tied}
     proof={}
-    for day,payload in main.execute("""select d.state_date,d.payload from detail_daily d
+    for day,payload,ts in main.execute("""select d.state_date,d.payload,c.updated_at from detail_daily d
         join detail_coverage c on d.mall_id=c.mall_id and d.state_date=c.day and c.kind='daily'
         where d.mall_id=? and d.state_date>=? and d.state_date<? and c.row_count=1
-        and c.status='partial' and datetime(c.updated_at,'+8 hours')>=datetime(c.day,'+27 hours')""",(mid,lo,hi)):
-        if day not in display or day not in bills:continue
+        and c.status='partial'""",(mid,lo,hi)):
+        if day not in display or day not in bills or not report_released(day,ts):continue
         raw=json.loads(payload)
         if not matches_mall(raw,mid) or raw.get('stateDate')!=day:continue
         pay=day in orders and covered('orders',day) and day not in sales and day not in paid

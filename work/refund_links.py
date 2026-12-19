@@ -297,6 +297,8 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
     or refund posting returns the order to normal cash reconciliation.
     """
     from datetime import date, timedelta
+    from business_ledger import observed_stamp, stamp
+    now=stamp()
     tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
     if not {'order_recheck','payment_orders','parts'} <= tables:
         return {}
@@ -333,7 +335,8 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
             where p.mid=? and p.sn=?""",(mid,sn)))
         if len(rows)!=1:continue
         sold,buyer,coupon,gross,state,deal,shipped,received,paid,promo,income,status,latest,amount,checked=rows[0]
-        if (not sold or not deal or not shipped or received or not checked or checked[:10]<=day
+        checked=observed_stamp(checked)
+        if (not sold or not deal or not shipped or received or not checked or checked>now or checked[:10]<=day
                 or not sold==deal[:10]<=min(r['opened'] for r in group) or not deal<=shipped
                 or shipped[:10]>min(r['day'] for r in group)
                 or not state==status==latest=='已发货，退款成功'
@@ -347,10 +350,9 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
         except ValueError:continue
         end=date.fromisoformat(today)
         if as_of:
-            from business_ledger import observed_stamp
             prior=str(end-timedelta(days=1))
-            if (not observed_stamp(as_of) or as_of[:10]!=prior or day>=prior
-                    or not observed_stamp(checked) or checked[:10]!=prior):
+            cutoff=observed_stamp(as_of)
+            if (not cutoff or cutoff>now or cutoff[:10]!=prior or day>=prior or checked[:10]!=prior):
                 continue
             end-=timedelta(days=1)
         n=(end-start).days

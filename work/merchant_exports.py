@@ -122,7 +122,7 @@ def save_promotion(db,mid,file,start,end):
     try:performance=parse_performance(rows)
     except (ValueError,IndexError):performance={}
     require(end<dt.datetime.now(TZ).date(),'当日推广尚未结算')
-    from business_ledger import ad_days,promotion_conflicts
+    from business_ledger import ad_days,promotion_conflicts,promotions
     rejected=set()
     with db:
         db.execute('begin immediate')
@@ -130,6 +130,7 @@ def save_promotion(db,mid,file,start,end):
         previous={d:(v,k) for d,v,k in db.execute("""select day,amount,digest from promotion_report
             where mid=? and day between ? and ?""",(mid,str(start),str(end)))}
         pending=promotion_conflicts(db,mid)
+        usable=promotions(db,mid)
         changed={d for d,(v,_) in previous.items() if parsed[d]!=v}
         review=changed|(pending & parsed.keys())
         known=review and db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone()
@@ -166,7 +167,7 @@ def save_promotion(db,mid,file,start,end):
         db.executemany('''insert into promotion_report values(?,?,?,?,?)
             on conflict(mid,day) do update set amount=excluded.amount,checked=excluded.checked,
             digest=excluded.digest where ? or amount<>excluded.amount''',
-            [(mid,d,parsed[d],now,digest,bool(performance)) for d in sorted(allowed)])
+            [(mid,d,parsed[d],now,digest,bool(performance) or d not in usable) for d in sorted(allowed)])
     if rejected:raise PromotionConflict('推广报表修订，与已结推广账户核对后再采用')
     return len(parsed)
 

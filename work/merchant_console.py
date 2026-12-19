@@ -9,7 +9,8 @@ import threading
 import time
 from hashlib import sha256
 
-from business_ledger import TZ, connect, SALE_CONFLICT
+from business_ledger import TZ, connect, SALE_CONFLICT, promotion_performance, promotions
+from source_identity import observed_stamp
 import collection_report
 import aftercare
 import operations_status
@@ -264,17 +265,22 @@ def promotion_breakdown(db,mid,first,last):
     if not db.execute("select 1 from sqlite_master where name='promotion_components'").fetchone():
         return {}
     result={}
-    for d,total,spend,coupon in db.execute("""
-        select c.day,c.total,c.spend,c.coupon from promotion_components c
+    latest={}
+    now=dt.datetime.now(TZ).isoformat()
+    amounts=promotions(db,mid,as_of=now)
+    for d,total,spend,coupon,stamp,original in db.execute("""
+        select c.day,c.total,c.spend,c.coupon,c.checked,p.checked from promotion_components c
         join promotion_report p using(mid,day)
         join verified_files f on f.mid=c.mid and f.kind='promotion' and f.digest=c.digest
             and c.day between f.lo and f.hi
-        where c.mid=? and c.day between ? and ? and c.spend=p.amount and c.checked>=p.checked
-            and not exists(select 1 from source_days s where s.mid=c.mid and s.day=c.day
-                           and s.source='ad_spend_conflict')
-        order by c.checked,c.rowid""",(mid,first,last)):
+        where c.mid=? and c.day between ? and ? and c.spend=p.amount
+        order by c.rowid""",(mid,first,last)):
+        seen=observed_stamp(stamp,timespec='auto')
+        if (d not in amounts or not seen or seen>now or
+                seen<latest.get(d,observed_stamp(original,timespec='auto'))):continue
         if all(type(v) is int and v>=0 for v in (total,spend,coupon)) and total==spend+coupon:
             result[d]=(total,spend,coupon)
+            latest[d]=seen
     return result
 
 
@@ -288,10 +294,8 @@ def ad_tables(folder,mid,report,days):
         db.execute('begin')
         breakdown=promotion_breakdown(db,mid,report['first'],report['last'])
         if db.execute("select 1 from sqlite_master where name='ad_performance'").fetchone():
-            performance={r['day']:dict(r) for r in db.execute("""select a.*,p.amount from ad_performance a
-                join promotion_report p on a.day=p.day and a.mid=p.mid and a.digest=p.digest
-                where a.mid=? and a.day between ? and ? and not exists(select 1 from source_days s
-                    where s.mid=p.mid and s.day=p.day and s.source='ad_spend_conflict')""",(mid,report['first'],report['last']))}
+            performance={d:r for d,r in promotion_performance(db,mid).items()
+                         if report['first']<=d<=report['last']}
         if db.execute("select 1 from sqlite_master where name='campaign_days'").fetchone():
             verified=valid_days(db,mid)
             for row in db.execute("""select * from campaign_lines where mid=? and day between ? and ?

@@ -49,6 +49,19 @@ class ShopAssistant(TestCase):
                 self.assertEqual(r['sources'][0]['shop'],self.shop)
         self.assertEqual(self.ask('比较销售额和利润','standard')['mode'],'standard')
 
+    def test_wrong_units_from_provider_revert_to_verified_local_evidence(self):
+        card=next(c for c in self.data['cards'] if c['id']==13)
+        card['fact']='本期利润-200元，本期销量200件，本期实收200元。'
+        reply='本期利润200件[1]。'
+        self.enterContext(patch.dict(ai._calls,{'example':ai.deque()}))
+        with patch.dict(os.environ,{ai.MODELS['deep'][2]:'test'}),patch.object(
+                ai,'call_provider',return_value=reply) as api:
+            answer=self.ask('为什么利润下降','deep')
+        api.assert_called_once()
+        self.assertIn('本期销量200件',str(api.call_args))
+        self.assertEqual(answer['provider'],'local')
+        self.assertNotIn(reply,answer['answer'])
+
     def test_response_protocol_without_network(self):
         for mode,body in [('standard',b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'),
                           ('deep',b'{"model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"test"}]}]}')]:

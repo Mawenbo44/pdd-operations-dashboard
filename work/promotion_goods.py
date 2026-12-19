@@ -6,7 +6,8 @@ import re
 from urllib.parse import urlsplit
 import zipfile
 
-from business_ledger import connect,stamp,dates,TZ
+from business_ledger import connect,stamp,dates,TZ,promotions
+from detail_store import report_released
 from merchant_exports import require,provenance
 from profit_store import cash
 
@@ -95,8 +96,8 @@ def save(db,mid,path,start,end):
     rows=read(path)
     with db:
         db.execute('begin immediate')
-        expected=dict(db.execute('select day,amount from promotion_report where mid=? and day between ? and ?',
-                                 (mid,str(start),str(end))))
+        expected={day:v for day,v in promotions(db,mid).items() if str(start)<=day<=str(end)}
+        usable=valid_days(db,mid)
         grouped=parse(rows,start,end,expected)
         digest=provenance(db,mid,'campaigns',start,end,path,sum(map(len,grouped.values())))
         checked=stamp()
@@ -104,7 +105,7 @@ def save(db,mid,path,start,end):
             old=db.execute('select allocated,n,amount from campaign_days where mid=? and day=?',(mid,day)).fetchone()
             allocated=sum(x[5] for x in lines if x[5] is not None)
             require(not old or old[0]<=allocated,'推广明细比已核实记录少，待复核')
-            if old:
+            if day in usable:
                 prior=[tuple(x)[3:] for x in db.execute('select * from campaign_lines where mid=? and day=?',(mid,day))]
                 if old[1]==len(prior) and old[2]==expected[day] and keep_previous(prior,lines):continue
             db.execute('delete from campaign_lines where mid=? and day=?',(mid,day))
@@ -123,10 +124,13 @@ def keep_previous(prior,current):
 
 
 def valid_days(db,mid):
+    official=promotions(db,mid)
     return {x['day']:dict(x) for x in db.execute("""select d.* from campaign_days d join promotion_report p
         on d.mid=p.mid and d.day=p.day and d.amount=p.amount where d.mid=? and
         d.n=(select count(*) from campaign_lines c where c.mid=d.mid and c.day=d.day) and
-        d.allocated=(select coalesce(sum(c.spend),0) from campaign_lines c where c.mid=d.mid and c.day=d.day)""",(mid,))}
+        d.allocated=(select coalesce(sum(c.spend),0) from campaign_lines c where c.mid=d.mid and c.day=d.day)""",(mid,))
+        if x['day'] in official and x['digest'] and 0<=x['allocated']<=official[x['day']]
+        and report_released(x['day'],x['checked'],hour=0)}
 
 
 def generate(p,start,end):
@@ -154,7 +158,7 @@ def collect(folder,cdp,mid,port,first,last):
     from collect_details import resolve_mall_id
     with closing(connect(folder)) as db:
         init(db)
-        available={x[0] for x in db.execute('select day from promotion_report where mid=?',(mid,))}
+        available=set(promotions(db,mid))
         missing=(set(dates(first,last))&available)-set(valid_days(db,mid))
         if not missing:return
         with portal(cdp,mid,port,'推广报表',HOST) as page:

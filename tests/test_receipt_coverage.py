@@ -137,19 +137,21 @@ class ReceiptCoverage(unittest.TestCase):
                     self.db.execute("release change")
 
     def test_legacy_daily_owner_mismatch_invalidates_only_affected_day(self):
-        for age,owner in ((4,2),(5,1)):
+        for age,owner in ((4,2),(5,1),(6,1)):
             d=self.day(age)
             raw=dict(stateDate=d,mall_id=1,店铺id=owner,payOrdrAmt=0,payOrdrCnt=0,
                      sucRfOrdrAmt1d=0,sucRfOrdrCnt1d=0)
             self.db.execute('insert into detail_daily values(1,?,?)',(d,json.dumps(raw)))
+            checked=self.day(1) if age==6 else self.day(1)+'T05:00:00+08:00'
             self.db.execute("insert into detail_coverage values(1,'daily',?,'complete',1,?)",
-                            (d,self.day(1)))
+                            (d,checked))
         self.close()
         self.load()
         availability=self.report['availability']
         self.assertFalse(availability[self.day(4)]['trade'])
         self.assertFalse(availability[self.day(4)]['debits'])
         self.assertTrue(availability[self.day(5)]['trade'])
+        self.assertFalse(availability[self.day(6)]['trade'])  # No observation time or zone.
 
     def test_receivable_recheck_rejects_conflicting_chinese_owner(self):
         day=self.day(4)

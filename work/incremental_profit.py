@@ -36,12 +36,36 @@ def write_json(path,data):
         tmp.unlink(missing_ok=True)
 
 def read_cache(directory,mid):
+    from source_identity import observed_stamp
     path=directory/'incremental-v1.json'
     if not path.exists():
         return None
     data=json.loads(path.read_text(encoding='utf8'))
-    if data['mid']!=mid:
+    if not isinstance(data,dict) or type(data.get('mid')) is not int or data['mid']!=mid:
         raise ValueError('店铺缓存身份不符')
+    seen=observed_stamp(data.get('stamp'),timespec='auto')
+    now=dt.datetime.now(TZ)
+    today=now.date()
+    def boundary(key):
+        try:day=dt.date.fromisoformat(data.get(key))
+        except (TypeError,ValueError):return None
+        return day if str(day)==data[key] else None
+    first,last=boundary('since'),boundary('through')
+    if (not seen or seen>now.isoformat(timespec='microseconds') or
+            not first or not last or first>last or seen[:10]<str(last)):
+        # Keep original rows for discrepancy checks. Do not reuse a cursor's
+        # coverage when its observation time cannot support the declared days.
+        data.update(stamp='',order_days=[],refund_days=[],bill_days=[],ad_days=[])
+        # Legacy preview-only files may lack bounds altogether. Rebuild a
+        # read-only retry range, retaining any usable lower bound and raw rows.
+        if not first or first>today:
+            first=min(today.replace(day=1),today-dt.timedelta(days=8))
+        data['since']=str(first)
+        if not last or not first<=last<=today:data['through']=str(today)
+        for key in ('sales','refunds','bills'):data.setdefault(key,{})
+    else:
+        # Downstream checks use the date prefix for the close of a Beijing day.
+        data['stamp']=seen
     return data
 
 def save_cache(directory,data):
@@ -163,12 +187,13 @@ def _coupon_matches(cache, db, records):
                  count(raw['sucRfOrdrCnt1d']) != len(order_sets[day]))):
             rejected.add(day)
             continue
-        if has_table(db, 'detail_coverage') and not db.execute("""
-                select 1 from detail_coverage where mall_id=? and kind='daily' and day=?
-                and status='complete' and row_count=1 and datetime(updated_at,'+8 hours')>=datetime(day,'+27 hours')""",
-                (mid, day)).fetchone():
-            rejected.add(day)
-            continue
+        if has_table(db, 'detail_coverage'):
+            from detail_store import report_released
+            coverage=db.execute("""select updated_at from detail_coverage where mall_id=? and kind='daily'
+                and day=? and status='complete' and row_count=1""",(mid,day)).fetchone()
+            if not coverage or not report_released(day,coverage[0]):
+                rejected.add(day)
+                continue
         verified[day] = by_order
     return verified, rejected & ({day for day, _ in coupons}|set(candidates))
 
@@ -197,7 +222,7 @@ def promotion_amounts(cache, db, today):
     """Only a verified zero-row day or a complete monetary snapshot can be zero."""
     from detail_store import verified_promotion_days
     amounts, updated_at = {}, {}
-    cache_stamp = dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ)
+    cache_stamp = dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ) if cache.get('stamp') else None
     mid = cache['mid']
     if has_table(db, 'detail_promotion'):
         verified = verified_promotion_days(db, mid)
@@ -211,6 +236,7 @@ def promotion_amounts(cache, db, today):
                 amounts[day] = known_sum(values[day])
                 updated_at[day] = stamp
     # An old carry-forward amount may represent only part of a historical day.
+    if not cache_stamp:return amounts
     ads = cache.get('ads', {})
     available = set(cache.get('ad_days', [] if cache.get('promotion_note') else ads.keys()))
     failed = set(cache.get('ad_failed', ()))
@@ -453,15 +479,17 @@ def summarize(cache, db, *, pending_orders=None):
     daily = dict(db.execute('select state_date,payload from detail_daily where mall_id=?', (mid,))) if has_table(db, 'detail_daily') else {}
     partial = set()
     if has_table(db, 'detail_coverage'):
-        partial = {day for day, in db.execute("""select day from detail_coverage
-                    where mall_id=? and kind='daily' and
-                    (status!='complete' or row_count is not 1 or datetime(updated_at,'+8 hours')<datetime(day,'+27 hours'))""", (mid,))}
+        from detail_store import report_released
+        complete = {day for day,ts in db.execute("""select day,updated_at from detail_coverage
+                    where mall_id=? and kind='daily' and status='complete' and row_count=1""",(mid,))
+                    if report_released(day,ts)}
+        partial = set(daily)-complete
     # Legacy v1 files published all three sources together. Once any day list
     # exists, the absence of an explicit day is a gap, even for a zero-row day.
     scopes = {key:set(cache.get(key, days)) for key in ('order_days', 'refund_days', 'bill_days')}
     # With a collection ledger, only closed statements can cover past days.
     # On older installations the live cache must at least postdate that day.
-    snapshot_day=dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ).date().isoformat()
+    snapshot_day=dt.datetime.fromisoformat(cache['stamp']).astimezone(TZ).date().isoformat() if cache.get('stamp') else ''
     for date, d in days.items():
         gaps = d['gaps']
         if date not in scopes['order_days']:
@@ -511,7 +539,7 @@ def summarize(cache, db, *, pending_orders=None):
             d['income']=d['cost']=None
             gaps.append('多商品金额分摊待核')
         account=cache.get('account_days',{}).get(date)
-        if date in cache.get('ad_conflicts',()):gaps.append('推广报表修订，与已结账户待核对')
+        ad_gap=cache.get('ad_holds',{}).get(date)
         report_spend=cache.get('daily_ads',{}).get(date)
         if report_spend is not None:
             d['spend']=report_spend
@@ -525,7 +553,12 @@ def summarize(cache, db, *, pending_orders=None):
                 d['spend_source']='推广账户'
             elif d['spend']!=account['spend']:
                 gaps.append('账户与推广报表相差 ¥%.2f'%(abs(account['spend']-d['spend'])/100))
-        if d['spend'] is None:
+        if ad_gap:
+            d['adEvidenceGap']=ad_gap
+            d['spend']=None
+            d.pop('spend_source',None)
+            gaps.append(ad_gap)
+        elif d['spend'] is None:
             gaps.append('推广消耗待补采')
         closed=(date in closed_days if 'closed_bill_days' in cache else date<snapshot_day)
         if date in cache.get('bill_conflicts',()):
@@ -618,9 +651,12 @@ def financials(db,mid,directory,cache=None,proof=None):
     if augmented and proof:augmented=dict(augmented,trade_proof=proof)
     pending={sn for sn in (augmented or {}).get('pending_refund_orders',()) if sn}
     days=summarize(augmented,db,pending_orders=pending) if augmented else {}
+    error=status.get('error','') if status.get('mid')==mid else ''
+    if cache and not cache.get('stamp'):
+        error='；'.join(filter(None,('增量快照采集时间无效，等待重新同步',error)))
     return dict(days=days,care=(augmented or {}).get('care',{}),stamp=cache['stamp'] if cache else '',
                 billConflictDays=sorted((augmented or {}).get('bill_conflicts',())),
                 saleConflicts={d:sorted(sn for sn in keys if sn) for d,keys in conflicts.items()},
                 rejectedRefundDays=sorted((augmented or {}).get('rejected_refunds',{})),
                 pendingRefundOrders=sorted(pending),
-                error=status.get('error','') if status.get('mid')==mid else '')
+                error=error)

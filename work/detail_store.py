@@ -9,9 +9,9 @@ from pathlib import Path
 import sqlite3
 
 if __package__:
-    from .source_identity import matches_mall, verify_mall
+    from .source_identity import matches_mall, verify_mall, observed_stamp
 else:
-    from source_identity import matches_mall, verify_mall
+    from source_identity import matches_mall, verify_mall, observed_stamp
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = Path(os.environ.get('PDD_DB_PATH', ROOT / 'work/live-data/pdd.db'))
@@ -32,6 +32,31 @@ NUMBERS = {'is_onsale', 'quantity', 'price_yuan', 'group_price_yuan', 'sold_30d'
 
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+
+
+def report_released(day,value,*,hour=3,as_of=None):
+    """Earliest release is next-day Beijing time. Never use a later observation."""
+    seen=observed_stamp(value)
+    if not seen or not isinstance(day,str) or seen[:10]<=day:return False
+    cutoff=observed_stamp(as_of) if as_of else dt.datetime.now(TZ).isoformat(timespec='seconds')
+    if not cutoff or seen>cutoff:return False
+    try:
+        age=dt.date.fromisoformat(seen[:10])-dt.date.fromisoformat(day)
+    except ValueError:
+        return False
+    return age.days>1 or (age.days==1 and int(seen[11:13])>=hour)
+
+
+def coverage_rows(db,mid=None):
+    """Serve the same closure flag to standalone details and the profit ledger."""
+    owner,args=('mall_id>0',()) if mid is None else ('mall_id=?',(mall_id(mid),))
+    cutoff=now()
+    for shop,kind,day,status,n,checked in db.execute(
+            'select mall_id,kind,day,status,row_count,updated_at from detail_coverage where '+owner,args):
+        row=dict(kind=kind,day=day,status=status,row_count=n,
+                 settled=int(report_released(day,checked,hour=3 if kind=='daily' else 0,as_of=cutoff)))
+        if mid is None:row['mall_id']=shop
+        yield row
 
 
 def connect(path=None):
@@ -295,6 +320,7 @@ def _legacy_promotions(c, mid):
             WHERE p.mall_id=? AND p.final=1 AND r.status='complete'
             AND date(r.finished_at,'+8 hours')>p.day''', (mid,))
     for day, count, stamp in records:
+        if not report_released(day,stamp,hour=0):continue
         amounts = c.execute('''SELECT spend_yuan,updated_at FROM detail_promotion
                             WHERE mall_id=? AND date=?''',(mid,day)).fetchall()
         if len(amounts)==count and all(t==stamp and _number(v,100) for v,t in amounts):
@@ -317,6 +343,7 @@ def migrate_coverage(c):
                          AND NOT EXISTS (SELECT 1 FROM detail_coverage v WHERE v.mall_id=d.mall_id
                          AND v.kind='daily' AND v.day=d.state_date)""")
     for mid,day,payload,stamp in daily.fetchall():
+        if not report_released(day,stamp):continue
         try:
             row = json.loads(payload)
         except (TypeError, ValueError):
@@ -337,14 +364,16 @@ def verified_promotion_days(db, mid):
         if not {'promotion_day','detail_runs'} <= tables:
             return {}
         return {day:stamp for day,_,stamp in _legacy_promotions(db,mid)}
-    return dict(db.execute("""SELECT v.day,v.updated_at FROM detail_coverage v
+    snapshots=db.execute("""SELECT v.day,v.updated_at FROM detail_coverage v
                 LEFT JOIN detail_promotion p ON p.mall_id=v.mall_id AND p.date=v.day
                 WHERE v.mall_id=? AND v.kind='promotion' AND v.status='complete'
                 AND datetime(v.updated_at) IS NOT NULL GROUP BY v.day
                 HAVING COUNT(p.date)=v.row_count AND COUNT(p.spend_yuan)=v.row_count
                 AND COUNT(CASE WHEN p.spend_yuan<0 OR ROUND(p.spend_yuan,2)<>p.spend_yuan
                            OR typeof(p.spend_yuan) NOT IN ('integer','real')
-                           THEN p.date END)=0""",(mid,)))
+                           THEN p.date END)=0""",(mid,))
+    cutoff=observed_stamp(now())
+    return {day:ts for day,ts in snapshots if (seen:=observed_stamp(ts)) and day<=seen[:10] and seen<=cutoff}
 
 
 def save_daily(c, mid, rows):
@@ -400,12 +429,13 @@ def pending_days(c, mid, kind, start, end, backfill_days, *, gaps_only=False):
                        if day<before.isoformat() and dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat()>day}
     # A pre-upgrade "complete" marker can lack the refund count. Recheck
     # the stored payload without rewriting historical coverage on read.
-    known = c.execute("""SELECT v.day,d.payload FROM detail_coverage v JOIN detail_daily d
+    known = c.execute("""SELECT v.day,d.payload,v.updated_at FROM detail_coverage v JOIN detail_daily d
                        ON v.mall_id=d.mall_id AND v.day=d.state_date
                        WHERE v.mall_id=? AND v.kind='daily' AND v.day>=? AND v.day<?
-                       AND v.status='complete' AND datetime(v.updated_at,'+8 hours')>=datetime(v.day,'+27 hours')
+                       AND v.status='complete'
                        AND v.row_count=1""",(mid,oldest.isoformat(),before.isoformat()))
-    for day,payload in known:
+    for day,payload,checked in known:
+        if not report_released(day,checked):continue
         try:
             row=json.loads(payload)
             parsed=dt.date.fromisoformat(day)

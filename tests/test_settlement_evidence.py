@@ -18,7 +18,78 @@ import settlement_evidence
 import test_payment_reconciliation as fixture
 
 
+def add_statements(f):
+    for i,amounts in enumerate(((100,7,13),(100,20))):
+        for j,v in enumerate(amounts):
+            kind,detail,note=(('优惠券结算','优惠券补贴','交易收入-优惠券结算') if j
+                              else ('交易收入','交易收入','交易收入-订单收入'))
+            f.aux.execute("insert into bills values(1,?,?,?,?,?,?,?,'{}')",
+                          (f'b{i}-{j}',f.b,f'case-0-{i}',v,kind,detail,note))
+    ledger.record(f.aux,1,'bills',{f.a:0,f.b:5})
+    ledger.record(f.aux,1,'ad_account',{f.a:0,f.b:0})
+    f.aux.execute('insert into promotion_report values(1,?,0,?,?)',(f.a,ledger.stamp(),'proof'))
+
+
+class ImportedSettlementTests(unittest.TestCase):
+    def test_real_export_writes_two_batches_and_a_payment_day_replay(self):
+        from unittest.mock import patch
+        from test_payment_evidence import order
+        import ledger_import,profit_store
+        f=fixture.PaymentReconciliation()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.seed([(0,0),(0,0)],save=False)
+        merchant_exports.init(f.aux)
+        with f.db,f.aux:
+            f.db.execute("""update detail_daily set payload=json_set(payload,'$.payOrdrCnt',2,
+                          '$.payOrdrUsrCnt',2,'$.payOrdrAmt',2.27) where state_date=?""",(f.a,))
+            add_statements(f)
+            f.aux.execute('insert into promotion_report values(1,?,0,?,?)',(f.b,ledger.stamp(),'proof'))
+        rows=[{**order(f'case-0-{i}',f.a,day,buyer='1',coupon='0.20',income='1.20'),
+               '样式ID':'sku','商品数量(件)':'1','商品总价(元)':'1.28','邮费(元)':'0.02',
+               '店铺优惠折扣(元)':'0.10','多多支付立减金额(元)':'0'} for i,day in enumerate((f.a,f.b))]
+        self.enterContext(patch.object(profit_store,'DB',f.root/'pdd.db'))
+        # The first full file must be captured AFTER both days have closed.
+        t1,t2,t3=[d+'T05:00:00+08:00' for d in f.days[2:5]]
+        def capture(lo,hi,at,items):
+            with patch.object(ledger,'stamp',return_value=at):
+                ledger_import.order_snapshot(f.root,1,items,lo,hi,payments=True)
+        capture(f.a,f.b,t1,rows)
+        capture(f.b,f.b,t2,rows[1:])
+        tables={t[0] for t in f.aux.execute("select name from sqlite_master where type='table'")}
+        def check(paid_batch):
+            self.assertEqual(dict(f.aux.execute('select day,checked from payment_days')),{f.a:paid_batch,f.b:t2})
+            self.assertFalse(list(payment_evidence.mixed_export_rows(f.aux,1,f.a,f.b,tables)))
+            proof=payments.read_checked(f.root,1,f.aux)[f.a]
+            self.assertTrue(payments.settled_matches(proof,2,227,1,120,f.a))
+            info=merchant_console.build(f.root,1,'合成店铺')[0]
+            days={d['day']:d for d in info['days']}
+            for day in (f.a,f.b):
+                self.assertEqual(tuple(days[day][k] for k in ('income','cost','profit')),(120,20,100))
+            payment=days[f.a]['payment']
+            self.assertEqual((payment['amountDelta'],payment['receiptDelta']),(13,0))
+        check(t1)
+        capture(f.a,f.a,t3,list(reversed(rows)))
+        check(t3)
+        for change,params in [
+                ("update source_days set stamp=? where day=? and source='orders'",(t1,f.b)),
+                ("update source_days set status='failed' where day=? and source='orders'",(f.a,)),
+                ("delete from source_days where day=? and source='payments'",(f.b,)),
+                ("update bills set amount=amount-1 where bid='b1-1'",())]:
+            with self.subTest(change=change):
+                try:
+                    f.aux.execute(change,params)
+                    self.assertFalse(payments.read_checked(f.root,1,f.aux)[f.a].get('settlementVerified'))
+                finally:f.aux.rollback()
+        check(t3)
+
+
 class SettlementTests(unittest.TestCase):
+    def test_payment_basis_covers_both_sale_days_and_verified_reversals(self):
+        basis=reconciliation_rules.catalog()['domains']['payment']['basis']
+        for term in ('支付日','跨日成团','成交日','逐单','未发货全退','冲销'):
+            self.assertIn(term,basis)
+
     def test_share_deductions_can_span_closed_days_but_must_balance_as_one_order(self):
         from settlement_evidence import split_expenses
         a,b,c='2024-03-01','2024-03-02','2024-03-03'
@@ -52,15 +123,9 @@ class SettlementTests(unittest.TestCase):
             f.db.execute("update detail_daily set payload=json_set(payload,'$.payOrdrAmt',2.27) where state_date=?",(f.a,))
             f.aux.execute('update parts set total=128,checked=(select checked from payment_orders o where o.sn=parts.sn)')
             f.aux.execute('insert into payment_terms select mid,sn,2,10,checked from payment_orders')
-            for i,amounts in enumerate(((100,7,13),(100,20))):
-                for j,v in enumerate(amounts):
-                    kind,detail,note=(('优惠券结算','优惠券补贴','交易收入-优惠券结算') if j
-                                      else ('交易收入','交易收入','交易收入-订单收入'))
-                    f.aux.execute("insert into bills values(1,?,?,?,?,?,?,?,'{}')",
-                                  (f'b{i}-{j}',f.b,f'case-0-{i}',v,kind,detail,note))
-            ledger.record(f.aux,1,'bills',{f.a:0,f.b:5})
-            ledger.record(f.aux,1,'ad_account',{f.a:0,f.b:0})
-            f.aux.execute('insert into promotion_report values(1,?,0,?,?)',(f.a,ledger.stamp(),'proof'))
+            f.aux.execute("""update source_days set stamp=(select checked from payment_days where day=source_days.day)
+                             where source='orders'""")
+            add_statements(f)
 
     def view(self):
         info,tables,_=merchant_console.build(self.f.root,1,'合成店铺')
@@ -77,12 +142,12 @@ class SettlementTests(unittest.TestCase):
             f.aux.execute("update parts set day=? where sn='case-0-1'",(f.b,))
             f.aux.execute("update payment_orders set deal_at=? where sn='case-0-1'",(f.b+' 10:00:00',))
             f.aux.execute('update payment_days set deal_n=1')
-            ledger.record(f.aux,1,'orders',{f.a:1,f.b:1})
+            f.aux.execute("update source_days set n=1 where source='orders'")
 
     def test_cross_day_order_uses_the_sale_export_batch(self):
         f=self.f
         self.move_second_sale_to_next_day()
-        t1,t2=(d+'T05:00:00+08:00' for d in (f.b,f.days[2]))
+        t1,t2=(d+'T05:00:00+08:00' for d in f.days[2:4])
         tables={r[0] for r in f.aux.execute("select name from sqlite_master where type='table'")}
         details=('payment_orders','payment_terms','parts')
         with f.aux:
@@ -151,7 +216,7 @@ class SettlementTests(unittest.TestCase):
             f.aux.execute("update payment_orders set paid_at=? where sn='case-0-1'",(f.b+' 09:00:00',))
             f.aux.execute('update payment_days set paid_n=1,deal_n=case when day=? then 0 else 2 end',(f.a,))
             f.aux.execute("update source_days set n=1 where source='payments'")
-            ledger.record(f.aux,1,'orders',{f.a:0,f.b:2})
+            f.aux.execute("update source_days set n=case day when ? then 0 else 2 end where source='orders'",(f.a,))
         self.day=f.b
         proof=self.proof()
         self.assertTrue(payments.settled_matches(proof,1,107,2,240,f.b),proof)
@@ -199,6 +264,27 @@ class SettlementTests(unittest.TestCase):
             f.aux.execute("""insert into bills values(1,'bad',?,'case-0-1',1,'交易收入','交易收入','交易收入-订单收入','{}')""",(f.b,))
             ledger.record(f.aux,1,'bills',{f.a:0,f.b:6})
         self.assertFalse(self.proof().get('settlementVerified'))
+
+    def test_a_coupon_debit_alone_does_not_certify_a_raw_full_reversal(self):
+        # The bridge accepts a proven split. A raw coupon debit by itself
+        # cannot establish the principal or a cost exemption.
+        f=self.f
+        with f.db,f.aux:
+            f.db.execute("update p_sale set status='未发货，退款成功' where sn='case-0-1'")
+            f.aux.execute("update parts set status='未发货，退款成功',paid=0,platform=120 where sn='case-0-1'")
+            f.aux.execute("update payment_orders set status='未发货，退款成功',buyer=0,platform=120 where sn='case-0-1'")
+            f.aux.execute("delete from bills where sn='case-0-1'")
+            f.db.execute("insert into p_ref values(1,'r','case-0-1','退款成功',?,120,'未发货退款')",(f.b,))
+            f.aux.execute("""insert into cases(mid,ref,sn,opened,day,amount,qty,kind,status,coupon)
+                          values(1,'r','case-0-1',?,?,120,1,'未发货退款','退款成功',120)""",(f.b,f.b))
+            f.aux.execute("""insert into bills values(1,'r2',?,'case-0-1',-120,'优惠券结算','退款退优惠券','交易退款-优惠券结算','{}')""",(f.b,))
+            ledger.record(f.aux,1,'refunds',{f.a:0,f.b:1})
+            ledger.record(f.aux,1,'bills',{f.a:0,f.b:4})
+        proof=self.proof()
+        self.assertEqual(proof['settlementCandidate'],227)
+        self.assertFalse(proof.get('settlementVerified'))
+        self.assertIsNone(self.view()['profit'])
+        self.assertIsNone(self.view()['cost'])
 
     def test_full_coupon_reversal_requires_a_positive_total_not_buyer_cash(self):
         proof=self.proof()

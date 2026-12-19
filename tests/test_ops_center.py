@@ -276,6 +276,34 @@ class CenterTests(unittest.TestCase):
         self.assertEqual(center.scheduled(self.base,self.space,self.key),0)
         self.pub.submit.assert_called_once()
 
+    def test_live_approval_requires_ordered_aware_times_even_after_clock_rollback(self):
+        draft=self.draft()
+        self.call('check',id=draft['id'])
+        for bad in ('10:29:59+08:00','10:30:00'):
+            self.timer.return_value=f'{self.today}T{bad}'
+            with self.assertRaises(center.Invalid):
+                self.call('request','operator',id=draft['id'])
+        self.timer.return_value=self.now
+        pending=self.call('request','operator',id=draft['id'])
+        for bad in ('02:29:59+00:00','10:30:00','11:30:00+08:00'):
+            self.timer.return_value=f'{self.today}T{bad}'
+            with self.assertRaises(center.Invalid):
+                self.call('confirm',**self.confirmation(pending))
+        self.pub.submit.assert_not_called()
+        self.timer.return_value=f'{self.today}T03:29:59+00:00'
+        self.assertEqual(self.call('confirm',**self.confirmation(pending))['state'],'submitted')
+        self.pub.submit.assert_called_once()
+
+    def test_pending_approval_rechecks_stored_chronology_before_submission(self):
+        pending=self.request_live()
+        with closing(sqlite3.connect(self.folder/center.FILE)) as db,db:
+            db.execute("""update items set data=json_set(data,'$.lastCheck',?)
+                          where mid=101 and kind='draft'""",(f'{self.today}T10:30:01+08:00',))
+        self.timer.return_value=f'{self.today}T10:30:02+08:00'
+        with self.assertRaises(center.Invalid):
+            self.call('confirm',**self.confirmation(pending))
+        self.pub.submit.assert_not_called()
+
     def test_expired_confirm_and_image_host_checks(self):
         for url in ('http://img.pddpic.com/a.png','https://example.org/a.png','https://img.pddpic.com/a?signature=123',
                     'https://img.pddpic.com.example.org/a','https://img.pddpic.com/a#x'):

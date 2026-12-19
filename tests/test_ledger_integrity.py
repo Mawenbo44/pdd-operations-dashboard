@@ -69,6 +69,69 @@ class LedgerIntegrity(unittest.TestCase):
     def check(self):
         return merchant_console.fetch(self.f.root, 1, '合成店铺', 'orderchecks')['rows'][0]
 
+    def test_daily_observation_must_be_published_and_not_in_the_future(self):
+        import payment_evidence
+        f=self.f
+        day=dt.date.fromisoformat(f.a)
+        def set_time(when):
+            with f.db:
+                f.db.execute("update detail_coverage set updated_at=? where day=? and kind='daily'",(when,f.a))
+        def pending():
+            return detail_store.pending_days(f.db,1,'daily',day,day,0,gaps_only=True)
+        for when in (f.b+'T02:59:59+08:00','2026-05-21T04:00:01+00:00','bad',f.b+'T04:00:00'):
+            with self.subTest(when=when):
+                set_time(when)
+                row=self.read()[f.a]
+                self.assertIsNone(row['profit'])
+                self.assertFalse(row['available']['trade'])
+                self.assertFalse(payment_evidence._daily(f.db,1,f.a,f.a))
+                self.assertEqual(pending(),{day})
+        set_time(f.a+'T19:00:00+00:00')
+        self.assertEqual(self.read()[f.a]['profit'],500)
+        self.assertEqual(payment_evidence._daily(f.db,1,f.a,f.a)[f.a],(1,940))
+        self.assertFalse(pending())
+
+    def test_bad_or_disputed_export_cannot_fall_back_to_matching_ad_list(self):
+        f=self.f
+        def verify(expected):
+            data=profit_store.data(f.root,1)
+            full=next(row for row in data['reconciliation'] if row['day']==f.a)
+            for row in (full,data['incremental']['days'][f.a],data['selected'][f.a],self.read()[f.a]):
+                self.assertEqual(row['profit'],expected)
+                if expected is None:
+                    self.assertIn('推广',str(row['gaps']))
+                    self.assertIsNone(row.get('before_cost'))
+        verify(500)
+        with f.ledger:
+            f.ledger.execute("insert into source_days values(1,'ad_spend_conflict',?,'conflict',null,null,?)",
+                             (f.a,ledger.stamp()))
+        verify(None)
+        with f.ledger:
+            f.ledger.execute("delete from source_days where source='ad_spend_conflict'")
+            f.ledger.execute("update promotion_report set checked='2099-05-11T10:00:00+08:00' where day=?",(f.a,))
+        verify(None)
+        with f.ledger:f.ledger.execute("update promotion_report set checked=? where day=?",(ledger.stamp(),f.a))
+        verify(500)
+
+    def test_a_future_statement_cannot_seal_profit_or_suppress_a_repair(self):
+        f=self.f
+        self.assertEqual(self.read()[f.a]['profit'],500)
+        db=f.ledger
+        future=ledger.stamp()[:10]+'T12:00:01+08:00'
+        for source in ('bills','refunds','orders','ad_account'):
+            with self.subTest(source=source):
+                try:
+                    db.execute('update source_days set stamp=? where day=? and source=?',(future,f.a,source))
+                    self.assertNotIn(f.a,ledger.verified_days(db,1,source))
+                finally:db.rollback()
+        with db:db.execute("update source_days set stamp=? where source='bills' and day=?",(future,f.a))
+        self.shop.view()
+        row=self.shop.days[f.a]
+        self.assertFalse(row['available']['bills'])
+        self.assertFalse(row['profitConfirmed'])
+        self.assertNotIn(f.a,ledger.closed_bill_reports(f.root,1,Clock.now().date()))
+        self.assertEqual(self.read()[f.a]['profit'],500)
+
     def test_fulfilment_conflict_holds_original_cost_until_verified(self):
         f = self.f
         order = {'订单号': 'a', '订单成交时间': f.a+' 09:01:00', '支付时间': f.a+' 09:00:00',

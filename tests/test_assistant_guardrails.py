@@ -16,6 +16,29 @@ import shop_assistant as ai
 
 
 class ScopedEvidence(TestCase):
+    def test_same_digits_cannot_swap_metric_unit_sign_or_inherited_period(self):
+        fact=('本期利润−200元，本期销量200件，上期利润300元，上期退款120元，'
+              '本期退款70元，本期实收200元，本期转化率20%。')
+        data=[dict(shop='店铺1',facts=[dict(index=1,fact=fact)])]
+        for text in ('本期利润200件','本期利润20%','本期利润率20%','本期净利率20%',
+                     '本期净利200元','本期盈利200元','本期客单价200元','本期销量200元',
+                     '本期利润-200元，退款120元','上期利润300元，退款70元','利润300元',
+                     '本期利润200元','本期利润+200元','本期点击率20%'):
+            with self.subTest(text=text):
+                self.assertFalse(ai.supported(text+'[1]',data,1))
+        for text in ('本期亏损200元','本期净利润-200元，退款70元','上期利润300元，退款120元',
+                     '本期转化率20%，实收200元，销量200件','本期利润-200元，上期退款120元'):
+            self.assertTrue(ai.supported(text+'[1]',data,1),text)
+
+    def test_adjacent_references_cannot_be_swapped_within_a_sentence(self):
+        data=[dict(shop='店铺1',facts=[dict(index=1,fact='本期利润-200元'),
+                                     dict(index=2,fact='本期实收200元')])]
+        for text in ('本期利润-200元[2]，实收200元[1]','[2]本期利润-200元，[1]实收200元'):
+            self.assertFalse(ai.supported(text,data,2),text)
+        for text in ('本期利润-200元[1]，实收200元[2]','[1]本期利润-200元，[2]实收200元',
+                     '本期利润-200元，实收200元[1][2]'):
+            self.assertTrue(ai.supported(text,data,2),text)
+
     def test_units_before_amounts_losses_and_unclassified_numbers(self):
         data=[dict(shop='店铺1',facts=[dict(index=1,fact='本期利润200元')]),
               dict(shop='店铺2',facts=[dict(index=2,fact='本期利润150元')])]
@@ -113,6 +136,30 @@ class FollowUpScope(TestCase):
         body=dict(shops=self.ids,question=question)
         body.update(kwargs)
         return ai.respond(self.base,'mine',body,self.fetch)
+
+    def test_local_answer_and_comparison_recheck_after_assembling_the_report(self):
+        for module,func in ((ai,'format_metrics'),(dec,'compare')):
+            with self.subTest(func=func),closing(sqlite3.connect(self.base/'registry.db')) as db:
+                with db:db.execute("update accounts set status='ready' where id=?",(self.a,))
+                original=getattr(module,func)
+                def remove(*args,**kwargs):
+                    with db:db.execute("update accounts set status='retry' where id=?",(self.a,))
+                    return original(*args,**kwargs)
+                with patch.object(module,func,side_effect=remove) as handler,self.assertRaises(LookupError):
+                    if module is ai:self.ask('甲店的利润是多少',mode='standard')
+                    else:dec.dashboard(self.base,'mine',self.ids,None,self.fetch)
+                handler.assert_called_once()
+
+    def test_model_response_cannot_outlive_store_binding_even_with_the_same_name(self):
+        def reply(*args,**kwargs):
+            with closing(sqlite3.connect(self.base/'registry.db')) as db,db:
+                db.execute('update accounts set mall=9 where id=?',(self.a,))
+            return '结合本期报表复盘。'
+        with (patch.object(ai,'configured_key',return_value='test'),
+              patch.object(ai,'call_provider',side_effect=reply) as api):
+            with self.assertRaises(LookupError):
+                self.ask('甲店的利润是多少',mode='standard')
+            api.assert_called_once()
 
     def test_follow_ups_keep_shop_dates_and_sku_until_explicit_override(self):
         query='甲店昨天二十斤利润多少'

@@ -94,6 +94,49 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(result['ads'],dict.fromkeys(self.days,0))
         self.assertEqual(result['errors'],[])
 
+    def test_invalid_snapshot_requeues_old_days_without_losing_stored_rows(self):
+        day=str(self.today-dt.timedelta(days=4))
+        self.prior.update(since=day,stamp='2099-01-01T00:00:00+08:00',order_days=[day],
+                          sales={'old':[day,100,'1','red',1]})
+        self.pages.side_effect=RuntimeError('offline')
+        partial=self.collect()
+        self.assertNotIn(day,partial['order_days'])
+        self.assertEqual(partial['sales']['old'],self.prior['sales']['old'])
+        self.assertNotIn(day,read_cache(self.root,1)['order_days'])
+
+    def test_legacy_previews_preserve_rows_but_never_grant_a_closed_day(self):
+        day=self.days[0]
+        for changes in ({'since':None},{'through':'wrong'},{'since':str(self.today+dt.timedelta(days=1))}):
+            data=dict(self.prior,order_days=self.days,**changes)
+            data['quick']=[dict(sn='old',ordered=day)]
+            data.pop('bills')
+            save_cache(self.root,data)
+            preview=read_cache(self.root,1)
+            self.assertEqual(preview['quick'],data['quick'])
+            self.assertFalse(preview['stamp'])
+            self.assertTrue(all(preview[k]==[] for k in ('order_days','refund_days','bill_days','ad_days')))
+            self.assertLessEqual(preview['since'],day)
+            self.assertEqual(preview['through'],str(self.today))
+            result=ic.collect(self.root,1,0)
+            self.assertIn(day,result['order_days'])
+            self.assertTrue(result['stamp'])
+
+    def test_future_end_date_cannot_prevent_a_valid_recollection(self):
+        tomorrow=str(self.today+dt.timedelta(days=1))
+        self.prior.update(through=tomorrow,stamp=tomorrow+'T00:30:00+08:00',
+                          order_days=self.days+[tomorrow])
+        save_cache(self.root,self.prior)
+        repaired=read_cache(self.root,1)
+        self.assertFalse(repaired['order_days'])
+        self.assertEqual(repaired['through'],str(self.today))
+        # Reading an unusable cursor must not rewrite the file.
+        import json
+        self.assertEqual(json.loads((self.root/'incremental-v1.json').read_text())['through'],tomorrow)
+        updated=ic.collect(self.root,1,0)
+        self.assertEqual(updated['order_days'],self.days)
+        self.assertEqual(updated['through'],str(self.today))
+        self.assertFalse(updated['errors'])
+
     def test_official_ads_only_cover_the_matching_closed_shop_day(self):
         import business_ledger as ledger, merchant_exports, promotion_goods
         from contextlib import closing
@@ -102,7 +145,8 @@ class IncrementalTests(unittest.TestCase):
             promotion_goods.init(db)
             for day in self.days:
                 db.execute("insert into promotion_report values(1,?,0,?,'proof')",(day,ledger.stamp()))
-                db.execute("insert into ad_performance(mid,day,digest) values(1,?,'proof')",(day,))
+                db.execute("""insert into ad_performance select mid,day,0,0,0,0,0,0,0,0,checked,digest
+                              from promotion_report where day=?""",(day,))
                 db.execute("insert into campaign_days values(1,?,0,0,0,?,'goods')",(day,ledger.stamp()))
         self.ads.side_effect=RuntimeError('frequency: stop')
         result=self.collect()
@@ -110,6 +154,14 @@ class IncrementalTests(unittest.TestCase):
         self.assertNotIn(self.days[0],result['ads'])
         self.assertEqual(ledger.closed_ad_reports(self.root,1,self.today,goods=True),{self.days[0]})
         self.assertFalse(ledger.closed_ad_reports(self.root,2,self.today))
+        from promotion_goods import valid_days
+        with closing(ledger.connect(self.root)) as db:
+            for table in ('promotion_report','campaign_days'):
+                with self.subTest(table=table):
+                    db.execute("update "+table+" set checked='2099-01-01T12:00:00+08:00'")
+                    self.assertFalse(valid_days(db,1))
+                    db.rollback()
+            self.assertEqual(set(valid_days(db,1)),{self.days[0]})
         with closing(ledger.connect(self.root)) as db,db:
             db.execute('update campaign_days set n=1')
         self.assertFalse(ledger.closed_ad_reports(self.root,1,self.today,goods=True))

@@ -75,6 +75,18 @@ class AdReview(unittest.TestCase):
         self.assertIn('官方分天报表',item['adStatus'])
         self.assertIn(self.waiting,item['adStatus'])
 
+    def test_settled_account_and_export_cannot_predate_their_own_observations(self):
+        self.collect('2026-11-15T11:00:00+08:00')
+        self.assertFalse(self.read('2026-11-15T10:59:59+08:00')[2])
+        self.assertTrue(self.read('2026-11-15T11:00:00+08:00')[2])
+        for ts in ('2026-11-14T23:59:59+08:00','2026-11-15T11:00:01+08:00',
+                   '2099-11-15T11:00:00+08:00',None,'bad'):
+            with self.subTest(ts=ts):
+                with self.db:self.db.execute('update promotion_report set checked=?',(ts,))
+                self.assertFalse(self.read('2026-11-15T11:00:00+08:00')[2])
+        with self.db:self.db.execute("update promotion_report set checked='2026-11-14T16:00:00+00:00'")
+        self.assertTrue(self.read('2026-11-15T11:00:00+08:00')[2])
+
     def test_review_needs_a_new_capture_and_respects_local_time(self):
         self.collect('2026-11-14T21:00:00+00:00')
         self.assertEqual(self.read('2026-11-15T11:34:59+08:00')[0][6],self.waiting)
@@ -124,8 +136,8 @@ class AdReview(unittest.TestCase):
 
     def test_reconciliation_distinguishes_morning_review_from_actual_delta(self):
         import reconciliation_review
-        def notes():
-            ad,day,ready=self.read()
+        def notes(when='2026-11-15T08:00:00+08:00'):
+            ad,day,ready=self.read(when)
             day['available']=dict(ads=ready,bills=True,refunds=True,debits=True,dealEvidence=True)
             result=reconciliation_review.details([day],{},'2026-11-15',{})
             return [r for r in result['rows'] if r[1]=='推广']
@@ -136,5 +148,7 @@ class AdReview(unittest.TestCase):
         self.assertNotIn('补采',row[-1])
         self.collect('2026-11-15T11:35:00+08:00')
         self.assertNotIn('未核平',str(notes()))
+        self.assertNotIn('未核平',str(notes('2026-11-15T11:36:00+08:00')))
         with self.db as db:db.execute('update promotion_report set amount=301')
-        self.assertIn('未核平',str(notes()))
+        self.assertNotIn('未核平',str(notes()))
+        self.assertIn('未核平',str(notes('2026-11-15T11:36:00+08:00')))

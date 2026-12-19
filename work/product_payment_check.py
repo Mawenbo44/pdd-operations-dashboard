@@ -5,6 +5,7 @@ import datetime as dt
 from pathlib import Path
 
 from business_ledger import connect,dates,stamp,TZ
+from detail_store import report_released
 from profit_calc import yuan
 
 
@@ -90,18 +91,18 @@ def _explanation(payment,detail,official):
 
 def _read(db,mid,targets):
     lo,hi=min(targets),max(targets)
+    as_of=stamp()
     coverage={r['day']:r for r in db.execute(
         'select day,paid_n,checked from payment_days where mid=? and day between ? and ?',(mid,lo,hi))}
     valid={d for d,p in targets.items() if d in coverage and coverage[d]['paid_n']==p['paidOrders']
-           and coverage[d]['checked'] and coverage[d]['checked'][:10]>d
+           and report_released(d,coverage[d]['checked'],hour=0,as_of=as_of)
            and coverage[d]['checked']==p.get('checked')}
     if not valid:return {}
     products=defaultdict(dict)
-    for r in db.execute("""select *,datetime(stamp,'+8 hours')>=datetime(day,'+27 hours') as published
-             from product_payment where mid=? and day between ? and ?""",(mid,lo,hi)):
+    for r in db.execute("select * from product_payment where mid=? and day between ? and ?",(mid,lo,hi)):
         d=r['day']
         if d not in valid:continue
-        if r['status']!='complete' or not r['published']:
+        if r['status']!='complete' or not report_released(d,r['stamp'],as_of=as_of):
             if r['orders'] or r['qty'] or r['amount_cent']:valid.discard(d)
             continue
         if not _amounts(r['amount_cent'],r['amount_yuan'],r['orders'],r['qty']):

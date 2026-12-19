@@ -88,6 +88,12 @@ class RefundProfit(unittest.TestCase):
             return receivable_refunds(self.ledger,1,cases,bills,live,set(days or self.days),
                                        {self.a:dict(verified=True)},today,successful_claims(self.db,1))
         self.assertEqual(read(),{'one':('a',self.b,90)})
+        for invalid in ('2099-05-20T09:00:00+08:00','unknown',self.b+'T14:00:00+00:00'):
+            with self.subTest(checked=invalid):
+                with self.ledger:self.ledger.execute('update order_recheck set checked=?',(invalid,))
+                self.assertFalse(read())
+        with self.ledger:self.ledger.execute('update order_recheck set checked=?',(self.b+'T16:00:00+00:00',))
+        self.assertEqual(read(),{'one':('a',self.b,90)})
         with self.db:self.db.execute("update p_ref set cents=91")
         self.assertFalse(read())
         with self.db:self.db.execute("update p_ref set cents=90")

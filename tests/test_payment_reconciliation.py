@@ -236,6 +236,13 @@ class PaymentReconciliation(unittest.TestCase):
         self.assertEqual((row['payment']['marketingDiscount'],row['payment']['remainingDelta']),(37,0))
         self.assertTrue(row['profitConfirmed'],row['profitPendingReason'])
         self.assertTrue(row['payment']['verified'])
+        # The independent list closed after Beijing midnight in either notation.
+        for observed in (self.b+'T01:59:59+08:00',self.a+'T17:59:59Z'):
+            with self.subTest(observed=observed):
+                save(stamp=observed)
+                report,settled,estimated=self.reports()
+                self.assertTrue(report['paymentProof'][self.a]['verified'])
+                for rows in (settled,estimated):self.assertEqual(rows[self.a]['profit'],200)
         for changes in (dict(order_days=[]),dict(stamp=self.a+'T23:59:59+08:00'),
                         dict(sales={'case-0-0':cache['sales']['case-0-0']}),
                         dict(sales={'case-0-0':[self.a,119,'1','red',1],'case-0-1':[self.a,121,'1','red',1]})):

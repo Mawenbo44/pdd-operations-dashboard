@@ -273,6 +273,15 @@ def _track(mid,draft):
     return draft
 
 
+def _approval_time(value):
+    try:
+        observed=dt.datetime.fromisoformat(value)
+    except (TypeError,ValueError,OverflowError):
+        raise Invalid('审批时间无效，请重新核验') from None
+    require(observed.tzinfo is not None,'审批时间缺少时区，请重新核验')
+    return observed
+
+
 def _listing(db,mid,data,op,body,now,ref,workspace):
     if op=='draft':
         _require_draft_space(data)
@@ -310,6 +319,7 @@ def _listing(db,mid,data,op,body,now,ref,workspace):
             require(preview.get('ready') and d.get('report',{}).get('ready') and d.get('lastCheck')
                     and preview.get('fingerprint') and preview['fingerprint']==d['report'].get('fingerprint'),
                     '请先通过平台权限和类目在线核验')
+            require(_approval_time(d['lastCheck'])<=_approval_time(now),'在线核验时间异常，请重新核验')
         d.update(preview=preview,mode='live' if live else 'simulation',requested=now,
                  state='pending',approval=uuid.uuid4().hex)
     else:
@@ -323,8 +333,10 @@ def _listing(db,mid,data,op,body,now,ref,workspace):
             require(op=='confirm' and body.get('confirmation')=='确认发布'+str(mid)
                     and body.get('fingerprint')==d['preview']['fingerprint'],'请逐项确认上架资料和店铺编号')
             fp=d['preview']['fingerprint']
-            require((dt.datetime.fromisoformat(now)-dt.datetime.fromisoformat(d['requested'])).total_seconds()<3600,
-                    '审批已超时，请驳回后重新核验')
+            requested=_approval_time(d.get('requested'))
+            age=_approval_time(now)-requested
+            require(_approval_time(d.get('lastCheck'))<=requested and dt.timedelta()<=age<dt.timedelta(hours=1),
+                    '审批已超时或时间异常，请驳回后重新核验')
             require(not any(x.get('sent')==fp for x in data['draft']),'相同资料已经提交或回执待核，不能重复发送')
             # Make the tombstone durable BEFORE the one outbound mutation. Never replay an ambiguous call.
             d.update(state='uncertain',sent=fp,approved=now)

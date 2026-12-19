@@ -172,8 +172,10 @@ def settled_days(db, mid, candidates, cache, today, *, folder, source, conflicts
     from order_bundles import verified_rows
     carts=verified_rows(db,mid,folder)
     for line in db.execute("""select p.*,o.paid_at,o.deal_at,o.buyer,o.platform as coupon,o.income,
-                o.status as state,o.checked as paid_checked,t.freight,t.discount,t.checked as terms_checked
+                o.status as state,o.checked as paid_checked,t.freight,t.discount,t.checked as terms_checked,
+                s.stamp as order_checked
             from payment_orders o left join parts p using(mid,sn) left join payment_terms t using(mid,sn)
+            left join source_days s on s.mid=p.mid and s.day=p.day and s.source='orders'
             where o.mid=? and (substr(o.paid_at,1,10) between ? and ?
                                or substr(o.deal_at,1,10) between ? and ?)""",
                            (mid,min(wanted),max(wanted),min(wanted),max(wanted))):
@@ -199,7 +201,7 @@ def settled_days(db, mid, candidates, cache, today, *, folder, source, conflicts
         return (identifier(sn) and by_sn[sn]==1 and line['mid']==mid and line['day']==sold
                 and {paid,sold}<=eligible and line['paid_at']<=line['deal_at']
                 and line['status'] and line['state']==line['status']
-                and source[sold]['checked']==line['paid_checked']==line['terms_checked']==line['checked']
+                and source[sold]['checked']==line['paid_checked']==line['terms_checked']==line['checked']==line['order_checked']
                 and type(line['qty']) is int and line['qty']>0
                 and (line['paid'],line['platform'],line['received'])==(line['buyer'],line['coupon'],line['income'])
                 and _positive_ints(line['buyer'],line['coupon'],line['income'],line['total'],line['freight'],line['discount'])

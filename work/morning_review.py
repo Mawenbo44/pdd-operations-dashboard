@@ -109,8 +109,8 @@ def run():
         if not failed and any(pending):
             with closing(ledger.connect(folder,True)) as db:
                 waiting={r[0] for r in db.execute("""select source from source_state
-                        where mid=? and status='waiting' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')""",
-                        (mid,str(day)))}
+                        where mid=? and status='waiting' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')
+                        and datetime(stamp)<=datetime(?)""",(mid,str(day),ledger.stamp()))}
                 if all(not needed or source in waiting for needed,source in
                        zip(pending,('trade_display','traffic','product_traffic'))):
                     return 3

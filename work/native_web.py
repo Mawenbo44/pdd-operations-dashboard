@@ -145,7 +145,8 @@ def summary_gate(workspace):
 
 
 def report_binding(key,workspace):
-    row=accounts.get(key)
+    try:row=accounts.get(key)
+    except ValueError:return None  # Removed while the report was being prepared.
     if row['workspace']==workspace and row['status']=='ready' and row['mall']:
         return accounts.BASE/key,int(row['mall']),row['label']
     return None
@@ -479,9 +480,9 @@ class Gateway(BaseHTTPRequestHandler):
                     if not isinstance(payload,dict):raise ValueError('请检查提交内容')
                 folder=accounts.BASE/key
                 with accounts.account_operation(folder):
-                    row=accounts.get(key)
-                    if row['status']!='ready' or row['workspace']!=workspace:return self.send_error(404)
-                    mid=int(row['mall'])
+                    binding=report_binding(key,workspace)
+                    if not binding:return self.send_error(404)
+                    mid=binding[1]
                     if endpoint=='/desk/costtemplate':
                         # A posted selection must never be interpreted as a cost edit.
                         result=cost_book.handle(folder,mid)
@@ -491,9 +492,13 @@ class Gateway(BaseHTTPRequestHandler):
                         result=cost_book.handle(folder,mid,payload)
                 # Compress and transfer the snapshot without holding the shop operation lock.
                 if endpoint=='/desk/costtemplate':
-                    return self.send(200,cost_sheet.template(result,mid,payload),
-                        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json')
+                    body=cost_sheet.template(result,mid,payload)
+                    mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                else:
+                    body=json.dumps(result,ensure_ascii=False,allow_nan=False)
+                    mime='application/json'
+                if report_binding(key,workspace)!=binding:return self.send_error(404)
+                return self.send(200,body,mime)
             except BodyError:raise
             except (ValueError,TypeError,KeyError,OverflowError) as err:
                 msg=str(err) if type(err)==ValueError else '请检查成本表、日期与金额'
@@ -531,23 +536,24 @@ class Gateway(BaseHTTPRequestHandler):
                         with summary_gate(workspace):
                             if report_binding(key,workspace)!=binding:return self.send_error(404)
                             info=merchant_console.fetch(*binding,'summary')
-                    if report_binding(key,workspace)!=binding:return self.send_error(404)
                 else:
                     info=merchant_console.fetch(*binding,endpoint.split('/')[-1])
-                if endpoint=='/desk/export':return self.send(200,info,'application/zip')
-                payload=json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
-                return self.send(200,payload,'application/json; charset=utf-8')
+                archive=endpoint=='/desk/export'
+                payload=info if archive else json.dumps(info,allow_nan=False,ensure_ascii=False,separators=(',',':'))
+                if report_binding(key,workspace)!=binding:return self.send_error(404)
+                return self.send(200,payload,'application/zip' if archive else 'application/json; charset=utf-8')
             except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
                 return self.send(503,'{"error":"暂时无法读取数据，请刷新或查看同步情况"}','application/json; charset=utf-8')
         if not post and endpoint in ('/checks','/checks/data'):
             try:
-                row=accounts.get(key)
-                if row['workspace']!=workspace or row['status']!='ready' or not row['mall']:
-                    return self.send_error(404)
+                binding=report_binding(key,workspace)
+                if not binding:return self.send_error(404)
                 if endpoint=='/checks':
                     return self.send(200,protect_shop_page(Path(__file__).with_name('checks.html').read_text(encoding='utf8')))
-                data=collection_report.report(accounts.BASE/key,int(row['mall']),row['label'])
-                return self.send(200,json.dumps(data,allow_nan=False,ensure_ascii=False,separators=(',',':')),'application/json; charset=utf-8')
+                data=collection_report.report(*binding)
+                payload=json.dumps(data,allow_nan=False,ensure_ascii=False,separators=(',',':'))
+                if report_binding(key,workspace)!=binding:return self.send_error(404)
+                return self.send(200,payload,'application/json; charset=utf-8')
             except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
                 return self.send(503,'{}','application/json')
         if endpoint not in (WRITE if post else READ) and not (post and scheduled and endpoint=='/sync/review'):

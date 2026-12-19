@@ -202,6 +202,13 @@ class ProfitTests(unittest.TestCase):
         self.assertIsNone(result['profit'])
         self.assertIn('退券',str(result['gaps']))
 
+    def test_future_quick_snapshot_is_not_an_estimate(self):
+        self.seed_today([])
+        with self.db:
+            self.db.execute('update today_snapshot set stamp=stamp+3600')
+        with self.assertRaisesRegex(ValueError,'快照'):
+            today_profit.snapshot()
+
     def test_today_price_adjustment_does_not_multiply_currency_units(self):
         self.seed_today([])
         with self.db:
@@ -409,18 +416,39 @@ class ProfitTests(unittest.TestCase):
         self.assertIn('交易日报待补采', day['gaps'])
 
     def test_today_spend_freshness_and_failed_refresh(self):
+        # Use an actual sequence of earlier/later observations within one
+        # Beijing day, independent of the wall clock at the time of testing.
+        self.now=self.now.replace(hour=12,minute=0,second=0,microsecond=0)
+        self.enterContext(patch.object(detail_store,'now',return_value=self.now.isoformat()))
         detail_store.save_promotion_day(self.db, 1, self.now.date(), [
             dict(ad_id='123', date=self.today, spend_yuan='2.00')], 'test')
         data = dict(sales={}, bills={}, refunds={}, ads={self.today: 125}, ad_days=[self.today])
         old = (self.now - dt.timedelta(minutes=10)).isoformat()
         new = (self.now + dt.timedelta(minutes=10)).isoformat()
         self.cache(self.today, stamp=old, **data)
+        observed=self.now+dt.timedelta(minutes=11)
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls,tz=None):return observed.astimezone(tz)
+        self.enterContext(patch.object(dt,'datetime',Clock))
         self.assertEqual(today_profit.snapshot()['spend'], 200)
         self.cache(self.today, stamp=new, **data)
         self.assertEqual(today_profit.snapshot()['spend'], 125)
         self.cache(self.today, stamp=new, ad_failed=[self.today], **data)
         self.assertIsNone(today_profit.snapshot()['spend'])
         self.assertIsNone(today_profit.snapshot()['profit'])
+
+    def test_invalid_live_time_cannot_seal_a_historical_day(self):
+        self.cache()
+        self.assertEqual(profit_store.data()['selected'][self.day]['profit'],280)
+        for stamp in ('2099-02-01T12:10:00+08:00','2024-03-19T12:00:00','invalid'):
+            with self.subTest(stamp=stamp):
+                self.cache(stamp=stamp)
+                data=profit_store.data()
+                self.assertIsNone(data['selected'][self.day]['profit'])
+                self.assertFalse(data['incremental']['days'][self.day]['bill_ready'])
+                self.assertFalse(data['incremental']['stamp'])
+                self.assertIn('采集时间',data['incremental']['error'])
 
     def test_pending_order_in_export_counted_once_in_estimated_details(self):
         self.cache()

@@ -294,20 +294,22 @@ _SENTENCE=re.compile(r'[。！？；;\n]+')
 
 
 _PERIOD=re.compile(r'本期|当期|这一期|上期|前期|上一期|(?:本|上)(?:周|月)')
-_METRIC=re.compile(r'净利润|利润|毛利|退款|退券|实收|推广消耗|推广费|消耗|推广|成本|支付额|支付金额|服务费|平台费用|到账|余额')
-_METRIC_ALIASES={'净利润':'利润','推广消耗':'推广','推广费':'推广','消耗':'推广','支付金额':'支付额'}
+_MONEY=r'客单价|净利润|净利|盈利|利润|毛利|退款|退券|实收|推广消耗|推广费|消耗|推广|成本|支付额|支付金额|服务费|平台费用|到账|余额|销售额|交易额|成交额|营业额'
+_METRIC=re.compile(r'净利润率|净利率|利润率|毛利率|退款率|转化率|点击率|支付单数|成交单数|退款单数|订单数|销量|件数|访客数|买家数|曝光量|点击量|'+_MONEY)
+_METRIC_ALIASES={'净利润':'利润','净利':'利润','盈利':'利润','净利润率':'利润率','净利率':'利润率',
+                 '推广消耗':'推广','推广费':'推广','消耗':'推广','支付金额':'支付额'}
 _ARROW=re.compile(r'(?:→|->|(?:下跌|上涨|上升|下降|增|涨|升|降|跌|减|变)?[至到])')
-_BARE_AMOUNT=re.compile(r'(?:'+_METRIC.pattern+r')(?:为|是|为约|约|合计|总计)?[：:\s]*$')
+_BARE_AMOUNT=re.compile(r'(?:'+_MONEY+r')(?:为|是|为约|约|合计|总计)?[：:\s]*$')
 _LEADING_UNIT=re.compile(r'[(（]\s*(万元|万|元)\s*[)）](?:为|是|约|[:：\s])*$')
 _LOSS=re.compile(r'(负(?:数|值)?|亏(?:损)?)(?:金额|为|是|约|的|了|达|计|合计|共|[:：\s])*$')
 _EXTRA_UNIT=re.compile(r'\(?\s*(?:亏|负|万|亿|千|百|[wWkKmM]|元|件|笔|单|人|斤|公斤|%)')
 
 
-def _claims(text,*,strict=False):
+def _claims(text,*,strict=False,positions=False):
     """Keep period and metric labels bound to each amount, including A → B cards."""
     from decimal import Decimal
     end=0
-    previous_metric=None
+    previous_metric=previous_period=None
     for m in _VALUE.finditer(text):
         prefix=text[end:m.start()]
         tail=text[m.end():].lstrip()
@@ -340,9 +342,14 @@ def _claims(text,*,strict=False):
         if unit.startswith('万'):
             unit='元'
             value*=10000
+        # Neither a separate sentence nor a different evidence field inherits
+        # the preceding period. Comma-delimited figures in one clause do.
+        if _SENTENCE.search(prefix) or '", "' in prefix:
+            previous_period=previous_metric=None
+            prefix=_SENTENCE.split(prefix.rsplit('", "',1)[-1])[-1]
         labels=_PERIOD.findall(prefix)
         metrics=_METRIC.findall(prefix)
-        metric=metrics[-1] if metrics and unit=='元' else None
+        metric=metrics[-1] if metrics else None
         if loss and loss[1].startswith('亏') and not metric:metric='利润'
         period=None
         if labels:
@@ -352,10 +359,14 @@ def _claims(text,*,strict=False):
             metric=previous_metric
         elif _ARROW.match(text[m.end():].lstrip()):
             period='prior'
+        elif previous_period and re.search('[，,、]',prefix):
+            period=previous_period
         metric=_METRIC_ALIASES.get(metric,metric)
-        yield ('%' if unit=='％' else unit,value,period,metric)
+        claim=('%' if unit=='％' else unit,value,period,metric)
+        yield (m.start('n'),claim) if positions else claim
         end=m.end()
         previous_metric=metric
+        previous_period=period
     if strict and re.search(r'\d',text[end:]):raise ValueError()
 
 
@@ -394,7 +405,9 @@ def supported(answer,contexts,count):
     answer=re.sub(r'[*_~`]+|[\u200b-\u200f\ufeff]','',answer)
     if re.search(r'\d\s+\d[\d,.]*\s*(?:万元|元|%)|¥(?!\s*[+−-]?\s*\d)',_SHOP.sub('店铺',answer)):
         return False
-    refs=[int(x) for x in re.findall(r'\[(\d+)\]',answer)]
+    labels=re.findall(r'\[(\d+)\]',answer)
+    if any(len(x)>len(str(count)) for x in labels):return False
+    refs=[int(x) for x in labels]
     if any(x<1 or x>count for x in refs):return False
     if re.search(r'https?://|已为你(?:修改|下单|投放)|保证盈利|稳赚',answer):return False
     if any('支付金额待核' in f.get('evidence','') for c in contexts for f in c.get('facts',())):
@@ -413,8 +426,10 @@ def supported(answer,contexts,count):
         if cited-{r[0] for r in candidates}:return False
         # Shop aliases and citations were checked above. Every other number in
         # a reply must resolve to a quantity, even when no unit follows it.
-        prose=re.sub(r'\[\d+\]',' ',_SHOP.sub('店铺',part))
-        try:values=set(_claims(prose,strict=True))
+        text=_SHOP.sub('店铺',part)
+        groups=list(re.finditer(r'(?:\[\d+\]\s*)+',text))
+        prose=re.sub(r'\[\d+\]',lambda m:' '*len(m[0]),text)
+        try:values=list(_claims(prose,strict=True,positions=True))
         except ValueError:return False
         if not values:continue
         if len(names)>1 or (len(shops)>1 and not cited):return False
@@ -422,9 +437,20 @@ def supported(answer,contexts,count):
             # Multi-shop amounts without a named store must be cited group totals.
             if not re.search('合计|总计|汇总|多店|各店|家店',part):return False
             candidates=[r for r in candidates if r[1] is None]
-        evidence={claim for _,_,claims in candidates for claim in claims}
-        for unit,value,period,metric in values:
-            if not any(u==unit and n==value and (not period or p==period) and
+        # A sentence can cite different sources per clause. Do not pool the
+        # amounts of all references when matching an individual claim.
+        prefix_refs=bool(groups and groups[0].start()<values[0][0])
+        for pos,(unit,value,period,metric) in values:
+            local=cited
+            if len(groups)>1:
+                if prefix_refs:
+                    group=next((m for m in reversed(groups) if m.end()<=pos),None)
+                else:
+                    group=next((m for m in groups if m.start()>pos),None)
+                if not group:return False
+                local={int(x) for x in re.findall(r'\[(\d+)\]',group[0])}
+            evidence=(claim for ref,_,claims in candidates if not local or ref in local for claim in claims)
+            if not any(u==unit and n==value and (p==period if period else p!='prior') and
                        (not metric or k==metric) for u,n,p,k in evidence):
                 return False
     return True
@@ -617,7 +643,8 @@ def respond(base,workspace,body,fetch):
             result=dict(result,pricingGuard=sku_intelligence.assistant_note(folder,mid))
         return result
     labels=set()
-    report=decisions.dashboard(base,workspace,ids,span,query,visible_labels=labels)
+    bindings={}
+    report=decisions.dashboard(base,workspace,ids,span,query,visible_labels=labels,bindings=bindings)
     all_shops=report['shops']
     route,topics=choose(combined,mode)
     if not topics and re.search('复盘|复售|行动|双件|两件|多件|折扣|合包|分包|先做|糖价|行情|经营目标|明天|斤|撤券|掉单|停业',combined):
@@ -742,6 +769,7 @@ def respond(base,workspace,body,fetch):
     result=dict(version=1,mode=route,provider='local',model='本地分析',first=span[0],last=span[1],
                 context={'shops':active,'from':span[0],'to':span[1],'selector':selector(research)},
                 sources=sources,answer='\n\n'.join(local),reason=unavailable+'，按已采数据回答')
+    online=provider!='local' and capabilities()[route]
     if not shops or not topics or any(s.get('focus') and not s['focusedCount'] for s in shops):
         result['reason']='缺少可用经营依据'
     elif span[1]>=str(today):
@@ -749,10 +777,9 @@ def respond(base,workspace,body,fetch):
                       reason='今日尚未结账')
     elif report['missing'] or len(shops)>6:
         result['reason']='范围不完整，保留本地核对结果'
-    elif provider!='local' and capabilities()[route]:
-        if time.monotonic()>=deadline:
-            result['reason']='报表核对用时较长，已使用本地分析'
-            return result
+    elif online and time.monotonic()>=deadline:
+        result['reason']='报表核对用时较长，已使用本地分析'
+    elif online:
         pending=None
         reserved=False
         metadata={}
@@ -761,6 +788,7 @@ def respond(base,workspace,body,fetch):
 
         def request(payload):
             nonlocal pending,reserved
+            if bindings:decisions.check_bindings(base,workspace,bindings)
             # A socket timeout applies per I/O operation. Bound the whole wait as
             # well, including DNS, partial response bodies and follow-up calls.
             _remaining(deadline)
@@ -819,4 +847,5 @@ def respond(base,workspace,body,fetch):
             # Keep a timed-out call in the concurrency limit until network I/O exits.
             if pending is not None:pending.add_done_callback(lambda _,release=_slots.release:release())
             elif reserved:_slots.release()
+    if bindings:decisions.check_bindings(base,workspace,bindings)
     return result

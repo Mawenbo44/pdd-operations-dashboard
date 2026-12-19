@@ -134,14 +134,13 @@ def spend_windows(missing):
 
 
 def collect_reports(folder,cdp,mid,port,first,last):
-    from business_ledger import promotions,ad_days,promotion_rechecks
+    from business_ledger import promotions,ad_days,promotion_rechecks,promotion_performance
     from merchant_exports import PromotionConflict
     with closing(connect(folder)) as db:
         init(db)
-        done={day for (day,) in db.execute("""select p.day from promotion_report p join ad_performance a
-               on p.mid=a.mid and p.day=a.day and p.digest=a.digest where p.mid=?
-               and not exists(select 1 from source_days s where s.mid=p.mid and s.day=p.day
-                   and s.source='ad_performance' and s.status!='complete')""",(mid,))}
+        done=set(promotion_performance(db,mid))
+        done.difference_update(day for day, in db.execute("""select day from source_days
+                where mid=? and source='ad_performance' and status!='complete'""",(mid,)))
         requested=set(dates(first,last))
         accounts=ad_days(db,mid) if db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone() else {}
         recheck=promotion_rechecks(db,mid,accounts)

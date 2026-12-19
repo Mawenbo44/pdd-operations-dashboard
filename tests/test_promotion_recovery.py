@@ -31,6 +31,16 @@ class PromotionRecovery(unittest.TestCase):
             [str(self.a+dt.timedelta(days=i)),v] for i,v in enumerate(values)]+[['总计',sum(values)]]))
         return reports.save_promotion(self.db,5,path,self.a,end)
 
+    def test_same_spend_can_repair_an_unusable_export_without_optional_metrics(self):
+        self.save([10,0])
+        with self.db:
+            self.db.execute("update promotion_report set checked='2099-06-02T15:00:00+08:00' where day=?",(str(self.a),))
+        previous=tuple(self.db.execute('select * from promotion_report where day=?',(str(self.b),)).fetchone())
+        self.assertEqual(ledger.promotions(self.db,5),{str(self.b):0})
+        self.save([10,0])
+        self.assertEqual(ledger.promotions(self.db,5),{str(self.a):1000,str(self.b):0})
+        self.assertEqual(tuple(self.db.execute('select * from promotion_report where day=?',(str(self.b),)).fetchone()),previous)
+
     def test_spend_revision_requires_independent_post_settlement_confirmation(self):
         self.save([10])
         with self.assertRaises(ValueError):self.save([11,0])
@@ -83,8 +93,8 @@ class PromotionRecovery(unittest.TestCase):
         self.save([10,0])
         ad_ledger.save(self.db,5,self.a,self.b,[['2025/06/01 20:30:00','t','现金','支出','-11.00','','推广支出']],1)
         with self.db:
-            self.db.execute("""insert into ad_performance(mid,day,digest)
-                                select mid,day,digest from promotion_report""")
+            self.db.execute("""insert into ad_performance
+                                select mid,day,0,0,0,0,0,0,0,0,checked,digest from promotion_report""")
             self.db.execute("delete from source_days where source='ad_performance'")
         self.assertEqual(ad_ledger.checked_days(self.db,5),{str(self.b)})
         self.assertEqual(ad_ledger.checked_days(self.db,3),set())
@@ -93,6 +103,48 @@ class PromotionRecovery(unittest.TestCase):
             self.assertEqual(read.call_args.args[-2:],(self.a,self.a))
         self.save([11,0])
         self.assertEqual(ad_ledger.checked_days(self.db,5),{str(self.a),str(self.b)})
+
+    def test_optional_metrics_need_the_same_closed_export_but_never_replace_spend(self):
+        from merchant_console import ad_tables, promotion_breakdown
+        day=str(self.a)
+        file=self.folder/'metrics.xls'
+        fields=['日期','总营销花费(元)','推广花费(元)','结算券花费(元)','交易额(元)',
+                '净交易额(元)','结算交易额(元)','成交笔数','净成交笔数','结算成交笔数','曝光量','点击量']
+        line=[day,'1.50','1.20','0.30','10','10','10',1,1,1,100,3]
+        file.write_bytes(workbook([fields,line,['总计',*line[1:]]]))
+        def save():
+            reports.save_promotion(self.db,5,file,self.a,self.a)
+        def metrics():
+            row=dict(day=day,adReport=120,adDelta=0,adAccount=120)
+            ad_tables(self.folder,5,dict(first=day,last=day,coverage={},stamps={}),[row])
+            return row.get('adNet')
+        save()
+        self.assertEqual(metrics(),1000)
+        stamp=self.db.execute('select checked from promotion_report').fetchone()[0]
+        for invalid in ('2099-06-01T08:00:00+08:00',stamp[:19],'invalid',day+'T18:00:00+08:00',None):
+            with self.subTest(invalid=invalid):
+                with self.db:
+                    self.db.execute("update ad_performance set checked=?",(invalid,))
+                self.assertIsNone(metrics())
+                self.assertFalse(ledger.closed_ad_reports(self.folder,5,self.b))
+                self.assertEqual(ledger.promotions(self.db,5),{day:120})
+                with patch.object(sync,'portal'),patch.object(sync,'fetch_promotion',return_value=1) as read:
+                    sync.collect_reports(self.folder,None,5,1,self.a,self.a)
+                read.assert_called_once()
+                save()
+                self.assertEqual(metrics(),1000)
+        stamp=self.db.execute('select checked from promotion_report').fetchone()[0]
+        utc=dt.datetime.fromisoformat(stamp).astimezone(dt.timezone.utc).isoformat()
+        with self.db:
+            self.db.execute("update ad_performance set checked=?",(utc,))
+            self.db.execute("update promotion_components set checked=?",(utc,))
+        self.assertEqual(metrics(),1000)
+        self.assertEqual(promotion_breakdown(self.db,5,day,day),{day:(150,120,30)})
+        for invalid in ('2099-06-01T08:00:00+08:00','invalid'):
+            with self.db:
+                self.db.execute("update promotion_components set checked=?",(invalid,))
+            self.assertFalse(promotion_breakdown(self.db,5,day,day))
+            self.assertEqual(ledger.promotions(self.db,5),{day:120})
 
     def test_unknown_credits_or_debits_never_verify_an_ad_account_even_if_the_net_is_zero(self):
         for value,category in ((77,'推广消耗'),(90,'新账户类型'),(None,'推广消耗')):

@@ -54,6 +54,25 @@ class MixedCart(unittest.TestCase):
     def book(self):
         return cost_book.handle(self.folder,1)
 
+    def test_same_cart_on_partial_boundary_cannot_reopen_closed_day_or_clear_a_conflict(self):
+        self.save()
+        def edge(*rows):
+            ledger_import.order_snapshot(self.folder,1,list(rows),self.b,self.c,payments=True)
+        def saved():
+            return [tuple(r) for r in self.aux.execute('select * from parts order by line')]
+        original=saved()
+        edge(self.two,self.one)
+        self.assertEqual(original,saved())
+        self.assertTrue(payment_evidence.read(self.folder,1)[self.a]['verified'])
+        with self.assertRaises(ValueError):
+            edge(self.one,dict(self.two,**{'商品数量(件)':'5'}))
+        self.assertEqual(original,saved())
+        self.assertFalse(payment_evidence.read(self.folder,1)[self.a]['verified'])
+        edge(self.one,self.two)
+        self.assertFalse(payment_evidence.read(self.folder,1)[self.a]['verified'])
+        self.save()
+        self.assertTrue(payment_evidence.read(self.folder,1)[self.a]['verified'])
+
     def edit(self,op,**kw):
         body=dict(op=op,revision=self.book()['revision'],action='preview',**kw)
         preview=cost_book.handle(self.folder,1,body)

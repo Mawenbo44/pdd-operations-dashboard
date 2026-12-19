@@ -6,7 +6,7 @@ VERSION='pdd-daily-v3'
 
 # The labels, routes and explanations are shared by the workbench and archive.
 _DOMAINS={
-    'payment':('支付','sales','payments','按支付日核对买家实付和平台优惠。商家营销优惠逐单核对。同日成交另可逐单核实买家回款和券入账，按实收核算。'),
+    'payment':('支付','sales','payments','按支付日核对买家实付和平台优惠，逐单核对商家营销优惠。同日成交和跨日成团均按成交日核算实收。逐单核对买家回款和券入账时，已核实的未发货全退按冲销处理。'),
     'deal':('成交','funds','orderchecks','按成团日计算商家实收。跨日成团归成交日，未成团退款不计收入或售后损失。'),
     'refund':('退款','returns','exceptions','按退款成功日扣本金。符合条件的部分退款先冲减应收，实际扣款后不重复扣减。'),
     'cash':('资金','funds','cash','回款和充值不增加利润。退券、补偿和服务费按入账日计算，申诉补回及独立补贴按方向冲抵。'),

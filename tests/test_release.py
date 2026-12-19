@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'work'))
@@ -157,6 +158,9 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):report_range(text,now)
         with self.assertRaises(ValueError):report_range(card,now,(now,now))
 
+    # This is a page double. Supply its timeout type even on a pure Python
+    # reviewer checkout, without skipping the request/response assertions.
+    @patch.dict(sys.modules,{'playwright.sync_api':SimpleNamespace(TimeoutError=TimeoutError)})
     def test_already_selected_orders_tab_does_not_reload_until_explicit_query(self):
         from profit_refresh import query_orders
         from unittest.mock import MagicMock

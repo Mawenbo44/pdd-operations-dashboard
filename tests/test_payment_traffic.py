@@ -229,6 +229,17 @@ class PaymentTraffic(unittest.TestCase):
         self.display()
         self.assertEqual(self.items[self.a,'1'][7:9],[None,None])
 
+    def test_product_traffic_cannot_use_a_future_or_undated_report(self):
+        self.shop.seed([(1,1)])
+        self.flow(self.a,1)
+        self.display()
+        self.assertEqual(self.items[self.a,'1'][8],0)
+        for ts in ('2099-02-01T12:00:00+08:00',self.b+'T09:00:00'):
+            with self.subTest(ts=ts):
+                with self.shop.aux as db:db.execute('update traffic set stamp=?',(ts,))
+                self.display()
+                self.assertIsNone(self.items[self.a,'1'][8])
+
     def test_unpublished_or_incomplete_sources_stay_unverified(self):
         self.shop.seed([(1,0),(0,0)],cross=True)
         self.flow(self.a,None)

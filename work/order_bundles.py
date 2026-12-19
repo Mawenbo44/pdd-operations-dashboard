@@ -77,6 +77,19 @@ def _candidate(mid,sn,rows,lines):
     return result
 
 
+def boundary_replays(db,mid,groups,rows,multi,scope):
+    """Recognize an unchanged cart without re-certifying a partial day."""
+    edges={sn for sn in multi if groups[sn][0][3] not in scope}
+    if not edges:return {}
+    old=load(db,mid)
+    source=defaultdict(list)
+    for row in rows:
+        sn=row['订单号'].strip()
+        if sn in edges:source[sn].append(row)
+    return {sn:old[sn] for sn in edges if sn in old and
+            old[sn] in _candidate(mid,sn,source[sn],groups[sn])}
+
+
 def certify(db,mid,groups,rows,multi,singles,scope):
     """Resolve echoed order fields versus line amounts against the original payment day.
 
