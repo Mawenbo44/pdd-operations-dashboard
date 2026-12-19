@@ -25,8 +25,10 @@ WATCH = ('pdd-release-watch.path', 'pdd-release-watch.service')
 TIMER = 'pdd-release.timer'
 PUBLISHER = 'pdd-release.service'
 FAST_4986FA6 = '21ef9c1f531bb109d8441c1d49032ee3e9f2c228d2d1fb420e43317f91165f96'
+FAST_REGISTERED = 'bf3f3b26dc8e7e68f5d6ea23f903e9b401fcd0d5124a97850b63bac440ab0fb5'
 KNOWN = {
     FAST_4986FA6,
+    FAST_REGISTERED,
     '9cc59c1132eff4e679ea1263aad499c23f846016de0dd3620ee59d85d51d9eda',  # original
     'ba184aa0aa0fd5cdb8a3857bf08476d5dd82fa1d91bf96896eb8b93f6401158c',  # production bootstrap fix
 }
@@ -129,7 +131,8 @@ def plan(files):
             write(saved, current)
         original = read(saved)
         require(hashlib.sha256(original).hexdigest() in known
-                and (current in (original, files['source.py']) or hashlib.sha256(current).hexdigest() == FAST_4986FA6),
+                and (current in (original, files['source.py']) or
+                     hashlib.sha256(current).hexdigest() in (FAST_4986FA6, FAST_REGISTERED)),
                 f'发布器或备份与已知版本不一致 {path}')
         old[path], new[path] = original, files['source.py']
     return targets, old, new
@@ -201,7 +204,7 @@ def check_running():
         system('is-active', '--quiet', unit)
 
 
-def main(files, detach=False):
+def main(files, detach=False, *, keep_cache=False):
     require(os.geteuid() == 0 and sys.version_info >= (3, 10), '需使用 sudo 和系统 Python 3.10 以上版本')
     os.umask(0o077)
     os.chdir('/')
@@ -247,16 +250,20 @@ def main(files, detach=False):
                 finally:
                     system('start', TIMER)
                 raise
-            print('快速通知已启用。正在为两套发布账号预热，首次下载可能需要数分钟。', flush=True)
-            warm()
+            if not keep_cache:
+                print('快速通知已启用。正在为两套发布账号预热，首次下载可能需要数分钟。', flush=True)
+                warm()
             check_running()
             print('快速通知与原发布定时器均已启动。业务保持运行。')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--detach', action='store_true', help='移除快速通知，恢复原版文件')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--detach', action='store_true', help='移除快速通知，恢复原版文件')
+    mode.add_argument('--keep-cache', action='store_true', help='保留已验证的对象缓存，不再主动下载')
+    args = parser.parse_args()
     try:
-        main(payload(), parser.parse_args().detach)
+        main(payload(), args.detach, keep_cache=args.keep_cache)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f'请核对安装结果和 pdd-release.timer 状态。{exc}')

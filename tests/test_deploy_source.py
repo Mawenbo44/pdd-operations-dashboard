@@ -12,6 +12,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs
 
 from deploy.auto import source
+from deploy.ci import delivery
 
 SHA = '2a' * 20
 REPO = 'Mawenbo44/pdd-operations-dashboard'
@@ -256,6 +257,91 @@ class SourceFiles(unittest.TestCase):
             self.assertEqual((baseline / 'work/serve_dashboard.py').read_bytes(), b'fixture\n')
             self.assertEqual(self.depths, ['--depth=4'] * count)
             previous = tip
+
+    def offer(self, base, sha):
+        inbox = self.root / 'incoming'
+        inbox.mkdir(exist_ok=True)
+        inbox.chmod(0o711)
+        self.enterContext(patch.object(source, 'INCOMING', inbox))
+        path = inbox / source.OFFER
+        path.write_bytes(delivery.packet(self.repo, base, sha))
+        path.chmod(0o644)
+        return path
+
+    def test_delivered_commits_check_ancestry_restore_reverted_blobs_and_never_fetch(self):
+        self.add('work/desk.js', b'old version\n' * 300)
+        ancestor = self.revision(self.base)
+        self.add('work/desk.js', b'next version\n' * 300)
+        self.base = self.revision(ancestor)
+        self.seed()
+        tip = self.base
+        for i in range(8):
+            self.add('work/desk.js', b'old version\n' * 300 if i == 7 else str(i).encode())
+            tip = self.revision(tip)
+        self.offer(self.base, tip)
+        self.assertTrue(source._offered(recent=True))
+        for i in range(2):
+            dest = self.root / f'offered{i}'
+            source.fetch(tip, dest, self.base)
+            self.assertEqual((dest / 'work/desk.js').read_bytes(), b'old version\n' * 300)
+        self.assertEqual([], self.depths)
+
+    def test_wrong_or_truncated_offers_never_change_the_downloaded_revision(self):
+        self.seed()
+        self.add('work/desk.js', b'changed')
+        tip = self.revision(self.base)
+        path = self.offer(self.base, tip)
+        data = path.read_bytes()
+        self.assertFalse(source._offered(tip, self.base))
+        for n, raw in enumerate((b'wrong', data[:-1], data + b'x', data.replace(tip.encode(), self.base.encode()))):
+            path.write_bytes(raw)
+            dest = self.root / f'retry{n}'
+            source.fetch(tip, dest, self.base)
+            self.assertEqual((dest / 'work/desk.js').read_bytes(), b'changed')
+            self.assertEqual(self.depths.pop(), '--depth=4')
+        path.write_bytes(data)
+        path.chmod(0o666)
+        self.assertIsNone(source._offered(self.base, tip))
+        path.chmod(0o644)
+        original = path.rename(self.root / 'other.pack')
+        path.symlink_to(original)
+        self.assertIsNone(source._offered(self.base, tip))
+        self.assertEqual(original.read_bytes(), data)
+
+    def test_offer_cannot_change_the_approved_commit_or_bypass_manual_review(self):
+        self.seed()
+        self.add('work/desk.js', b'wrong')
+        other = self.revision(self.base)
+        path = self.offer(self.base, other)
+        self.add('work/desk.js', b'right')
+        target = self.revision(self.base)
+        path.write_bytes(path.read_bytes().replace(other.encode(), target.encode(), 1))
+        source.fetch(target, self.dest, self.base)
+        self.assertEqual((self.dest / 'work/desk.js').read_bytes(), b'right')
+        self.assertEqual(self.depths, ['--depth=4'])
+        self.add('deploy/login/auth.py')
+        unsafe = self.revision(target)
+        self.offer(target, unsafe)
+        with self.assertRaises(source.ReleaseError):
+            source.fetch(unsafe, self.root / 'blocked', target)
+        self.assertFalse((self.root / 'blocked').exists())
+        self.assertEqual(self.depths, ['--depth=4'])
+
+    def test_only_a_recent_delivery_revalidates_the_github_response(self):
+        self.seed()
+        tip = self.revision(self.base)
+        path = self.offer(self.base, tip)
+        with patch.object(source, 'build_opener') as make:
+            response = io.BytesIO(b'{}')
+            def open_api(request, timeout):
+                response.url, response.status = request.full_url, 200
+                return closing(response)
+            make.return_value.open.side_effect = open_api
+            source._api('git/ref/heads/main')
+            self.assertRegex(response.url, r'/git/ref/heads/main\?observed=[0-9]+$')
+            os.utime(path, (1, 1))
+            self.assertFalse(source._offered(recent=True))
+            self.assertTrue(source._offered(self.base, tip))
 
     def test_deferral_rollback_and_next_candidate_keep_registered_cache(self):
         pack = self.seed()

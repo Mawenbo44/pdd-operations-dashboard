@@ -75,8 +75,10 @@ def validate_originals(originals):
     expected = {APP/name: {sha} for name, sha in OLD_APP.items()}
     expected.update({AUTH/name: {sha} for name, sha in OLD_AUTH.items()})
     expected[APP/'worker.py'].add(BOOTSTRAP_WORKER)
+    # The optional fast installer can already have installed this exact downloader.
+    downloaders = host.KNOWN | {hashlib.sha256((HERE/'source.py').read_bytes()).hexdigest()}
     for folder in (APP, AUTH):
-        expected[folder/'source.py'] = host.KNOWN
+        expected[folder/'source.py'] = downloaders
     for path, data in originals.items():
         if path in expected:
             host.require(data is not None and hashlib.sha256(data).hexdigest() in expected[path],

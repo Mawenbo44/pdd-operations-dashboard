@@ -74,6 +74,12 @@ class FastInstall(unittest.TestCase):
         for path in self.targets:
             self.assertFalse(path.exists(), path)
 
+    def test_keep_cache_upgrade_never_redownloads_a_live_snapshot(self):
+        with patch.object(install, 'warm') as warm:
+            install.main(self.files, keep_cache=True)
+            warm.assert_not_called()
+        self.system.assert_any_call('start', install.TIMER)
+
     def test_same_revision_fresh_install_and_detach_preserve_actual_original(self):
         for path in self.original:
             install.write(path, self.files['source.py'])

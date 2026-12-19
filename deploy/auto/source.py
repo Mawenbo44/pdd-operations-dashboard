@@ -1,5 +1,6 @@
 """Read a verified public GitHub revision without a checkout or stored credentials."""
 
+import hashlib
 import http.client
 import io
 import json
@@ -9,6 +10,7 @@ import secrets
 import stat
 import subprocess
 import tempfile
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlencode
@@ -30,6 +32,8 @@ MAX_FILES = 1024
 MAX_CACHE = 32 * 1024 * 1024
 CACHE_FILE = 'snapshot.pack'
 REGISTERED_FILE = 'registered.pack'
+INCOMING = Path('/var/cache/pdd-release-incoming')
+OFFER = 'ready.pack'
 PRIVATE = {
     'private',
     'secret',
@@ -61,6 +65,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _api(path):
+    # Public GitHub responses can be cached for a minute, including a pending
+    # workflow. Only a recent delivery warrants a separate observation.
+    if _offered(recent=True):
+        path += ('&' if '?' in path else '?') + urlencode({'observed': int(time.time())})
     url = f'https://api.github.com/repos/{REPO}/' + path
     request = Request(
         url,
@@ -207,6 +215,41 @@ def _cache_path():
     return Path(value) if value else None
 
 
+def _offered(previous=None, sha=None, *, recent=False):
+    """Read only public Git objects. Neither the header nor this file authorizes a release."""
+    if not _cache_path():
+        return None
+    try:
+        with ExitStack() as stack:
+            folder = os.open(INCOMING, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_PATH)
+            stack.callback(os.close, folder)
+            owner = os.fstat(folder)
+            if stat.S_IMODE(owner.st_mode) != 0o711:
+                return None
+            fd = os.open(OFFER, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY, dir_fd=folder)
+            stack.callback(os.close, fd)
+            meta = os.fstat(fd)
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != owner.st_uid or meta.st_nlink != 1
+                    or stat.S_IMODE(meta.st_mode) != 0o644 or not 0 < meta.st_size <= MAX_CACHE + 160):
+                return None
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                line = stream.readline(160)
+                match = re.fullmatch(rb'PDD1 ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{64})\n', line)
+                if not match:
+                    return None
+                if recent:
+                    return 0 <= time.time() - meta.st_mtime <= 120
+                if match[1] != previous.encode() or match[2] != sha.encode():
+                    return None
+                pack = stream.read(MAX_CACHE + 1)
+                if (not 0 < len(pack) <= MAX_CACHE or len(pack) + len(line) != meta.st_size
+                        or hashlib.sha256(pack).hexdigest().encode() != match[3]):
+                    return None
+                return pack
+    except OSError:
+        return None
+
+
 def _check_pack(meta):
     if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1
             or stat.S_IMODE(meta.st_mode) != 0o600):
@@ -286,7 +329,7 @@ def _pull(repo, sha, depth):
         raise ValueError('Git 提交与待发布版本不符')
 
 
-def _incremental(cache, repo, sha, previous):
+def _incremental(cache, repo, sha, previous, offer=None):
     # The previous revision comes from the release record, never from the cache.
     # Use a disposable repo so an incomplete pack cannot taint a later cold fetch.
     for name in (CACHE_FILE, REGISTERED_FILE):
@@ -301,6 +344,18 @@ def _incremental(cache, repo, sha, previous):
                 _git(scratch, 'update-ref', 'refs/heads/previous', previous)
                 if _git(scratch, 'fsck', '--connectivity-only', '--unreachable', previous):
                     continue
+                if offer:
+                    # Never import refs, files, hooks or Git config. The trusted
+                    # boundary is the registered commit, even when many commits
+                    # were pushed. Discard this repo entirely on any failure.
+                    _git(scratch, 'index-pack', '--stdin', '--strict', '--fix-thin', '--threads=1',
+                         data=offer)
+                    _git(scratch, 'merge-base', '--is-ancestor', previous, sha)
+                    if (_git(scratch, 'rev-parse', '--verify', sha + '^{commit}').strip() != sha.encode()
+                            or _git(scratch, 'fsck', '--strict', '--unreachable', sha)):
+                        continue
+                    scratch.rename(repo)
+                    return name
             except (OSError, ValueError, GitTimeout, subprocess.CalledProcessError):
                 continue
             _pull(scratch, sha, 4)
@@ -316,7 +371,13 @@ def _incremental(cache, repo, sha, previous):
 
 def _download(repo, sha, previous):
     cache = _cache_path()
-    warm = cache and previous and _incremental(cache, repo, sha, previous)
+    warm = False
+    if cache and previous:
+        offer = _offered(previous, sha)
+        if offer:
+            warm = _incremental(cache, repo, sha, previous, offer)
+        if not warm:
+            warm = _incremental(cache, repo, sha, previous)
     if not warm:
         _git(repo, 'init', '--bare', '--template=')
         _pull(repo, sha, 256 if previous else 1)

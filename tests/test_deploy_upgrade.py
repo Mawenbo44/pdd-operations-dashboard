@@ -62,6 +62,15 @@ class Upgrade(unittest.TestCase):
             self.assert_files(self.before)
             self.assertEqual(saved, self.backup.read_bytes())
 
+    def test_matching_fast_downloaders_survive_upgrade_and_restore(self):
+        for path in (u.APP/'source.py', u.AUTH/'source.py'):
+            self.before[path] = self.new[path]
+            u.pages.write(path, self.before[path], 0o644)
+        u.upgrade()
+        self.assert_files(self.new)
+        u.upgrade(True)
+        self.assert_files(self.before)
+
     def test_drift_corrupt_backup_and_pending_publication_fail_closed(self):
         u.STATE.write_text(json.dumps(dict(pending='a'*40)))
         with self.assertRaisesRegex(RuntimeError, '未完成'):

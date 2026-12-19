@@ -6,7 +6,9 @@ Uses the operator's existing git and gh logins. No server credentials required.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import re
 import subprocess
 import time
@@ -17,6 +19,7 @@ from deploy.auto import source
 from deploy.auto.health import MAX_BYTES
 from deploy.auto.source import MANUAL, REMOTE, REPO, WORKFLOW
 from deploy.auto.worker import REQUIRED
+from deploy.ci import delivery
 from deploy.pages_release import fetch as pages
 
 PAGE_TEMPLATES = {'deploy/pages/login.html', 'deploy/pages/team.html'}
@@ -170,7 +173,10 @@ def merge_pr(branch, sha, base, title, body):
     return result['sha']
 
 
-def publish(title=None, body=None, *, via_pr=False):
+def publish(title=None, body=None, *, via_pr=False, deliver_with=None):
+    if deliver_with and (via_pr or not Path(deliver_with).is_absolute()
+                         or not Path(deliver_with).is_file() or not os.access(deliver_with, os.X_OK)):
+        raise RuntimeError('加速传输仅支持直接推送，需指定受信的 SSH 连接程序绝对路径')
     if not via_pr and (title is not None or body is not None):
         raise RuntimeError('--title 和 --body 仅用于 --pr 模式')
     start = time.monotonic()
@@ -187,13 +193,28 @@ def publish(title=None, body=None, *, via_pr=False):
         # non-fast-forward or concurrent ref update. Never force or retry it.
         git('push', 'origin', f'{sha}:refs/heads/main')
         print('已推送 main，正在确认发布版本', sha, flush=True)
-    watch_main(sha)
+    if deliver_with and base != sha:
+        # Transfer only after a successful public push. The host will check
+        # the revision and receipt independently before using any objects.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            transfer = pool.submit(delivery.send, deliver_with, base, sha)
+            watch_main(sha)
+            try:
+                size = transfer.result()
+            except (OSError, ValueError, subprocess.SubprocessError, source.ReleaseError) as exc:
+                print('增量传输未完成，服务器将使用原下载流程', type(exc).__name__, flush=True)
+            else:
+                print('已传输公开 Git 增量', size, '字节', flush=True)
+    else:
+        watch_main(sha)
     print(f'本次 GitHub 发布耗时 {time.monotonic() - start:.1f} 秒，不含服务器部署。')
 
 
 if __name__ == '__main__':
+    os.environ.pop('PDD_SUDO_PASSWORD', None)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--deliver-with', metavar='SSH', help='推送成功后通过受信 SSH 程序传输公开 Git 增量')
     mode.add_argument('--pr', action='store_true', help='通过 PR 完整回归后合并，默认直接快进 main')
     mode.add_argument('--watch-main', metavar='SHA', help='仅核对主线提交，不推送或合并')
     parser.add_argument('--title', help='仅用于 --pr 创建合并请求时的标题')
@@ -205,6 +226,6 @@ if __name__ == '__main__':
         if args.watch_main is not None:
             watch_main(args.watch_main)
         else:
-            publish(args.title, args.body, via_pr=args.pr)
+            publish(args.title, args.body, via_pr=args.pr, deliver_with=args.deliver_with)
     except (RuntimeError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from None

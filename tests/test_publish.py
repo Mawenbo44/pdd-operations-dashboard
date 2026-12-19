@@ -1,6 +1,7 @@
 """Offline release checks against synthetic GitHub responses."""
 
 import subprocess
+import sys
 import unittest
 from unittest.mock import call, patch
 
@@ -14,6 +15,20 @@ BRANCH, SHA, BASE = 'release/example', 'ab' * 20, 'cd' * 20
 
 
 class PublishChecks(unittest.TestCase):
+    def test_delivery_does_not_forward_operator_environment(self):
+        with (
+            patch.object(publish.delivery, 'packet', return_value=b'public pack'),
+            patch.object(subprocess, 'run') as send,
+        ):
+            self.assertEqual(publish.delivery.send('/trusted/ssh', BASE, SHA), 11)
+        send.assert_called_once()
+        call_args = send.call_args
+        self.assertEqual(call_args.args[0][0], '/trusted/ssh')
+        self.assertEqual(call_args.kwargs['env'], {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+        self.assertEqual(call_args.kwargs['input'], b'public pack')
+        self.assertTrue(call_args.kwargs['check'])
+        self.assertLessEqual(call_args.kwargs['timeout'], 30)
+
     def test_page_templates_are_exact_paths(self):
         pages = ['deploy/pages/login.html', 'deploy/pages/team.html']
         for path in pages:
@@ -154,6 +169,38 @@ class ReleaseCommand(unittest.TestCase):
         self.assertIn(call('diff', '--check', BASE, SHA), self.git.call_args_list)
         self.api.assert_not_called()
         self.watch.assert_called_once_with(SHA)
+
+    def test_upload_starts_only_after_push_and_cannot_replace_a_receipt(self):
+        def send(ssh, base, sha):
+            self.assertEqual(self.pushes(), [('push', 'origin', f'{SHA}:refs/heads/main')])
+            self.assertEqual((ssh, base, sha), (sys.executable, BASE, SHA))
+            return 55
+        with patch.object(publish.delivery, 'send', side_effect=send) as offer:
+            self.watch.side_effect = RuntimeError('receipt refused')
+            with self.assertRaisesRegex(RuntimeError, 'receipt refused'):
+                publish.publish(deliver_with=sys.executable)
+            offer.assert_called_once()
+
+    def test_no_upload_before_a_successful_push(self):
+        with patch.object(publish.delivery, 'send') as offer:
+            self.commands['push', 'origin', f'{SHA}:refs/heads/main'] = subprocess.CalledProcessError(1, 'git')
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish.publish(deliver_with=sys.executable)
+            offer.assert_not_called()
+            self.watch.assert_not_called()
+
+    def test_transport_failure_still_checks_the_same_public_receipt(self):
+        with patch.object(publish.delivery, 'send', side_effect=subprocess.TimeoutExpired('ssh', 30)):
+            publish.publish(deliver_with=sys.executable)
+        self.watch.assert_called_once_with(SHA)
+        self.assertEqual(len(self.pushes()), 1)
+
+    def test_invalid_delivery_mode_does_not_push(self):
+        with self.assertRaises(RuntimeError):
+            publish.publish(deliver_with='./ssh')
+        with self.assertRaises(RuntimeError):
+            publish.publish(deliver_with=sys.executable, via_pr=True)
+        self.assertFalse(self.pushes())
 
     def test_bad_target_tree_stops_before_publication(self):
         self.tree.side_effect = RuntimeError('bad target')
