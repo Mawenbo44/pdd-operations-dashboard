@@ -3,6 +3,37 @@
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
  let mode='auto',scope=null,previous='',context,limit=0,turn=0,caps=null;
  const labels={standard:'常规',deep:'深度'};
+ const grants=$('askAccess'),providers=[...grants.querySelectorAll('[type=checkbox]')];
+ function showAccess(keepInputs=false){
+  const a=caps?.access;
+  grants.hidden=!a||state.role!=='owner';
+  if(grants.hidden){grants.open=false;return}
+  grants.querySelector('summary').textContent='工作空间模型授权 · '+(a.monthlyLimit?
+   '本月已用 '+a.used+'/'+a.monthlyLimit+' 次':'仅本地');
+  if(keepInputs)return;
+  for(const box of providers)box.checked=a.providers.includes(box.value);
+  $('askCap').value=a.monthlyLimit||'';
+  $('askAccessNote').textContent=''
+ }
+ async function changeAccess(local){
+  const a=caps?.access,current=scope,note=$('askAccessNote');
+  if(!a||state.role!=='owner'||!current||!checkScope()||$('askApply').disabled)return;
+  const names=local?[]:providers.filter(box=>box.checked).map(box=>box.value);
+  const cap=local?0:Number($('askCap').value);
+  if(!local&&(!names.length||!Number.isSafeInteger(cap)||cap<1||cap>1000000||
+     !/^\d+$/.test($('askCap').value))){note.textContent='请选择服务商并填写 1 到 1000000 之间的整数上限。';return}
+  $('askApply').disabled=$('askLocal').disabled=true;
+  try{
+   const result=await request('/desk/v1/assistant',{action:'access',providers:names,monthlyLimit:cap,revision:a.revision});
+   if(current!==scope)return;
+   caps=result;status();showAccess();
+   note.textContent=local?'已停用，后续提问只使用本地分析。':'授权已保存。'
+  }catch{if(current===scope)note.textContent='授权未保存，请重新打开助手核对设置。'}
+  finally{$('askApply').disabled=$('askLocal').disabled=false}
+ }
+ $('askApply').onclick=()=>changeAccess(false);
+ $('askLocal').onclick=()=>changeAccess(true);
+ $('askCap').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();changeAccess(false)}};
  // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
  const viewport=window.visualViewport;
  const touch=window.matchMedia('(pointer: coarse)');
@@ -85,10 +116,10 @@
   const account=document.createElement('span');
   account.textContent=account.title=sel.length===1?sel[0].label:sel.length+' 家店铺';
   $('askScope').replaceChildren(account,' · '+scope.from+(scope.from===scope.to?'':' 至 '+scope.to));
-  pane.showModal();fitPanel();if(!touch.matches)input.focus();caps=null;status();
+  pane.showModal();fitPanel();if(!touch.matches)input.focus();caps=null;status();showAccess();
   try{
    const result=await request('/desk/v1/assistant');
-   if(current===scope){caps=result;status()}
+   if(current===scope){caps=result;status();showAccess()}
   }catch{if(current===scope)$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
  };
  $('askClose').onclick=()=>pane.close();
@@ -105,7 +136,7 @@
  $('askForm').onsubmit=async e=>{
   e.preventDefault();
   const q=input.value.trim();
-  if(!q||send.disabled||!pane.open||!scope||!checkScope())return;
+  if(!q||send.disabled||$('askApply').disabled||!pane.open||!scope||!checkScope())return;
   if(touch.matches)input.blur();
   const key=++turn;
   if(!limit||limit>=12){turns.replaceChildren();limit=0}
@@ -118,6 +149,11 @@
   try{
    const res=await request('/desk/v1/assistant',{shops:ids,from,to,question:q,mode,previous,context});
    if(key!==turn||!checkScope())return;
+   if(res.modelStatus&&(!caps?.access||!res.modelStatus.access||
+       res.modelStatus.access.revision>=caps.access.revision)){
+    const same=caps?.access?.revision===res.modelStatus.access?.revision;
+    caps=res.modelStatus;status();showAccess(same)
+   }
    previous=q;context=res.context;
    const source=res.provider==='local'?'本地分析':res.model;
    const depth=res.mode==='deep'?(res.provider==='local'?'深度请求':'深度思考'):'常规';

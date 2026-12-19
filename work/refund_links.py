@@ -305,9 +305,11 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
     tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
     if not {'order_recheck','payment_orders','parts'} <= tables:
         return {}
-    blocked={r['sn'] for r in bills if r['kind'] in ('退款','交易收入','优惠券结算') or r['detail']=='退款退优惠券'}
-    blocked.update(sn for _,sn,_,kind,detail,_ in (cached or {}).values()
-                   if kind in ('退款','交易收入','优惠券结算') or detail=='退款退优惠券')
+    from cash_rules import order_posting
+    blocked={r['sn'] for r in bills if order_posting(r['amount'] if 'amount' in r.keys() else None,
+             r['kind'],r['detail'],r['description'] if 'description' in r.keys() else None)}
+    blocked.update(sn for _,sn,value,kind,detail,text in (cached or {}).values()
+                   if order_posting(value,kind,detail,text))
     successful=defaultdict(list)
     for r in cases:
         if r['status']=='退款成功':successful[r['sn']].append(r)

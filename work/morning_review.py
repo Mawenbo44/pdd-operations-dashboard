@@ -74,9 +74,11 @@ def repair_prior(folder,cdp,mid,today):
     # A platform response can contain an entire month. Do not rewrite the
     # other closed days, even when a verified day falls inside that month.
     with closing(detail_store.connect(path)) as db:
-        while pending:
-            end=max(pending)
-            window={d for d in pending if (end-d).days<28}
+        untried=pending.copy()
+        returned=set()
+        while untried:
+            end=max(untried)
+            window={d for d in untried if (end-d).days<28}
             resolve_mall_id(cdp,[],mid)
             data=post(cdp,'新店铺',DAILY_PATH,dict(queryType=2,queryDate=str(end+dt.timedelta(days=1))),
                       lambda r:isinstance(r,dict) and isinstance(r.get('dayList'),list),mid=mid)
@@ -87,8 +89,16 @@ def repair_prior(folder,cdp,mid,today):
                     rows.append(row)
             resolve_mall_id(cdp,[],mid)
             detail_store.save_daily(db,mid,rows)
-            pending-=window
-        if gaps(db):raise ValueError('历史日报未能全部核实，保留有效凭据')
+            returned.update(dt.date.fromisoformat(row['stateDate']) for row in rows)
+            # One attempt per window. Only the final ledger read proves coverage.
+            untried-=window
+        remaining=gaps(db)
+    with closing(ledger.connect(folder)) as db,db:
+        db.execute("delete from source_days where mid=? and source='trade_retry'",(mid,))
+        db.executemany("insert into source_days values(?,'trade_retry',?,?,null,null,?)",
+            [(mid,str(d),'incomplete' if d in returned else 'missing',ledger.stamp()) for d in sorted(remaining)])
+    if remaining:
+        raise ledger.IncompleteCoverage(f'历史日报缺行 {len(remaining-returned)} 天，字段未核实 {len(remaining&returned)} 天，保留有效凭据。')
 
 
 def run():
@@ -138,6 +148,9 @@ def run():
                 result=traffic.collect(folder,cdp,mid,retry=True,only_shop=not goods)
                 if result=='waiting':
                     ledger.mark(folder,mid,'traffic','waiting','昨日已有支付，访客数仍为零，等待平台更新。')
+                elif isinstance(result,dict) and result.get('remaining'):
+                    failed=True
+                    ledger.mark(folder,mid,'traffic','partial',f"店铺流量尚有 {result['remaining']} 天待补。")
                 else:ledger.mark(folder,mid,'traffic','ok','')
             except Exception:
                 ledger.mark(folder,mid,'traffic','error','流量尚未核实，等待下次复查。')

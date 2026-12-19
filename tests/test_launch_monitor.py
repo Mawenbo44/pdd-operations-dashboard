@@ -157,6 +157,21 @@ class Watch(unittest.TestCase):
         self.assertEqual(other.clicked,[])
         self.assertFalse(other.url)
 
+    def test_expired_or_removed_grant_does_not_look_like_live_authorization(self):
+        self.shop()
+        self.authorize()
+        self.assertEqual(self.collect(FakePage())['state'],'ok')
+        with patch.object(monitor,'_session',side_effect=AssertionError()):
+            active=monitor.status(self.path,41)
+            self.assertEqual(active['authorization'],'active')
+            self.assertIn('到期',active['message'])
+            for change in (dict(expiresAt=1),dict(workspace='other'),dict(enabled=False)):
+                self.authorize(**change)
+                state=monitor.status(self.path,41)
+                self.assertNotEqual(state['authorization'],'active')
+                self.assertIn('已停止',state['message'])
+                self.assertEqual((state['state'],state['checked']),('ok',active['checked']))
+
     def test_no_click_without_independent_entry(self):
         self.shop()
         self.authorize()

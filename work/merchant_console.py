@@ -284,7 +284,7 @@ def promotion_breakdown(db,mid,first,last):
     return result
 
 
-def ad_tables(folder,mid,report,days):
+def ad_tables(folder,mid,report,days,*,today=None):
     from promotion_goods import valid_days
     lines=[]
     verified={}
@@ -310,8 +310,10 @@ def ad_tables(folder,mid,report,days):
                               row['settledorders'],row['campaign'],row['removed'] or None])
     report['coverage']['ad_products']=sum(report['first']<=d<report['last'] for d in verified)
     report['stamps']['ad_products']=max((v['checked'] for v in verified.values()),default=None)
-    report['coverage']['ad_performance']=len(performance)
-    report['stamps']['ad_performance']=max((v['checked'] for v in performance.values()),default=None)
+    today=today or str(dt.datetime.now(TZ).date())
+    closed=[v['checked'] for d,v in performance.items() if d<today]
+    report['coverage']['ad_performance']=len(closed)
+    report['stamps']['ad_performance']=max(closed,default=None)
     grouped=defaultdict(list)
     for line in lines:grouped[line[0]].append(line)
     for item in days:
@@ -559,7 +561,7 @@ def build(folder,mid,label):
     disputed.update(report['disputedOrders'])
     offsets=confirmed_offsets(days,inc,tables['returns']['rows'],disputed)
     missing_refunds=refund_views(days,tables,offsets=offsets)
-    tables['adproducts']=ad_tables(folder,mid,report,days)
+    tables['adproducts']=ad_tables(folder,mid,report,days,today=report['last'])
     ad_split={day['day']:[day.get('marketingSpend'),day.get('settlementCoupons')] for day in days}
     tables['ads']['fields'].extend(['总营销花费¥','其中结算券花费¥'])
     for line in tables['ads']['rows']:
@@ -567,6 +569,7 @@ def build(folder,mid,label):
     for day,entry in zip(days,daily,strict=True):
         reconciliation_rules.certify(day,report['last'])
         audit_book.compare(day)
+        operations_status.guard_closed_profit(day,report['last'])
         if day['accounting']['replay']=='conflict':
             note=day['profitPendingReason']
             entry[1]=day['audit']=note if entry[1]=='核心核验通过' else entry[1]+'；'+note
@@ -893,8 +896,7 @@ def _summary_view(info,snapshot):
     # the raw value must never mistake an unconfirmed closed day for profit.
     view=dict(info,snapshot=snapshot)
     if 'days' in info:
-        view['days']=[dict(row,profit=None) if row.get('profitConfirmed') is False
-                      and row.get('day')!=info.get('today') else row for row in info['days']]
+        view['days']=[reconciliation_rules.display_day(row,info.get('today')) for row in info['days']]
     return view
 
 

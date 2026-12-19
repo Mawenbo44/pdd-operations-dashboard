@@ -175,6 +175,23 @@ class OrderChecks(unittest.TestCase):
                                            '平台补贴净额¥','售后编号')], [A, 2, 900, 900, 100, 100, 'p / q'])
         self.assertEqual(set(row['对账编号'].split(' / ')), {'a-paid','a-voucher','d1','d2','v','s'})
 
+    def test_missing_raw_refund_coupon_cannot_prove_its_own_debit(self):
+        self.sale()
+        self.pay()
+        self.claim(voucher=None,returned=100)
+        self.settle()
+        self.coupon()
+        row=self.read()['a']
+        self.assertEqual((row['核验状态'],row['应退券¥'],row['退券扣账¥'],row['退券差额¥']),
+                         ('待核',None,100,None))
+        self.assertIn('退券原值',row['差异原因'])
+        self.claims[0][17]=0
+        self.claims[0][14]='同单金额一致，另扣退券'
+        row=self.read()['a']
+        self.assertEqual((row['核验状态'],row['应退券¥'],row['退券差额¥']),('已核对',100,0))
+        self.claims[0][5]=1000
+        self.assertIsNone(self.read()['a']['退券差额¥'])
+
     def test_matched_order_coupon_is_counted_once_without_allocating_to_claims(self):
         self.sale()
         self.pay()

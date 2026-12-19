@@ -76,6 +76,7 @@ def run(*, discounts_only=False, repair=False, daily=False):
         return 1
     failed=False
     denied=False
+    waiting=False
     try:
         if mid!=int(actual):
             ledger.mark(folder,mid,'login','error','登录店铺与绑定信息不一致，请在店铺管理中重新登录。')
@@ -116,8 +117,23 @@ def run(*, discounts_only=False, repair=False, daily=False):
                 status=collect()
                 if source=='bills' and status=='deferred':continue
                 if status=='waiting' and source in ('trade_display','traffic'):
+                    waiting=True
                     ledger.mark(folder,mid,source,'waiting','昨日'+label+'待发布，保留已有数据。')
-                else:ledger.mark(folder,mid,source,'ok','')
+                elif isinstance(status,dict) and source in ('ad_report','traffic','refund_backfill') and status.get('remaining'):
+                    left=status['remaining']
+                    if source=='ad_report':
+                        note=f"推广报表尚有 {left} 天待补，消耗或修订 {status['spend']} 天，仅效果 {status['performance']} 天。"
+                    elif source=='traffic':note=f'店铺流量尚有 {left} 天待补。'
+                    else:note=f'跨期售后尚有 {left} 笔待查。'
+                    ledger.mark(folder,mid,source,'partial',note+'保留已采结果，下轮继续。')
+                    failed=True
+                else:
+                    if source=='traffic' and isinstance(status,dict) and status.get('productPending'):
+                        waiting=True  # product_traffic has its own marker, independent of shop UV.
+                    ledger.mark(folder,mid,source,'ok','')
+            except ledger.IncompleteCoverage as gap:
+                failed=True
+                ledger.mark(folder,mid,source,'partial',str(gap))
             except ledger.CashDenied:
                 denied=True  # Preserve initial timestamp for the cooldown.
             except archived_orders.ExportCooling as wait:
@@ -147,7 +163,8 @@ def run(*, discounts_only=False, repair=False, daily=False):
     finally:
         cdp.close()
     if failed:return 1
-    return ledger.CASH_ONLY_EXIT if denied else 0
+    if denied:return ledger.CASH_ONLY_EXIT
+    return 3 if waiting else 0
 
 
 if __name__=='__main__':

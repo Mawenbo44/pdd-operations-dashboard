@@ -238,7 +238,7 @@ class OperatingTests(unittest.TestCase):
         with patch.object(dec,'dashboard',return_value=report), \
                 patch.object(ai,'capabilities',return_value={'standard':True}), \
                 patch.object(ai,'call_provider',return_value='先核对同层转化[1]。') as api:
-            result=ai.respond(self.folder,'peer-synthetic',body,None)
+            result=ai.respond(self.folder,'peer-synthetic',body,None,authorize=lambda *_:True)
             self.assertEqual(result['provider'],'deepseek')
             self.assertEqual([s['detailScene'] for s in result['sources'][:2]],[26,27])
             sent=str(api.call_args)
@@ -247,7 +247,7 @@ class OperatingTests(unittest.TestCase):
             self.assertIn('¥12.90',sent)
             self.assertNotRegex(sent,'标题不能发|关键词不能外发|旧的匹配条件|旧的证据来源|样例店铺')
             shop.update(focus='10斤',focusedCount=0,focusedSkus=0)
-            answer=ai.respond(self.folder,'peer-synthetic',dict(body,question='10斤同款价格？'),None)
+            answer=ai.respond(self.folder,'peer-synthetic',dict(body,question='10斤同款价格？'),None,authorize=lambda *_:True)
             self.assertEqual(answer['provider'],'local')
             self.assertIn('无法确认与指定规格相同',answer['answer'])
             self.assertIn('展示价',answer['answer'])
@@ -303,13 +303,13 @@ class OperatingTests(unittest.TestCase):
         body=dict(shops=[shop['id']],question='样例店铺的成交情况？',mode='standard')
         with patch.object(dec,'dashboard',return_value=report),patch.object(ai,'capabilities',return_value={'standard':True}):
             with patch.object(ai,'call_provider',side_effect=['查证|规格排名','先看最高实收规格']) as api:
-                result=ai.respond(self.folder,'scope',body,None)
+                result=ai.respond(self.folder,'scope',body,None,authorize=lambda *_:True)
                 self.assertEqual(result['provider'],'deepseek')
                 self.assertEqual(api.call_count,2)
                 self.assertNotIn('样例店铺',str(api.call_args_list))
                 self.assertIn('追加证据',str(api.call_args_list[-1]))
             with patch.object(ai,'call_provider',return_value='查证|无此工具') as api:
-                self.assertEqual(ai.respond(self.folder,'scope',body,None)['provider'],'local')
+                self.assertEqual(ai.respond(self.folder,'scope',body,None,authorize=lambda *_:True)['provider'],'local')
                 self.assertEqual(api.call_count,1)
 
     def test_public_reference_keeps_last_valid_copy(self):

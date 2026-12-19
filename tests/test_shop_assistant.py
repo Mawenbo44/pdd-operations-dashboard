@@ -21,7 +21,15 @@ class ShopAssistant(TestCase):
         self.addCleanup(ctx.stop)
 
     def ask(self,q,mode='auto',**kw):
-        return ai.respond(Path('.'),'example',dict(shops=[self.shop],question=q,mode=mode,**kw),None)
+        return ai.respond(Path('.'),'example',dict(shops=[self.shop],question=q,mode=mode,**kw),None,
+                          authorize=lambda *_:True)
+
+    def test_no_grant_means_local_even_with_a_configured_provider(self):
+        os.environ['DEEPSEEK_API_KEY']='synthetic'
+        with patch.object(ai,'call_provider',return_value='不应调用') as provider:
+            result=ai.respond(Path('.'),'example',dict(shops=[self.shop],question='昨天利润',mode='standard'),None)
+        provider.assert_not_called()
+        self.assertEqual(result['provider'],'local')
 
     def test_missing_configuration_local_only(self):
         with patch.object(ai,'call_provider',side_effect=AssertionError):
@@ -89,7 +97,7 @@ class ShopAssistant(TestCase):
         self.read.return_value=report
         def ask(q,prev=''):
             body=dict(shops=[ok['id'],missing['id']],question=q,previous=prev)
-            return ai.respond(Path('.'),'test',body,None)
+            return ai.respond(Path('.'),'test',body,None,authorize=lambda *_:True)
         with patch.object(ai,'call_provider',side_effect=AssertionError('不得向模型发送其他店铺数据')):
             for q,prev in [('北方店旗舰店昨天利润多少',''),
                            ('那退款呢？','北方店旗舰店昨天利润多少'),
@@ -203,6 +211,31 @@ class ShopAssistant(TestCase):
             self.assertNotIn('partial',result['answer'])
             self.assertEqual(connect.call_count,1)
             self.assertEqual(connect.call_args.args[0],'api.deepseek.com')
+
+    def test_granted_route_cannot_switch_provider_before_dispatch(self):
+        os.environ.update(OPENAI_API_KEY='test',DEEPSEEK_API_KEY='test')
+        def reserve(provider,model):
+            self.assertEqual((provider,model),ai.MODELS['deep'][:2])
+            os.environ['PDD_DEEP_PROVIDER']='deepseek'
+            return True
+        with patch.object(ai.http.client,'HTTPSConnection') as connect:
+            result=ai.respond(Path('.'),self.id(),dict(shops=[self.shop],question='为什么利润下降',mode='deep'),
+                              None,authorize=reserve)
+            connect.assert_not_called()
+            self.assertEqual(result['provider'],'local')
+
+    def test_an_unapproved_backup_cannot_use_the_initial_grant(self):
+        os.environ.update(OPENAI_API_KEY='test',DEEPSEEK_API_KEY='test',PDD_DEEP_ON_CONNECT_ERROR='deepseek')
+        tried=[]
+        def reserve(provider,model):
+            tried.append(provider)
+            return provider=='openai'
+        with patch.object(ai,'call_provider',side_effect=ai.BeforeRequestError()) as provider:
+            result=ai.respond(Path('.'),self.id(),dict(shops=[self.shop],question='为什么利润下降',mode='deep'),
+                              None,authorize=reserve)
+        self.assertEqual(tried,['openai','deepseek'])
+        self.assertEqual(provider.call_count,1)
+        self.assertEqual(result['provider'],'local')
 
     def test_preconnect_outage_only_when_explicitly_authorized(self):
         from unittest.mock import MagicMock

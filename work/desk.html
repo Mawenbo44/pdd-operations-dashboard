@@ -75,6 +75,18 @@
 <form id="askForm">
 <div id="askOptions"><button type="button" data-mode="auto" aria-pressed="true">自动</button><button type="button" data-mode="standard" aria-pressed="false">常规 · DeepSeek</button><button type="button" data-mode="deep" aria-pressed="false">深度</button></div>
 <div id="askStatus"></div>
+<details id="askAccess" hidden>
+<summary>工作空间模型授权</summary>
+<p>允许本工作空间的店主和运营向所选服务商提交问题及相关经营摘要。只读成员始终使用本地分析。</p>
+<div class="ask-grants">
+<label><input type="checkbox" value="deepseek">DeepSeek</label>
+<label><input type="checkbox" value="openai">OpenAI</label>
+<label>每月请求上限 <input id="askCap" inputmode="numeric" maxlength="7" autocomplete="off"></label>
+</div>
+<p>每月按北京时间重置。每次尝试单独计数，含追加查询和备用线路。费用以服务商账单为准。</p>
+<div class="ask-grants"><button type="button" id="askApply">保存授权</button><button type="button" id="askLocal">停用外部模型</button></div>
+<p id="askAccessNote" role="status"></p>
+</details>
 <div class="ask-input"><textarea id="askQuestion" maxlength="500" rows="3" required placeholder="询问经营数据、变化原因或下一步…" aria-label="经营问题"></textarea><button id="askSend" type="submit" class="primary">发送</button></div>
 <small>仅供经营参考，不会改账或调整投放。请勿输入个人资料或密钥。</small></form></dialog>
 <noscript>请在浏览器中开启 JavaScript 以查看经营数据。</noscript>

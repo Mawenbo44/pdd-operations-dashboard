@@ -57,6 +57,26 @@ class StoreIntegrity(unittest.TestCase):
     def backup(self):
         return shop_backup.create(self.snapshots,base=self.base)
 
+    def test_snapshot_copy_holds_shop_lock_but_both_integrity_checks_release_it(self):
+        original=sqlite3.connect
+        checks=[]
+        def observe(sql):
+            if sql.lower().strip()=='pragma integrity_check':
+                try:
+                    with accounts.account_operation(self.store):checks.append(True)
+                except ValueError:checks.append(False)
+        def connect(*args,**kwargs):
+            db=original(*args,**kwargs)
+            db.set_trace_callback(observe)
+            return db
+        copy=shop_backup.db_copy
+        def locked(*args):
+            with self.assertRaises(ValueError),accounts.account_operation(self.store):self.fail('快照未经锁保护')
+            copy(*args)
+        with patch.object(sqlite3,'connect',side_effect=connect),patch.object(shop_backup,'db_copy',side_effect=locked):
+            self.assertTrue(self.backup()['verified'])
+        self.assertEqual(checks,[True]*6)
+
     def test_first_sync_start_failure_keeps_backup_valid_and_no_fake_coverage(self):
         # Only the snapshot created by the initial login exists.
         (self.store/'collection.db').unlink()
@@ -229,8 +249,9 @@ class StoreIntegrity(unittest.TestCase):
         rows=[accounts.get(self.key),dict(id='b'*32,status='retry',mall='6',label='待重登'),
               dict(id='c'*32,status='retry',mall=None,label='首次扫码')]
         for amount in (7900,0):
-            info=dict(selected={day:dict(profit=amount,estimated=False,gaps=[])},incremental=dict(stamp=''))
-            with patch.object(profit_store,'data',return_value=info):
+            info=dict(days=[dict(day=day,profit=amount,profitConfirmed=True,estimated=False,gaps=[])],
+                      today='2026-01-02',stamp='')
+            with patch.object(native_web.merchant_console,'fetch',return_value=info):
                 result=native_web.overview(day,rows)
                 self.assertEqual(result['coverage'],dict(expected=2,available=1,complete=False))
                 self.assertEqual(len(result['shops']),2)

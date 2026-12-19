@@ -8,7 +8,7 @@ import datetime as dt
 import json
 
 from business_ledger import TZ, verified_days, bill_conflicts
-from cash_rules import classify, RECEIPT, PRINCIPAL, COUPON_IN
+from cash_rules import classify, RECEIPT, PRINCIPAL, COUPON_IN, order_posting
 from marketing_subsidies import identifier
 from source_identity import observed_stamp
 
@@ -47,11 +47,11 @@ def pairs(db,mid,bills,cache,day,now,wanted):
     if ({r['bid'] for r in bills if r['day']==day}!={k for k,v in live.items() if v[0]==day}
             or day in bill_conflicts(bills,live,{day})):return {}
     groups=defaultdict(list)
-    invalid={sn for d,sn,_,kind,detail,_ in live.values() if sn in wanted and d!=day
-             and (kind in ('退款','交易收入','优惠券结算') or detail=='退款退优惠券')}
+    invalid={sn for d,sn,value,kind,detail,text in live.values() if sn in wanted and d!=day
+             and order_posting(value,kind,detail,text)}
     for r in bills:
         sn=r['sn']
-        if sn not in wanted or (r['kind'] not in ('退款','交易收入','优惠券结算') and r['detail']!='退款退优惠券'):
+        if sn not in wanted or not order_posting(r['amount'],r['kind'],r['detail'],r['description']):
             continue
         bid=r['bid']
         values=[r[k] for k in ('day','sn','amount','kind','detail','description')]

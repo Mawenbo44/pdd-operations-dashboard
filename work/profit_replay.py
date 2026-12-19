@@ -6,11 +6,10 @@ engine's daily totals, cost resolver, cost exemptions or profit calculation.
 This journal can veto publication, never grant coverage or repair a book.
 """
 from collections import Counter, defaultdict
-import json
 
 import aftercare
 import cash_rules
-from cost_book import read_version
+from cost_book import read_version, read_order_cost, read_policy, read_changes, consistent_price, version_day
 import order_bundles
 import return_rules
 import service_expenses
@@ -23,9 +22,16 @@ def _nonnegative(value):
 def _details(db, mid, tables, table, keys):
     if table not in tables:
         return {}
-    decode = read_version if table == 'p_cost_detail' else json.loads
-    return {tuple(key): decode(body) for *key, body in db.execute(
-        f"select {keys},body from mainshop.{table} where mid=?", (mid,))}
+    result = {}
+    for *key, body in db.execute(f"select {keys},body from mainshop.{table} where mid=?", (mid,)):
+        if table == 'p_cost_order':
+            entry = read_order_cost(body)
+        elif table == 'p_cost_policy':
+            entry = read_policy(key, body)
+        else:
+            entry = read_version(body)
+        result[tuple(key)] = entry
+    return result
 
 
 class CostEvidence:
@@ -36,13 +42,23 @@ class CostEvidence:
         self.policies = _details(db, mid, tables, 'p_cost_policy', 'kind,subject,since')
         self.rates = defaultdict(dict)
         for sku, since, base in db.execute('select sku,since,cents from mainshop.p_cost where mid=?', (mid,)):
-            self.rates[sku][since] = rates.get((sku, since), dict(unit=base, fixed=0))
+            rate = rates.get((sku, since), dict(unit=base, fixed=0))
+            self.rates[sku][since] = rate if consistent_price(rate,base) else None
+        for sku, since in rates:
+            self.rates[sku].setdefault(since, None)
         # The current projection must agree with the last applicable change,
         # including undo. Older unversioned rates still use their stored price.
+        self.invalid_history = False
         if 'p_cost_log' in tables:
             latest = {}
             for body, in db.execute('select changes from mainshop.p_cost_log where mid=? order by seq', (mid,)):
-                for key, _, new in json.loads(body):
+                changes = read_changes(body)
+                if changes is None:
+                    # The affected keys are inside the damaged row. Do not guess
+                    # which prices it changed or certify a stale previous price.
+                    self.invalid_history = True
+                    continue
+                for key, _, new in changes:
                     latest[tuple(key)] = new
             for key, new in latest.items():
                 if len(key) == 2:
@@ -53,17 +69,27 @@ class CostEvidence:
                     group = self.orders if len(key) == 1 else self.policies
                     if group.get(key) != new:
                         group[key] = None
+        self.invalid_skus = {sku for sku, versions in self.rates.items()
+                             if any(version_day(d) is None for d in versions)}
+        self.invalid_bundle_date = any(version_day(d) is None for kind,subject,d in self.policies
+                                       if (kind,subject)==('bundleFees','shop'))
 
     def _rate(self, sku, day):
+        if sku in self.invalid_skus:
+            return None
         versions = self.rates.get(sku, {})
         return versions.get(max((d for d in versions if d <= day), default=None))
 
     def _components(self, items, day):
-        since = max((d for kind, subject, d in self.policies
-                     if kind == 'bundleFees' and subject == 'shop' and d <= day), default=None)
-        rule = self.policies.get(('bundleFees', 'shop', since), {'mode': 'strict'})
-        if not rule and len(items) > 1:
-            return None
+        rule = {'mode': 'strict'}
+        if len(items) > 1:
+            if self.invalid_bundle_date:
+                return None
+            since = max((d for kind, subject, d in self.policies
+                         if kind == 'bundleFees' and subject == 'shop' and d <= day), default=None)
+            rule = self.policies.get(('bundleFees', 'shop', since), rule)
+            if not rule:
+                return None
         total = 0
         charges = defaultdict(set)
         for item in items:
@@ -101,7 +127,10 @@ class CostEvidence:
     def amount(self, line, cart, waived):
         sn, sku, day, qty = (line[k] for k in ('sn', 'sku', 'day', 'qty'))
         override = self.orders.get((sn,), {})
-        if override is None:
+        if self.invalid_history or override is None:
+            return None
+        goods = [i['goods_id'] for i in cart['items']] if cart else [line['gid']]
+        if any(self.policies.get(('supplementLink',gid,'all'),{}) is None for gid in goods):
             return None
         if override and ((override.get('sku'), override.get('day'), override.get('qty')) != (sku, day, qty)
                          or override.get('composition') != (order_bundles.identity(cart) if cart else None)):
@@ -244,6 +273,8 @@ def journal(db, mid, folder, dates, parts, carts, cases, links, accrued, stages,
             record['lines'][sn] = amount
             if amount is None:
                 record['invalid'].add('cost')
+                if prices.invalid_history:
+                    record['costError']='成本变更记录损坏，无法确定受影响的成本版本'
             else:
                 record['cost'] += amount
     for record in days.values():
@@ -311,7 +342,8 @@ def compare(row, expected, costs):
                 continue
             if (key in expected['invalid'] or (key == 'cost' and costs != expected['lines'])
                     or any(type(row.get(k)) is not type(expected[k]) or row[k] != expected[k] for k in fields)):
-                errors.append((domain, title + '与明细复算不符'))
+                reason = expected.get('costError') if key=='cost' else None
+                errors.append((domain, reason or title + '与明细复算不符'))
                 row[key] = None
                 if key == 'income':
                     row['available'].update(orders=False, dealEvidence=False)

@@ -80,6 +80,15 @@
 }
 #askOptions button[aria-pressed=true]{background:var(--greenlight);color:var(--green);border-color:#30766f;font-weight:560}
 #askStatus,#askForm small{margin-top:9px}
+#askAccess{margin-top:8px;color:var(--sub);font-size:12px;line-height:1.6}
+#askAccess summary{color:var(--green);cursor:pointer;min-height:24px}
+#askAccess p{margin:6px 0}
+.ask-grants,.ask-grants label{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:var(--ink)}
+.ask-grants label{gap:5px;cursor:pointer}
+.ask-grants input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
+#askCap{width:100px;padding:4px 8px;background:var(--night);border:1px solid #40647d;border-radius:6px;color:inherit;font-size:16px}
+.ask-grants button{font-size:13px;min-height:34px}
+#askApply{color:var(--green)}
 #askForm small{color:var(--mut)}
 .ask-input{
  display:flex;align-items:end;gap:10px;margin-top:13px;padding:12px;

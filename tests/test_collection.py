@@ -366,13 +366,14 @@ class CollectionTests(unittest.TestCase):
                 patch.object(collector,'connect_shop',return_value=(Mock(),1)), \
                 patch.object(collector,'post',side_effect=fake_post) as provider:
             result = collector.collect_one(self.shop,YESTERDAY,DAY,backfill_days=89)
-            self.assertTrue(result['ok'],result)
+            self.assertFalse(result['ok'],result)
+            self.assertFalse(result['sections']['promotion']['ok'])
             self.assertEqual(result['sections']['promotion']['rows'],9)
             self.assertEqual(result['sections']['promotion']['remaining'],81)
             self.assertEqual(provider.call_count,3+2+9)
             for _ in range(12):
                 result = collector.collect_one(self.shop,DAY-dt.timedelta(days=89),DAY,backfill=True)
-                self.assertTrue(result['ok'],result)
+                self.assertEqual(result['ok'],result['sections']['promotion']['remaining']==0,result)
             self.assertEqual(result['sections']['promotion']['remaining'],0)
             self.assertEqual(self.scalar('SELECT COUNT(*) FROM detail_coverage'),180)
             self.assertEqual(provider.call_count,3+2+90)

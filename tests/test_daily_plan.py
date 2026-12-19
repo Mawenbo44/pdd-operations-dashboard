@@ -25,11 +25,11 @@ class DailyPlan(unittest.TestCase):
         self.enterContext(patch.dict(server.state))
         self.enterContext(patch.object(server,'persist'))
 
-    def stages(self,missing,*,blocked=False,pending=None):
+    def stages(self,missing,*,blocked=False,pending=None,stage_name='details'):
         calls=[]
         def stage(args):
             calls.append(args)
-            if pending and args[0]=='details':
+            if pending and args[0]==stage_name:
                 raise subprocess.CalledProcessError(pending,args)
         def due(folder,today,*,respect_interval=True):
             self.assertEqual(today,self.today)
@@ -68,6 +68,13 @@ class DailyPlan(unittest.TestCase):
             self.assertIn(['phase-data','--daily'],calls)
             self.assertFalse(server.state['ok'])
             self.assertEqual(server.state['waiting'],code==3)
+
+    def test_waiting_for_traffic_finishes_report_without_calling_it_success(self):
+        calls=self.stages(False,pending=3,stage_name='phase-data')
+        self.assertEqual(calls[-1],['report'])
+        self.assertFalse(server.state['ok'])
+        self.assertTrue(server.state['waiting'])
+        self.assertIn('流量',server.state['message'])
 
     def test_targeted_daily_response_does_not_rewrite_its_neighbors(self):
         def item(date,cents=0):

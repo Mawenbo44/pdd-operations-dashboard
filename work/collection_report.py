@@ -140,6 +140,10 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         return db.execute(sql,(mid,))
     def rows(table):
         return query('select * from '+table+' where mid=?')
+    def recent(table,field):
+        # Only for display rows previously discarded before lo. The order,
+        # claim and bill evidence below deliberately retains the prior history.
+        return db.execute(f'select * from {table} where mid=? and {field}>=?',(mid,lo))
     result=dict(shop=label,first=lo,last=hi,tables={},warnings=[],paymentProof={})
     def table(key,title,fields):
         result['tables'][key]=dict(title=title,fields=fields.split(),rows=[])
@@ -166,15 +170,12 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     changes=table('changes','订单变化','发现日期 订单号 之前状态 最新状态')
     tables={x[0] for x in db.execute("select name from sqlite_master where type='table'")}
     if 'fund_view' in tables:
-        for r in rows('fund_view'):
-            if r['checked'][:10]>=lo:
-                balance.append([r['checked'][:10],r['checked'][11:19],r['total'],r['available'],r['store_deposit'],r['activity_deposit'],'限制中' if r['limited'] else '未显示限制'])
-        for r in rows('fund_limits'):
-            if r['checked'][:10]>=lo:
-                limits.append([r['checked'][:10],r['checked'][11:19],r['reason'],r['amount'],'金额见平台说明' if r['amount'] is None else '平台明示金额'])
-        for r in rows('deposit_rows'):
-            if r['happened'][:10]>=lo:
-                deposits.append([r['happened'][:10],r['happened'][11:],r['account'],r['kind'],r['amount']])
+        for r in recent('fund_view','checked'):
+            balance.append([r['checked'][:10],r['checked'][11:19],r['total'],r['available'],r['store_deposit'],r['activity_deposit'],'限制中' if r['limited'] else '未显示限制'])
+        for r in recent('fund_limits','checked'):
+            limits.append([r['checked'][:10],r['checked'][11:19],r['reason'],r['amount'],'金额见平台说明' if r['amount'] is None else '平台明示金额'])
+        for r in recent('deposit_rows','happened'):
+            deposits.append([r['happened'][:10],r['happened'][11:],r['account'],r['kind'],r['amount']])
     from cash_review import restriction_changes,subsidies
     empty={(r['checked'][:10],r['checked'][11:19]) for r in rows('fund_limit_checks')
            if r['rows_seen']==0} if 'fund_limit_checks' in tables else set()
@@ -209,8 +210,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     product_spend=Counter()
     for d,v in query('select date,spend_yuan from detail_promotion where mall_id=?'):
         if d in official and yuan(v) is not None:product_spend[d]+=yuan(v)
-    for r in rows('ad_flow'):
-        if r['category'] in ('推广消耗','充值','红包发放') or r['day']<lo:continue
+    for r in recent('ad_flow','day'):
+        if r['category'] in ('推广消耗','充值','红包发放'):continue
         adjustments.append([r['day'],r['happened'][11:],r['category'],r['fund'],r['amount'],r['summary']])
     parts=defaultdict(list)
     missing=defaultdict(list)
@@ -504,8 +505,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             row[5:9]=[None]*4
             row[-1]=issue
     result['tables']['subsidies']=dict(title='优惠对账',**subsidy_table)
-    for r in rows('changes'):
-        if r['checked'][:10]>=lo:changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
+    for r in recent('changes','checked'):
+        changes.append([r['checked'][:10],r['sn'],r['previous'],r['current']])
     history=defaultdict(list)
     hints=defaultdict(set)
     originals=defaultdict(list)
@@ -669,9 +670,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     product_flow=defaultdict(list)
     from traffic import verified_shop_flow,unpublished_products
     good_traffic=set(verified_shop_flow(db,mid,lo,hi))
-    for r in query("select * from traffic where mid=?"):
+    for r in db.execute("select * from traffic where mid=? and day between ? and ?",(mid,lo,hi)):
         d,gid=r['day'],r['gid']
-        if not lo<=d<=hi:continue
         if not gid:
             if (d not in good_traffic or (d==awaiting and r['uv']==0)
                     or None in (r['uv'],r['pv']) or not 0<=r['uv']<=r['pv']):

@@ -9,6 +9,18 @@ import merchant_archive as exporter
 
 
 class MerchantArchive(unittest.TestCase):
+    def test_no_unverified_amount_in_daily_profit_column(self):
+        rows=[dict(day='2026-03-01',profit=301,gaps=[],estimated=False),
+              dict(day='2026-03-02',profit=0,profitConfirmed=True,gaps=[],estimated=False),
+              dict(day='2026-03-03',profit=303,profitConfirmed=False,gaps=[],estimated=False),
+              dict(day='2026-03-04',profit=304,profitConfirmed=False,gaps=[],estimated=True)]
+        report=dict(first=rows[0]['day'],today=rows[-1]['day'],label='测试',days=rows)
+        tables={key:dict(fields=['日期'],rows=[]) for key,_ in exporter.SHEETS}
+        with zipfile.ZipFile(io.BytesIO(exporter.package(report,tables))) as archive:
+            data=list(csv.reader(io.StringIO(archive.read('01 经营日报.csv').decode('utf-8-sig'))))
+        self.assertEqual([line[exporter.KEYS.index('profit')] for line in data[1:]],['','0.00','','3.04'])
+        self.assertEqual(rows[0]['profit'],301)
+
     def test_refund_and_subsidy_sheets_follow_legacy_reports_and_share_date_scope(self):
         first,last='2026-11-01','2026-11-02'
         report=dict(first=first,today=last,label='示例',days=[],

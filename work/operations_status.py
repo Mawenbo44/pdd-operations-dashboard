@@ -8,6 +8,25 @@ import sqlite3
 from business_ledger import TZ,connect,CASH_COOLDOWN,BILL_EXPORT_INTERVAL,next_request
 
 
+def guard_closed_profit(row,today):
+    """Withhold a contradictory release on this date before building any totals."""
+    if row['day']==today:return
+    audit=row['accounting']
+    state=audit.get('replay')
+    verified=state=='verified'
+    if (state in ('verified','beforeCost','incomplete','conflict') and row.get('profitConfirmed') is verified
+            and audit.get('state')==('verified' if verified else 'blocked')
+            and (not verified or (type(row.get('profit')) is int and not row.get('gaps')
+                                   and not row.get('estimated') and not row.get('incomeEstimated')))
+            and (state!='conflict' or row.get('profitPendingReason'))):return
+    reason='经营利润与复算状态不符'
+    audit.pop('reference',None)
+    audit.update(state='blocked',replay='conflict')
+    audit['stops'].append(dict(domain='profit',kind='conflict',reason=reason))
+    row['gaps'].append(reason)
+    row.update(profit=None,beforeCost=None,profitConfirmed=False,profitPendingReason='、'.join(row['gaps']))
+
+
 def inspect_period(days, first, today):
     """Read back every date, including days with no orders. Causes can overlap."""
     from business_ledger import dates
@@ -44,6 +63,10 @@ def explain_sync(folder,mid,summary,sources,now):
     notes=[]
     if summary.get('needsLogin'):
         notes.append('店铺授权需要检查，请在店铺管理中确认登录。')
+    for key in ('refund_days','trade_days','refund_backfill','traffic','ad_report'):
+        source=sources.get(key)
+        if source and source['status']=='partial' and source['msg']:
+            notes.append(source['msg'])
     missing_orders=sum(row.get('orderSource')=='交易日报' and (row.get('reportedOrders') or 0)>0
                        for row in summary['days'] if row['day']<summary['today'])
     if missing_orders:
@@ -209,7 +232,7 @@ def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
     expected=len(days)
     coverage=summary['coverage']
     coverage['ad_report']=sum(x['adReport'] is not None for x in days)
-    coverage['profit']=sum(x.get('profitConfirmed',x.get('profit') is not None) for x in days)
+    coverage['profit']=sum(x.get('profitConfirmed') is True and type(x.get('profit')) is int for x in days)
     summary['onlineDenied']='bills' in sources and sources['bills']['status']=='denied'
     summary['needsLogin']='login' in sources and sources['login']['status']!='ok'
     rows=[]
@@ -253,7 +276,8 @@ def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
         if inspection['incomplete']:text+=f"，{inspection['incomplete']} 天凭据未齐"
         if inspection['replayConflicts']:text+=f"，{inspection['replayConflicts']} 天复算不符"
         rows.append(['利润明细复算',n,expected,n/expected if expected else None,None,text])
-    for name,label in [('refund_days','售后申请日补采'),('trade_days','历史交易日报补采')]:
+    for name,label in [('refund_days','售后申请日补采'),('trade_days','历史交易日报补采'),
+                       ('refund_backfill','跨期售后补采'),('traffic','店铺流量补采'),('ad_report','推广报表补采')]:
         source=sources.get(name)
         if source and source['status']!='ok':
             rows.append([label,None,None,None,source['stamp'][:19].replace('T',' '),source['msg']])

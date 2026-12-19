@@ -77,6 +77,16 @@ class PromotionRecovery(unittest.TestCase):
             self.assertEqual(self.db.execute('select count(*) from promotion_revisions').fetchone()[0],0)
         with self.assertRaises(ValueError):
             reports.save_promotion(self.db,5,path,self.a,self.b,target_day=self.b+dt.timedelta(days=1))
+        def candidates():
+            return list(map(tuple,self.db.execute("select mid,day from source_days where source='ad_spend_recheck'")))
+        self.assertEqual(candidates(),[(5,str(self.a))])
+        with patch.object(sync,'portal'),patch.object(sync,'fetch_promotion',return_value=1) as read:
+            result=sync.collect_reports(self.folder,None,5,1,self.a,self.b)
+        self.assertEqual(read.call_args.args[-2:],(self.a,self.a))
+        self.assertEqual((result['remaining'],result['spend']),(1,1))
+        self.save([10])
+        self.assertEqual(candidates(),[])
+        self.assertFalse(ledger.promotion_conflicts(self.db,5))
 
     def test_single_day_revision_still_requires_the_target_account_and_rejects_open_dates(self):
         self.save([10,2])
@@ -128,7 +138,8 @@ class PromotionRecovery(unittest.TestCase):
         self.save([9]*30)
         hi=self.a+dt.timedelta(days=88)
         with patch.object(sync,'portal'),patch.object(sync,'fetch_promotion',return_value=1) as read,patch.object(sync.time,'sleep'):
-            sync.collect_reports(self.folder,None,5,1,self.a,hi)
+            result=sync.collect_reports(self.folder,None,5,1,self.a,hi)
+        self.assertEqual((result['remaining'],result['spend'],result['performance']),(89,59,30))
         periods=[c.args[-2:] for c in read.call_args_list]
         self.assertEqual(len(periods),3)
         filled=[d for first,last in periods[:2] for d in ledger.dates(first,last)]
@@ -184,6 +195,12 @@ class PromotionRecovery(unittest.TestCase):
             return row.get('adNet')
         save()
         self.assertEqual(metrics(),1000)
+        # Only the days before the summary's business date are in the denominator.
+        for end,expected in ((day,0),(str(self.b),1)):
+            report=dict(first=day,last=end,coverage={},stamps={})
+            ad_tables(self.folder,5,report,[],today=end)
+            self.assertEqual(report['coverage']['ad_performance'],expected)
+            self.assertEqual(bool(report['stamps']['ad_performance']),bool(expected))
         stamp=self.db.execute('select checked from promotion_report').fetchone()[0]
         for invalid in ('2099-06-01T08:00:00+08:00',stamp[:19],'invalid',day+'T18:00:00+08:00',None):
             with self.subTest(invalid=invalid):

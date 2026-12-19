@@ -34,10 +34,16 @@ def _refund_basis(claims, unallocated, pending, has_coupon):
             pending.append('成功售后未匹配扣账')
         unambiguous = r[17] == 0 and not has_coupon
         principal.append(r[6] if _valid(r[6]) else r[5] if unambiguous else None)
-        # An explicit returnCouponAmount takes priority over a settlement
-        # amount when checking a discrepancy. A separate voucher can also
-        # be proved by the original order-level ledger match.
-        coupons.append(r[17] if r[17] else r[7])
+        # Missing source evidence cannot be reconstructed from the debit
+        # being tested. Explicit zero can coexist with a separate voucher.
+        raw,posted=r[17],r[7]
+        if not _valid(raw) and (has_coupon or posted!=0):
+            pending.append('售后退券原值缺失')
+            coupons.append(None)
+        elif raw==0:
+            coupons.append(posted if posted==0 or (r[16] and _valid(r[6]) and r[5]==r[6]) else None)
+        else:
+            coupons.append(raw if raw is not None else posted)
     if unallocated:
         if all(r[7] is None and r[17] == 0 for r in claims) and len(claims) > 1:
             coupons = [r[2] for r in unallocated]

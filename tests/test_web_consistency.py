@@ -59,7 +59,7 @@ class DeskConsistency(unittest.TestCase):
         self.today = dt.datetime.now(regression.ledger.TZ).date()
         self.day = str(self.today - dt.timedelta(days=1))
         self.row = dict(day=self.day, income=1000, orders=1, reportedOrders=1, detailOrders=1,
-                        gmv=1000, spend=200, profit=500, adByProduct={'g': 200},
+                        gmv=1000, spend=200, profit=500, profitConfirmed=True, adByProduct={'g': 200},
                         gaps=[], audit='核心核验通过')
         site.days = [self.row]
         self.addCleanup(self.assertEqual, site.posts, [])
@@ -126,6 +126,36 @@ class DeskConsistency(unittest.TestCase):
         p.locator('#view .panel').first.wait_for()
         self.assertEqual(p.evaluate('deskVersion'),web.desk_page()[0])
         self.assertEqual(len(requests),2)
+
+    def test_owner_can_set_and_revoke_provider_access_without_sending_a_question(self):
+        p=self.p
+        p.set_viewport_size({'width':375,'height':780})
+        changes=[]
+        def policy(route):
+            if route.request.method=='POST':changes.append(route.request.post_data_json)
+            current=changes[-1] if changes else dict(providers=[],monthlyLimit=0)
+            return route.fulfill(json=dict(standard=bool(current['providers']),deep=False,
+                access={**current,'used':0,'revision':len(changes)}))
+        p.route('**/desk/v1/assistant',policy)
+        self.site.open()
+        p.locator('#askOpen').click()
+        pane=p.locator('#askAccess')
+        pane.locator('summary').click()
+        p.locator('#askApply').click()
+        self.assertIn('请选择',p.locator('#askAccessNote').inner_text())
+        self.assertEqual(changes,[])
+        pane.locator('[value=deepseek]').check()
+        p.locator('#askCap').fill('17')
+        p.locator('#askApply').click()
+        pane.get_by_text('授权已保存。').wait_for()
+        self.assertIn('0/17',pane.locator('summary').inner_text())
+        self.assertIn('DeepSeek',p.locator('#askStatus').inner_text())
+        self.assertTrue(pane.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
+        p.locator('#askLocal').click()
+        pane.get_by_text('已停用',exact=False).wait_for()
+        self.assertIn('本地分析',p.locator('#askStatus').inner_text())
+        self.assertEqual(changes,[dict(action='access',providers=['deepseek'],revision=0,monthlyLimit=17),
+                                  dict(action='access',providers=[],revision=1,monthlyLimit=0)])
 
     def test_assistant_pins_visible_scope_during_refresh(self):
         p, site = self.p, self.site

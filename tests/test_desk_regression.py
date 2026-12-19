@@ -331,7 +331,8 @@ class DeskBrowser(unittest.TestCase):
         path=urlsplit(route.request.url).path
         if path=='/desk':
             return route.fulfill(body=native_web.desk_page()[1],content_type='text/html; charset=utf-8')
-        if path=='/me':return route.fulfill(json=dict(role=self.role,primary=True))
+        if path=='/me':return route.fulfill(json=dict(role=self.role,primary=True,
+            today=str(dt.datetime.now(ledger.TZ).date())))
         if path=='/accounts/data':
             return route.fulfill(json=self.rows,headers={'X-Desk-Version':native_web.desk_page()[0]})
         if path.endswith('/desk/items'):return route.fulfill(json=self.items)
@@ -1139,6 +1140,18 @@ class DeskBrowser(unittest.TestCase):
         self.open(f'shop={self.a}&from={days[0]}&to={days[1]}')
         self.assertIn('−¥4.00',card.inner_text())
         self.assertNotIn('待补成本',card.inner_text())
+
+    def test_server_business_date_wins_over_a_slow_client_and_missing_profit_flag(self):
+        now=dt.datetime.now(ledger.TZ).date()
+        day=str(now-dt.timedelta(days=1))
+        self.page.add_init_script('const clock=Date.now;Date.now=()=>clock()-86400000')
+        self.days=[dict(day=day,profit=98765,profitConfirmed=False,estimated=True,gaps=[])]
+        self.open(f'page=profit&shop={self.a}')
+        self.assertEqual(self.page.evaluate('today()'),str(now))
+        self.assertNotIn('987.65',self.page.locator('#view').inner_text())
+        for date in (day,str(now)):
+            self.assertIsNone(self.page.evaluate('day=>profitView({day,profit:123}).profit',date))
+        self.assertEqual(self.page.evaluate('day=>profitView({day,profit:0,profitConfirmed:true}).profit',day),0)
 
     def test_confirmed_profit_subtotal_excludes_estimates_and_unverified_days(self):
         p=self.page

@@ -416,6 +416,33 @@ class MixedCart(unittest.TestCase):
         with self.aux:self.aux.execute("update parts set total=total+1 where sku='b'")
         self.assertIsNone(self.fx.results()[1][self.a]['profit'])
 
+    def test_unreadable_bundle_policy_never_uses_an_older_version(self):
+        self.save()
+        self.price()
+        self.edit('bundleFees',day=self.a,mode='max')
+        self.edit('bundleFees',day=self.b,mode='strict')
+        self.closed_ads()
+        def view():
+            return {r['day']:r for r in merchant_console.build(self.folder,1,'合成')[0]['days']}
+        self.assertEqual(view()[self.a]['profit'],613)
+        with self.db:
+            self.db.execute("update p_cost_policy set body='{' where since=? and kind='bundleFees'",(self.a,))
+        days=view()
+        self.assertIsNone(days[self.a]['profit'])
+        self.assertIsNone(days[self.a]['cost'])
+        self.assertTrue(days[self.b]['profitConfirmed'])
+        rates=cost_book.Rates.from_db(self.db,1,isolate_conflicts=True)
+        self.assertIsNone(rates.fee_rule(self.a))
+        self.assertEqual(rates.fee_rule(self.b),{'mode':'strict'})
+        with self.assertRaises(ValueError):self.book()
+        # An undecodable start date cannot be ordered relative to any other revision.
+        with self.db:
+            self.db.execute("update p_cost_policy set since='bad-date' where since=? and kind='bundleFees'",(self.a,))
+        days=view()
+        self.assertIsNone(days[self.a]['profit'])
+        self.assertTrue(days[self.b]['profitConfirmed'])
+        with self.assertRaises(ValueError):self.book()
+
     def test_mixed_fixed_prices_are_strict_by_default_and_versioned_only_on_opt_in(self):
         self.save()
         def price(sku,freight,pack):

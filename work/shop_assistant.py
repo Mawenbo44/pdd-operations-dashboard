@@ -502,9 +502,11 @@ class _ProviderIO:
             except OSError:pass
 
 
-def call_provider(mode,question,context,*,backup=False,deadline=None,metadata=None,io=None):
+def call_provider(mode,question,context,*,backup=False,deadline=None,metadata=None,io=None,approved=None):
     if deadline is None:deadline=time.monotonic()+ANSWER_SECONDS
     provider,model,env=MODELS['standard'] if backup else route_model(mode)
+    if approved is not None and (provider,model)!=approved:
+        raise ValueError('模型路线已变化')
     key=configured_key(env) if env else ''
     if not key:raise ValueError('模型未配置')
     data=json.dumps({'问题':question,'经营依据':context},ensure_ascii=False)
@@ -595,7 +597,7 @@ def _context(value,ids):
     return value
 
 
-def respond(base,workspace,body,fetch):
+def respond(base,workspace,body,fetch,*,authorize=None):
     from operator_analysis import selector
     deadline=time.monotonic()+ANSWER_SECONDS
     if not isinstance(body,dict) or set(body)-{'shops','from','to','question','mode','previous','context'}:raise ValueError()
@@ -770,6 +772,9 @@ def respond(base,workspace,body,fetch):
                 context={'shops':active,'from':span[0],'to':span[1],'selector':selector(research)},
                 sources=sources,answer='\n\n'.join(local),reason=unavailable+'，按已采数据回答')
     online=provider!='local' and capabilities()[route]
+    if online and not authorize:
+        result['reason']='工作空间未开放该模型或请求额度已用完，使用本地分析'
+        online=False
     if not shops or not topics or any(s.get('focus') and not s['focusedCount'] for s in shops):
         result['reason']='缺少可用经营依据'
     elif span[1]>=str(today):
@@ -785,6 +790,8 @@ def respond(base,workspace,body,fetch):
         metadata={}
         class Throttled(Exception):
             pass
+        class NotAllowed(Exception):
+            pass
 
         def request(payload):
             nonlocal pending,reserved
@@ -795,9 +802,10 @@ def respond(base,workspace,body,fetch):
             if not permit(workspace,continuation=reserved):
                 raise Throttled
             reserved=True
+            if not authorize(provider,model):raise NotAllowed
             io=_ProviderIO()
             pending=_online.submit(call_provider,route,safe_q,payload,backup=backup,
-                                   deadline=deadline,metadata=metadata,io=io)
+                                   deadline=deadline,metadata=metadata,io=io,approved=(provider,model))
             try:
                 text=pending.result(timeout=_remaining(deadline))
             except (WaitTimeout,TimeoutError):
@@ -837,6 +845,8 @@ def respond(base,workspace,body,fetch):
             result.update(answer=answer+'\n\n'+mapping,provider=provider,model=metadata.get('model',model),
                           reason='基于所选报表的模型建议，执行前请复核')
             if backup:result['reason']='GPT 未连通，本次由 DeepSeek 深度思考回答'
+        except NotAllowed:
+            result['reason']='模型未授权或本月请求已达上限，使用本地分析'
         except Throttled:
             result['reason']='模型繁忙，已使用本地分析'
         except (WaitTimeout,TimeoutError):

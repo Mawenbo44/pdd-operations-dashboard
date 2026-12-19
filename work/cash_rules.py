@@ -58,9 +58,18 @@ _PREFIXES = {
 }
 
 
+def _shipping(kind,detail,text):
+    return kind=='退款' and detail=='退款' and text=='售后费用-运费补偿'
+
+
 def shipping(bill):
-    return (bill['kind']=='退款' and bill['detail']=='退款' and 'description' in bill.keys()
-            and bill['description']=='售后费用-运费补偿')
+    return 'description' in bill.keys() and _shipping(bill['kind'],bill['detail'],bill['description'])
+
+
+def order_posting(amount,kind,detail,text):
+    """Only a proven shipping debit is independent of the order settlement."""
+    return ((kind in ('退款','交易收入','优惠券结算') or detail=='退款退优惠券')
+            and not (type(amount) is int and amount<0 and _shipping(kind,detail,text)))
 
 
 def coupon_kind(amount, kind, detail, text):
@@ -110,7 +119,7 @@ def _purpose(kind,detail,text):
     if detail=='退款退优惠券':return COUPON_OUT
     if kind=='优惠券结算':return COUPON_IN if detail=='优惠券补贴' else UNKNOWN
     if kind=='退款':
-        if detail=='退款' and text=='售后费用-运费补偿':return FREIGHT
+        if _shipping(kind,detail,text):return FREIGHT
         return PRINCIPAL if detail in ('','退款') and text in ('','退款','交易退款','交易退款-订单退款','订单退款') else UNKNOWN
     if kind=='其他服务' and detail=='其他服务' and text=='服务支出-消费者体验提升计划':return EXPERIENCE
     if kind=='其他' and text in ('平台补贴-补贴汇入','平台补贴-补贴退回'):

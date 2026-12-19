@@ -157,6 +157,8 @@ class Replay(unittest.TestCase):
         parts=dict(purchase=500,freight=0,pack=0,labor=0,other=0)
         with f.db:cost_book.schema(f.db)
         for body in ('{', '["500"]', json.dumps(dict(unit=500,fixed=0,parts=parts)),
+                     json.dumps(dict(unit=500,fixed=0,once=['freight'])),
+                     json.dumps(dict(unit=500,fixed=0,anchor=['a'])),
                      json.dumps(dict(unit=500,fixed=0,parts=parts,once=None))):
             with self.subTest(body=body):
                 with f.db:
@@ -167,6 +169,100 @@ class Replay(unittest.TestCase):
                 self.assertTrue(days[f.b]['profitConfirmed'])
                 with self.assertRaises(ValueError):cost_book.Rates.from_db(f.db,1)
                 self.assertEqual(f.db.execute('select body from p_cost_detail').fetchone()[0],body)
+
+    def test_orphan_price_detail_must_shadow_the_older_base_without_a_journal(self):
+        f=self.f
+        with f.db:
+            cost_book.schema(f.db)
+            f.db.execute("update p_cost set since='2001-01-01' where mid=1 and sku='2'")
+            f.db.execute("insert into p_cost_detail values(1,'2',?,?)",(f.a,'{'))
+        days=self.fixture.read()
+        self.assertIsNone(days[f.a]['profit'])
+        self.assertIsNone(days[f.a]['cost'])
+        self.assertTrue(days[f.b]['profitConfirmed'])
+        with self.assertRaises(ValueError):cost_book.Rates.from_db(f.db,1)
+        with f.db:f.db.execute("delete from p_cost_detail where mid=1")
+        self.assertEqual(self.read()['profit'],500)
+
+    def test_unknown_price_date_cannot_sort_behind_the_valid_version(self):
+        f=self.f
+        with f.db:
+            f.db.execute("insert into p_cost(mid,sku,since,cents) values(1,'2','bad-date',1)")
+            f.db.execute("insert into p_cost(mid,sku,since,cents) values(2,'2',null,1)")
+        days=self.fixture.read()
+        self.assertIsNone(days[f.a]['profit'])
+        self.assertIsNone(days[f.a]['cost'])
+        self.assertTrue(days[f.b]['profitConfirmed'])
+        with self.assertRaises(ValueError):cost_book.Rates.from_db(f.db,1)
+        with f.db:f.db.execute("delete from p_cost where mid=1 and since='bad-date'")
+        self.assertEqual(self.read()['profit'],500)
+
+    def test_broken_order_and_link_isolate_the_affected_sale_without_price_fallback(self):
+        f=self.f
+        with f.db:cost_book.schema(f.db)
+        for table,sql,body in (
+            ('p_cost_order',"insert into p_cost_order values(1,'a',?)",'{'),
+            ('p_cost_order',"insert into p_cost_order values(1,'a',?)",'{"dispatch":false}'),
+            ('p_cost_order',"insert into p_cost_order values(1,'a',?)",
+             json.dumps(dict(qty=1,sku='2',day=f.a,total=True))),
+            ('p_cost_policy',"insert into p_cost_policy values(1,'supplementLink','1','all',?)",'[]'),
+            ('p_cost_policy',"insert into p_cost_policy values(1,'supplementLink','1','all',?)",'{"denomination":true}')):
+            with self.subTest(table=table,body=body):
+                with f.db:f.db.execute(sql,(body,))
+                days=self.fixture.read()
+                self.assertEqual((days[f.a]['profit'],days[f.a]['accounting']['replay']),(None,'conflict'))
+                self.assertIsNone(self.fixture.shop.items['a'][11])
+                self.assertTrue(days[f.b]['profitConfirmed'])
+                self.assertEqual(f.db.execute(f"select body from {table} where mid=1").fetchone()[0],body)
+                with self.assertRaises(ValueError):cost_book.Rates.from_db(f.db,1)
+                with f.db:f.db.execute(f'delete from {table}')
+        self.assertEqual(self.read()['profit'],500)
+
+    def test_unrelated_invalid_cost_rules_and_other_stores_do_not_veto_a_single_sku(self):
+        f=self.f
+        with f.db:
+            cost_book.schema(f.db)
+            f.db.execute("insert into p_cost_order values(1,'other','not-json')")
+            f.db.execute("insert into p_cost_order values(2,'a','bad')")
+            f.db.execute("insert into p_cost_policy values(1,'bundleFees','shop',?,'{')",(f.a,))
+            f.db.execute("insert into p_cost_policy values(1,'supplementLink','99','all','{')")
+            f.db.execute("insert into p_cost_log(mid,changes) values(2,'{')")
+        self.assertEqual(self.read()['profit'],500)
+
+    def test_unreadable_cost_history_never_attests_orders_or_blocks_a_no_order_day(self):
+        f=self.f
+        for body in ('{','null','[[]]','[[[[]],null,{}]]'):
+            with self.subTest(body=body):
+                with f.db:
+                    cost_book.schema(f.db)
+                    f.db.execute("delete from p_cost_log")
+                    f.db.execute("insert into p_cost_log(mid,changes,impact) values(1,?,'{}')",(body,))
+                days=self.fixture.read()
+                self.assertIsNone(days[f.a]['profit'])
+                self.assertFalse(days[f.a]['profitConfirmed'])
+                self.assertEqual(days[f.a]['accounting']['replay'],'conflict')
+                self.assertIsNone(self.fixture.shop.items['a'][11])
+                self.assertEqual((days[f.b]['profit'],days[f.b]['profitConfirmed']),(0,True))
+                self.assertEqual(f.db.execute("select changes from p_cost_log").fetchone()[0],body)
+                with self.assertRaises(ValueError):cost_book.handle(f.root,1)
+
+    def test_inconsistent_release_state_blocks_only_its_own_profit(self):
+        import profit_replay
+        f=self.f
+        original=profit_replay.ClosedDays.compare
+        def drift(book,row):
+            original(book,row)
+            if row['day']==f.a:row['accounting']['replay']='conflict'
+        with patch.object(profit_replay.ClosedDays,'compare',drift):
+            info=merchant_console.build(f.root,1,'合成店')[0]
+        days={r['day']:r for r in info['days']}
+        row=days[f.a]
+        self.assertEqual((row['income'],row['profit'],row['profitConfirmed']),(1000,None,False))
+        self.assertIsNone(row['beforeCost'])
+        self.assertNotIn('reference',row['accounting'])
+        self.assertTrue(row['profitPendingReason'])
+        self.assertTrue(days[f.b]['profitConfirmed'])
+        self.assertEqual(info['inspection']['replayConflicts'],1)
 
     def test_one_changed_rate_cannot_damage_the_whole_shop(self):
         f=self.f

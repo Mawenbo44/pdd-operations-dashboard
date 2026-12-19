@@ -205,7 +205,15 @@ class ReleaseTests(unittest.TestCase):
     def test_overview_no_partial_totals(self):
         rows=[dict(id=k*32,status='ready',mall=i,label=k) for i,k in enumerate('ab')]
         def valid(n):
-            return dict(selected={'2026-12-10':dict(profit=n,estimated=False,gaps=[])},incremental={'stamp':''})
-        with patch.object(native_web.accounts,'listing',return_value=rows),patch.object(profit_store,'data',side_effect=[valid(50),valid(25),valid(50),ValueError()]):
+            return dict(days=[dict(day='2026-12-10',profit=n,profitConfirmed=True,estimated=False,gaps=[])],
+                        today='2026-12-11',stamp='')
+        missing=valid(66)
+        missing['days'][0].pop('profitConfirmed')
+        with patch.object(native_web.accounts,'listing',return_value=rows),patch.object(
+                native_web.merchant_console,'fetch',side_effect=[valid(50),valid(25),valid(50),ValueError(),missing,valid(0)]):
             self.assertEqual(native_web.overview('2026-12-10')['total'],75)
             self.assertIsNone(native_web.overview('2026-12-10')['total'])
+            result=native_web.overview('2026-12-10')
+            self.assertIsNone(result['total'])
+            self.assertIsNone(result['shops'][0]['profit'])
+            self.assertEqual(result['availableSubtotal'],0)

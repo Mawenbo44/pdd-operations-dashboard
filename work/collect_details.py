@@ -386,7 +386,7 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0,daily=False):
                     DS.record_run(c,mid,kind,'partial' if gaps or remaining else 'complete',count,scope,message)
                     # Today's daily statement often hasn't closed yet. It stays
                     # visibly pending and must not be used for a settled profit.
-                    ok = not gaps or (kind=='daily' and gaps==[dt.datetime.now(TZ).date()])
+                    ok = not remaining and (not gaps or (kind=='daily' and gaps==[dt.datetime.now(TZ).date()]))
                     result['sections'][kind]=dict(ok=ok,rows=count,pending=gap_dates,remaining=remaining)
             except Exception as exc:
                 # Preserve valid previous data and expose source coverage separately.

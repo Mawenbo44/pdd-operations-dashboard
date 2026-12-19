@@ -50,16 +50,30 @@ def _result(state,count=0):
 
 def status(folder,mid):
     """Dashboard read, including on systems without browser monitoring installed."""
-    if not (Path(folder)/'collection.db').is_file():
-        return _result('disabled')
+    last=_result('disabled')
     try:
-        with closing(ledger.connect(folder,True)) as db:
-            row=db.execute('select status,stamp from source_state where mid=? and source=?',(mid,SOURCE)).fetchone()
-            if row and row[0] in MESSAGES:
-                return dict(_result(row[0]),checked=row[1])
+        if (Path(folder)/'collection.db').is_file():
+            with closing(ledger.connect(folder,True)) as db:
+                row=db.execute('select status,stamp from source_state where mid=? and source=?',(mid,SOURCE)).fetchone()
+                if row and row[0] in MESSAGES:
+                    last=dict(_result(row[0]),checked=row[1])
     except sqlite3.Error:
         pass
-    return _result('disabled')
+    # Gateway and collector may receive different credential sets. A prior
+    # successful collection is historical, never a current access grant.
+    try:
+        path=Path(os.environ.get('CREDENTIALS_DIRECTORY') or '.')/f'pdd-buyer-{mid}.json'
+        if not path.is_absolute() or not path.is_file():
+            state,note='unknown','当前服务未取得监测授权信息。'
+        elif auth:=_authorization(Path(folder),mid):
+            expiry=dt.datetime.fromtimestamp(auth[2],ledger.TZ)
+            state,note='active',f'管理端授权至北京时间 {expiry:%Y-%m-%d %H:%M} 到期。'
+        else:
+            state,note='disabled','监测已停止，保留历史观察。'
+    except (Stop,OSError,ValueError,OverflowError,sqlite3.Error,RecursionError):
+        state,note='blocked','授权已到期或校验未通过，监测已停止。'
+    history='上次结果：'+last['message'] if 'checked' in last else last['message']
+    return dict(last,authorization=state,message=note+history+'已拼为页面展示值，不能作为已核销量。')
 
 
 def _unique(items):

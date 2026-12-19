@@ -29,7 +29,7 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /`、`GET /desk`、`GET /accounts` | 工作台 HTML |
-| `GET /me` | 返回 `role`、`primary`，后者表示是否属于主空间 |
+| `GET /me` | 返回 `role`、表示是否属于主空间的 `primary` 和服务端北京业务日 `today` |
 | `POST /login`、`POST /join` | 登录、预览邀请或加入。加入以服务端核实的邀请类型为准 |
 | `GET /team/api`、`POST /team/api` | 查看成员与邀请，操作包括 `invite_merchant`、`invite_staff`、`revoke`、`disable` |
 | `GET /accounts/data` | 本空间店铺数组，含 `id`、`label`、`status`、`message`、`mall` 等字段，部分状态按需附带 |
@@ -175,7 +175,7 @@
 | --- | --- |
 | `GET /desk/v1/decisions?shop={id}&shop={id2}&from=YYYY-MM-DD&to=YYYY-MM-DD` | 重复 `shop` 选择多家店。日期同时传入或同时省略。默认昨天及此前六日，选期须在含今天的 90 天内 |
 | `GET /shop/{id}/desk/stock` | 最新库存、规格、在售、单买与拼团标价。`fields` 和 `rows` 格式。商品近 30 天销量不能按规格重复累加 |
-| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep` 以及各自的 Provider、Model。另有 `deepEffort`、`deepFallback`，仅说明配置。实际回复以 `provider`、`model` 和 `reason` 为准 |
+| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep` 以及各自的 Provider、Model，另有 `deepEffort`、`deepFallback`。可用性已按店主授权、角色和剩余额度过滤。实际回复以 `provider`、`model` 和 `reason` 为准 |
 | `POST /desk/v1/assistant` | 同源 JSON，携带 `X-Dashboard: sync`。请求体最多 16,384 字节，问题及可选的上一轮问题各不超过 500 字 |
 
 决策响应的 `selected` 和 `covered` 是请求店数和已读取店数。`missing` 列不可读的店铺与原因，非空时暂停跨店汇总。`asOf` 表示此次生成时间。`comparison` 为场景 1，`shops` 含每店 `id`、`label`、`first`、`last`、`priorFirst`、`priorLast`、`stamp`、`totals`、`progress` 和 `cards`。`totals.current`、`totals.prior` 是两期核验结果，金额单位分，未知值为 `null`。单独查询今日可含暂估 `progress`。
@@ -183,6 +183,10 @@
 上期与本期均包含首尾日，天数相同，上期结束日为本期开始日前一天。客户端逐店核对两期起止日期。日期错位时暂停比较，不能用错误区间计算变化额。
 
 每条判断提供 `id`、`name`、`status`、`fact`、`action`、`basis`、`evidence`、`sample`、`check`、`target`、`query` 与 `impact`。`target` 为工作台页面和标签，`query` 为可选明细筛选。`impact` 只表示该条已知的金额或差额，不能跨条目求和。场景 ID 与[路线图](ROADMAP.md)中 17 行的顺序一致。
+
+**外部模型授权**。默认本地分析。店主可从同一 GET 返回的 `access` 读取授权版本 `revision`、`providers`、月度请求上限 `monthlyLimit` 和本月已用 `used`。没有可靠的授权记录时不发外部请求。运营成员可使用已开通的线路。只读成员仅使用本地分析。问答响应中仅店主另收到最新的 `modelStatus`，与 GET 同结构。
+
+店主从同一 POST 提交 `{"action":"access","revision":0,"providers":["deepseek"],"monthlyLimit":100}` 可保存第一版授权。后续须带最新版本，过期返回 `409`，非店主返回 `403`。服务商仅限 `deepseek` 和 `openai`，不得重复。每月上限为 1 到 1,000,000 的整数。停用传空列表及上限 0。按北京时间自然月和工作空间共享，变更不清零。每次尝试、追加查询、备用线路都单独检查服务商、模型与配额。额度耗尽或授权变更时回到本地分析。费用以服务商账单为准。
 
 问答请求示例使用虚构的登记 ID。
 
@@ -401,6 +405,8 @@ viewer 只读。operator 可试算、制作、提交报价和申请、登记执�
 `GET /shop/{id}/desk/summary` 增加 `reconciliation`。字段顺序为日期、类别、状态、核对依据、金额/笔数、处理建议。每行是六个显示字符串，金额以元展示，计算仍使用原始接口中的整数分。只返回当前授权店铺，前端按所选店铺和日期组合，缺失的店铺显式提示。详情沿用原有单店授权接口，店主导出包附带差异明细。分笔回款表末列追加核验说明。
 
 ### 单店兼容入口与站点来源
+
+成功读取 `/me`、`/accounts/data` 和店铺汇总时，`X-Desk-Today` 返回服务端北京日期。浏览器结合汇总的 `today` 使用最新已观察日期，避免旧请求跨午夜返回时回退。兼容总览从同一份已核摘要读取利润，发送前再次核对店铺绑定。缺少明确确认、核算状态冲突、存在缺口或仅有历史暂估时不得计入已确认小计。
 
 `GET /accounts/overview?day=YYYY-MM-DD` 使用当前工作空间所有已绑定店铺。尚未确认首次扫码的记录不参与，已绑定但正在重登或重登失败的店仍列出状态和缺口。金额为整数分。`coverage.expected`、`coverage.available`、`coverage.complete` 分别表示预期店数、有效店数和是否完整。有可用结果时 `availableSubtotal` 单列可用小计，只有非空且覆盖完整时 `total` 才有值。没有可用店时两者都为 `null`，已核实的零仍是 0。该接口继续保留参考利润提示。
 

@@ -217,7 +217,7 @@ def _run_stages(full,only_today,folder,mode,job,journal):
             result='超时'
             failed.append(label)
         except (subprocess.SubprocessError,OSError) as exc:
-            pending=args[0] in ('review-daily','details') and getattr(exc,'returncode',None)==3
+            pending=args[0] in ('review-daily','details','phase-data') and getattr(exc,'returncode',None)==3
             denied=(args[0] in ('phase-data','quick-sync','today-sync') and
                     getattr(exc,'returncode',None)==CASH_ONLY_EXIT)
             if args[0]=='details' and getattr(exc,'returncode',None)==5:

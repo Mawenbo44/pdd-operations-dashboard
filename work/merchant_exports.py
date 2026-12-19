@@ -140,6 +140,14 @@ def save_promotion(db,mid,file,start,end,*,target_day=None):
         known=review and db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone()
         accounts=ad_days(db,mid) if known else {}
         now=stamp()
+        # A companion day is not an authorized replacement. Queue its own
+        # read on disagreement without changing coverage or admitting a fee.
+        for day in parsed.keys()-scope:
+            if day in usable and parsed[day]!=usable[day]:
+                db.execute("""insert or ignore into source_days
+                    values(?,'ad_spend_recheck',?,'pending',null,null,?)""",(mid,day,now))
+        db.executemany("delete from source_days where mid=? and source='ad_spend_recheck' and day=?",
+                       [(mid,day) for day in sorted(scope)])
         for day in sorted(review):
             account=accounts.get(day)
             accepted=(account and account['settled'] and not account['unknown'] and account['spend']==parsed[day])

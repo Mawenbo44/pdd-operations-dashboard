@@ -32,7 +32,6 @@ def database(path):
 def db_copy(src,dest):
     with closing(database(src)) as source,closing(sqlite3.connect(dest)) as target:
         source.backup(target,pages=512,sleep=.1)
-        check(target.execute('pragma integrity_check').fetchone()==('ok',),'数据库检查失败')
 
 
 def digest(path):
@@ -169,6 +168,12 @@ def create(destination=None,*,base=None,now=None):
                     check(not src.is_symlink(),'数据文件路径异常')
                     if name.endswith('.db'):db_copy(src,staging/key/name)
                     else:shutil.copyfile(src,staging/key/name)
+        # The staging directory is private and immutable from this point.
+        # Validate each copy before compression and the restored archive again
+        # afterwards, with no shop locks held during either full scan.
+        for path in staging.rglob('*.db'):
+            with closing(database(path)) as db:
+                check(db.execute('pragma integrity_check').fetchone()==('ok',),'数据库检查失败')
         files={x.relative_to(staging).as_posix():digest(x) for x in staging.rglob('*') if x.is_file()}
         manifest=dict(format=FORMAT,stamp=now.isoformat(timespec='seconds'),shops=bound,files=files)
         archive=Path(tmp)/'backup.zip'

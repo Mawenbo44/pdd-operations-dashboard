@@ -36,6 +36,18 @@ class CollectionBoundaries(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_shop_flow_reports_a_missing_day_and_retries_only_the_hole(self):
+        hole='2026-02-28'
+        def mall(cdp,mid,first,last,**_):
+            return [dict(statDate=d,uv=3,pv=4) for d in ledger.dates(first,last) if d!=hole]
+        with patch.object(traffic,'_mall_rows',mall):
+            result=traffic.collect(self.folder,None,1,only_shop=True)
+        self.assertEqual(result,dict(remaining=1,days=[hole]))
+        with patch.object(traffic,'_mall_rows',return_value=[dict(statDate=hole,uv=4,pv=5)]):
+            result=traffic.collect(self.folder,None,1,only_shop=True,retry=True,gaps_only=True)
+        self.assertIsNone(result)
+        self.assertEqual(len(traffic.verified_shop_flow(self.db,1,'2025-12-06','2026-03-04')),89)
+
     def test_partial_shop_window_keeps_each_committed_day(self):
         def mall(cdp,mid,first,last,**_):
             return [dict(statDate=d,uv=5,pv=1 if i==2 else 7)

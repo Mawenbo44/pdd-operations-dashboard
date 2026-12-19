@@ -10,12 +10,21 @@
 | --- | --- | --- |
 | `STATE_DIRECTORY/members.db` | `members`、`invitations` | 登录服务的成员身份、空间、角色和邀请 |
 | `work/accounts/registry.db` | `accounts`、`automatic_labels`、`removed_accounts`、`return_cost_rules` | 店铺登记、自动命名标记、移除历史和分工作空间的售后规则 |
+| `work/accounts/assistant-access.db` | `grants`、`attempts` | 按工作空间隔离的模型服务商授权与每月请求用量 |
 | `work/accounts/{id}/pdd.db` | 原始明细、核算基础表、成本版本、今日快照 | 单店 |
 | 同目录 `collection.db` | 来源覆盖、独立明细、账单、流量和推广证据 | 单店 |
 | 同目录 `aftercare.db`、`jobs.db` | 人工复核和同步历史 | 单店 |
 | 同目录 `incremental-v1.json`、`incremental-status.json`、`sync-status.json` | 增量结果、时间与运行状态 | 单店，可能尚未生成 |
 
 `accounts.id` 为内部主键，`(workspace, label)` 唯一，`mall` 为绑定的平台店铺标识。单店库内 `mid` 或 `mall_id` 表示平台店铺。跨库关联在应用层完成。先用工作空间限定登记记录，再按登记 ID 选目录、按平台店铺标识过滤数据。单机脚本的默认数据路径不能代替多店路径。
+
+## 外部模型授权
+
+仅在店主保存设置时创建授权库，普通查询不会建库。缺失或不可读时仅本地分析。授权库不参与单店报表指纹或店铺账本恢复。迁移时保护其文件权限，不能以还原某家店的方式恢复旧授权或减少本月已用量。
+
+- `grants` 以 `(workspace, revision)` 追加服务商选项、请求上限与生效时间。停用也追加版本。申请变更必须匹配当前版本。
+- `attempts` 记录空间、北京时间月份和时间、授权版本、角色、服务商与模型。没有问题、答案、密钥、店铺报表或用户标识。现有网关只提供角色和空间，无法凭这张表追溯到具体成员。
+- 对外请求先在同一写事务中核对版本和剩余额度，再记录尝试。失败、追加查询与切换备用服务商均占用次数。月内停用再开不重置。次数不代表计费金额。
 
 ## 成员会话撤销
 
@@ -75,6 +84,14 @@
 仅在本期闭日账单已有对应订单覆盖时选择历史原单。订单存在于可比的边界商品行、付款凭据与销售账本时，优先核对这三者。原始历史文件与已留存信息冲突时禁止覆盖。重导同一文件保持幂等。该表不授予整日销售覆盖，也不向 `parts`、`payment_orders`、`p_sale` 或成本表补入销售。备份与回退按整店两库同一时点处理。旧版可忽略新增表，回退后需重核跨期状态。
 
 补采沿用 `source_state` 的 `refund_days` 和 `trade_days` 来源键，分别记录最近一次售后申请日补采和历史日报补采的执行状态。实际覆盖仍核对 `source_days`、`cases`、`p_loaded`、`p_ref`、`detail_coverage` 和原始行。存在主账售后但缺 `cases` 时按同店 `profit_source` 的原申请时间恢复日期，缺失或异单的响应不能覆盖原记录。复算和检查计数只存在当前读取的内存中，不新增财务表，不回写历史成本和利润。
+
+以下 `source_days` 行只描述后续工作，采用当前店铺和业务日期作为范围。行数与核实时间留空，只记尝试时间，不能作为完整覆盖或财务依据。
+
+| source | 保存内容与用途 |
+| --- | --- |
+| `refund_retry` | 冲突申请日上次尝试时间，优先补查从未尝试的日期 |
+| `trade_retry` | 交易日报未返回日期为 `missing`，返回后仍未核实为 `incomplete` |
+| `ad_spend_recheck` | 附带邻日花费与已采值不同，等待该日作为目标再次读取。正式修订与冲突仍由 `promotion_revisions` 和 `ad_spend_conflict` 记录 |
 
 ## 手工核实与任务轨迹
 

@@ -55,13 +55,24 @@ const money=v=>fmt(v,'money'), ok=Number.isFinite;
 const sum=arr=>arr.length&&arr.every(ok)?arr.reduce((a,b)=>a+b,0):null;
 const ratio=(a,b)=>ok(a)&&ok(b)&&b>0?a/b:null;
 const between=(d,lo=state.lo,hi=state.hi)=>d>=lo&&d<=hi;
+let serverDay='';
 function profitView(row){
- if(row?.profitConfirmed!==false)return row;
- if(row.day===today()&&ok(row.profit))return {...row,estimated:true};
- return {...row,profit:null,gaps:row.gaps?.length?row.gaps:[row.profitPendingReason||'利润待核']}
+ if(row?.profit==null)return row;
+ const audit=row.accounting||{};
+ if(serverDay&&typeof audit==='object'&&Number.isSafeInteger(row.profit)&&!row.gaps?.length){
+  if(row.day<serverDay&&row.profitConfirmed===true&&!row.estimated&&!row.incomeEstimated&&
+     (!('state' in audit)||audit.state==='verified')&&(!('replay' in audit)||audit.replay==='verified'))return row;
+  if(row.day===serverDay&&row.profitConfirmed===false&&(row.estimated===true||audit.state==='open')&&
+     (!('state' in audit)||audit.state==='open')&&(!('replay' in audit)||audit.replay==='open'))return {...row,estimated:true}
+ }
+ return {...row,profit:null,profitConfirmed:false,gaps:row.gaps?.length?row.gaps:[row.profitPendingReason||'利润待核']}
 }
 const DAY=86400000,shift=(d,n)=>new Date(Date.parse(d)+n*DAY).toISOString().slice(0,10);
-const today=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+function observeDay(day){
+ if(/^\d{4}-\d{2}-\d{2}$/.test(day)&&day>serverDay&&Number.isFinite(Date.parse(day))&&shift(day,0)===day)serverDay=day
+}
+// The local clock can render the date picker offline, never authorize a profit.
+const today=()=>serverDay||new Date(Date.now()+8*3600000).toISOString().slice(0,10);
 const days=(a,b)=>Array.from({length:Math.round((Date.parse(b)-Date.parse(a))/DAY)+1},(_,i)=>shift(a,i));
 const state={page:'home',tab:'',shops:[],all:[],ids:[],lo:'',hi:'',view:'',busy:false};
 const deskVersion=document.currentScript?.src?new URL(document.currentScript.src).searchParams.get('v'):null;
@@ -98,6 +109,7 @@ async function request(path,body,signal){
  if(res.status===400){const bad=await res.json().catch(()=>({}));throw Error(bad.error||'请检查输入内容')}
  if(!res.ok)throw Error(res.status===409?'正在同步，请稍后刷新':res.status===403?'当前账号无权操作':'数据暂不可用，请刷新或检查店铺状态');
  const version=res.headers.get('X-Desk-Version');
+ observeDay(res.headers.get('X-Desk-Today'));
  if(deskVersion&&version&&/^[a-f0-9]{20}$/.test(version)&&version!==deskVersion)newerDesk=true;
  return res.json()
 }
@@ -1595,6 +1607,8 @@ async function readShop(batch,id){
  try{
   const a=await request('/shop/'+id+'/desk/summary',null,controller.signal);
   if(Array.isArray(a?.days)){
+   observeDay(a.today);
+   a.days=a.days.map(profitView);
    a.map=new Map(a.days.map(row=>[row.day,row]));
    batch.data.set(id,a)
   }
@@ -1760,6 +1774,7 @@ async function load(){
  try{
   const [rows,me]=await Promise.all([request('/accounts/data'),request('/me')]);
   if(tick!==refreshSeq)return;
+  observeDay(me.today);
   const shops=rows.filter(s=>s.status==='ready'),loadedDay=today();
   if(state.loadedDay&&(state.role!==me.role||state.primary!==me.primary||
     state.shops.some(old=>!shops.some(s=>s.id===old.id&&s.mall===old.mall))))return changeAccount(true);

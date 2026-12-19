@@ -143,22 +143,31 @@ def spend_windows(missing):
         todo={day for day in todo if day<start}
 
 
-def collect_reports(folder,cdp,mid,port,first,last):
+def _report_gaps(db,mid,requested):
     from business_ledger import promotions,ad_days,promotion_rechecks,promotion_performance
+    done=set(promotion_performance(db,mid))
+    attempts=dict(db.execute("""select day,attempt from source_days
+        where mid=? and source='ad_performance' and status!='complete'""",(mid,)))
+    done-=attempts.keys()
+    accounts=ad_days(db,mid) if db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone() else {}
+    recheck=promotion_rechecks(db,mid,accounts)
+    recheck.update(d for d, in db.execute("""select day from source_days
+        where mid=? and source='ad_spend_recheck'""",(mid,)))
+    done-=recheck
+    spend=requested & (promotions(db,mid).keys()-recheck)
+    return requested-spend,spend-done,done,attempts
+
+
+def collect_reports(folder,cdp,mid,port,first,last):
     from merchant_exports import PromotionConflict
     with closing(connect(folder)) as db:
         init(db)
-        done=set(promotion_performance(db,mid))
-        done.difference_update(day for day, in db.execute("""select day from source_days
-                where mid=? and source='ad_performance' and status!='complete'""",(mid,)))
         requested=set(dates(first,last))
-        accounts=ad_days(db,mid) if db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone() else {}
-        recheck=promotion_rechecks(db,mid,accounts)
-        done-=recheck
-        spend=requested & (promotions(db,mid).keys()-recheck)
-        batches=list(spend_windows(requested-spend))
+        missing,metrics,done,attempts=_report_gaps(db,mid,requested)
+        batches=list(spend_windows(missing))
         covered={day for a,b in batches for day in dates(a,b)}
-        batches.extend(intervals(spend-done-covered))
+        batches.extend(sorted(intervals(metrics-covered),
+                              key=lambda w:min(attempts.get(d) or '' for d in dates(*w))))
         if not batches:return
         disputed=False
         with portal(cdp,mid,port,'推广报表','yingxiao.pinduoduo.com') as page:
@@ -176,6 +185,10 @@ def collect_reports(folder,cdp,mid,port,first,last):
                     continue
                 print('推广分天',start,end,count,flush=True)
         if disputed:raise PromotionConflict('推广分天金额发生修订，已保留原凭据')
+        missing,metrics,_,_=_report_gaps(db,mid,requested)
+        if missing or metrics:
+            return dict(remaining=len(missing|metrics),spend=len(missing),performance=len(metrics),
+                        days=sorted(missing|metrics))
 
 
 def bill_wait(db,mid,start,end,now):

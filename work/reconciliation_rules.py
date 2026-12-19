@@ -25,6 +25,24 @@ def catalog():
         for key,(name,page,tab,basis) in _DOMAINS.items()})
 
 
+def display_day(row,today):
+    """One release rule for cached, archived and compatibility views. Never mutate the ledger."""
+    day=row.get('day')
+    audit=row.get('accounting') or {}
+    if day and today and type(row.get('profit')) is int and not row.get('gaps'):
+        if (day<today and row.get('profitConfirmed') is True and not row.get('estimated')
+                and not row.get('incomeEstimated') and audit.get('state','verified')=='verified'
+                and audit.get('replay','verified')=='verified'):
+            return row
+        if (day==today and row.get('profitConfirmed') is False
+                and (row.get('estimated') is True or audit.get('state')=='open')
+                and audit.get('state','open')=='open' and audit.get('replay','open')=='open'):
+            return dict(row,estimated=True)
+    if row.get('profit') is None and row.get('profitConfirmed') is False:return row
+    return dict(row,profit=None,profitConfirmed=False,
+                profitPendingReason=row.get('profitPendingReason') or '利润待核')
+
+
 def profit_pending_reason(row, today):
     """Return the shared reason a shop-day cannot certify operating profit."""
     if not row:return '日期未覆盖'

@@ -237,6 +237,7 @@ def adjustment_products(db,mid):
         where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,))
         if str(r[0]).isascii() and str(r[0]).isdigit() and str(r[0]).strip('0')}
     rules=link_rules(db,mid,'mainshop')
+    blocked_links={gid for gid,rule in rules.items() if rule is None}
     if rules:
         candidates.update(str(r[0]) for r in db.execute("select distinct goods_id from mainshop.p_sale where mid=? and day is not null",(mid,))
                           if str(r[0]) in rules)
@@ -246,6 +247,7 @@ def adjustment_products(db,mid):
     for gid,name in db.execute('select goods_id,goods_name from mainshop.detail_goods where mall_id=?',(mid,)):
         if str(gid) in candidates and str(gid) not in rules and not adjustment_title(name):candidates.discard(str(gid))
     conflicts=read(db,mid)['orders']
+    candidates.difference_update(blocked_links)
     blocked={sn for ids in conflicts.values() for sn in ids}
     from business_ledger import verified_days
     now=stamp()
@@ -337,6 +339,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
     now=dt.datetime.now(TZ)
     today=now.date()
     waiting=None
+    requested=set()
     with closing(connect(directory)) as db:
         ready=set()
         if not only_peers:
@@ -362,6 +365,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
                 peer_enabled=peer_due=False
                 print('同行对标暂不可用，继续核验本店流量',flush=True)
             if not due and not peer_due:continue
+            requested.update(due)
             processed=set()
             try:
                 rows=_mall_rows(cdp,mid,first,last,optional=not due and not only_peers)
@@ -395,6 +399,10 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
                     if only_peers:raise
                     print('同行对标未通过校验，保留已有数据',first,last,flush=True)
         if only_peers:return {'windows':windows,'days':peer_days}
+        if requested:
+            gaps=requested-verified_shop_flow(db,mid,min(requested),max(requested)).keys()
+            if gaps and not (waiting and gaps=={str(today-dt.timedelta(days=1))}):
+                waiting=dict(remaining=len(gaps),days=sorted(gaps))
         if now.hour<3 or only_shop:return waiting
         ids=catalog(directory,mid)
         first,last=today-dt.timedelta(days=30),today-dt.timedelta(days=1)
@@ -437,6 +445,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
         if pending:
             note=(f'其中 {failed} 个商品请求超时或返回异常。' if failed else '')
             mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。'+note)
+            if not waiting:waiting=dict(productPending=pending,remaining=0)
         else:
             mark(directory,mid,'product_traffic','ok','')
         print('商品流量核验',len(set(ids)&checked),'已下架未披露',len(unpublished),'待复查',pending,flush=True)

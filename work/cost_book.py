@@ -40,6 +40,14 @@ def valid_date(value):
     raise ValueError('请填写有效日期，格式为 YYYY-MM-DD')
 
 
+def version_day(value):
+    """An unknown effective date cannot sort before or after another revision."""
+    try:
+        return valid_date(value)
+    except ValueError:
+        return None
+
+
 def money(value):
     require(type(value) in (str,int) and re.fullmatch(r'[0-9]{1,8}(\.[0-9]{1,2})?',str(value)),
             '金额须为非负数，最多两位小数')
@@ -71,10 +79,7 @@ def link_rules(db,mid,schema='main'):
     rules={}
     for gid,body in db.execute(f"""select subject,body from {schema}.p_cost_policy
             where mid=? and kind='supplementLink' and since='all'""",(mid,)):
-        rule=json.loads(body)
-        require(re.fullmatch(r'[1-9][0-9]*',gid) and type(rule.get('denomination')) is int
-                and rule['denomination'] in (1,100),'补差价商品与面额信息异常')
-        rules[gid]=rule
+        rules[gid]=read_policy(('supplementLink',gid,'all'),body)
     return rules
 
 
@@ -87,9 +92,52 @@ def read_version(body):
     """An unreadable version must shadow older prices, even in read-only views."""
     try:
         rate=json.loads(body)
-    except (TypeError,ValueError):
+    except (TypeError,ValueError,RecursionError):
         return None
     return rate if isinstance(rate,dict) else None
+
+
+def read_policy(key,body):
+    kind,subject,since=key
+    rule=read_version(body)
+    if kind=='bundleFees' and subject=='shop' and rule in ({'mode':'strict'},{'mode':'max'}):
+        return rule
+    if (kind=='supplementLink' and since=='all' and isinstance(subject,str)
+            and re.fullmatch(r'[1-9][0-9]*',subject) and rule
+            and type(rule.get('denomination')) is int and rule['denomination'] in (1,100)):
+        return rule
+
+
+def read_order_cost(body):
+    """Missing and unreadable overrides must never have the same meaning."""
+    rule=read_version(body)
+    if (not rule or not isinstance(rule.get('sku'),str) or type(rule.get('qty')) is not int
+            or rule['qty']<=0 or ('dispatch' in rule)==('total' in rule)):
+        return None
+    try:
+        day=valid_date(rule.get('day'))
+        if 'dispatch' in rule and valid_date(rule['dispatch'])<day:return None
+    except ValueError:
+        return None
+    if 'total' in rule and (type(rule['total']) is not int or rule['total']<0):return None
+    if 'charge' in rule and (rule['charge']!='once' or not rule.get('total')):return None
+    return rule
+
+
+def read_changes(body):
+    """Reject an unscoped or partial change set as a whole, including undo rows."""
+    try:
+        changes=json.loads(body)
+    except (TypeError,ValueError,RecursionError):
+        return None
+    if not isinstance(changes,list) or not changes:return None
+    for entry in changes:
+        if not isinstance(entry,list) or len(entry)!=3:return None
+        key,old,new=entry
+        if (not isinstance(key,list) or not 1<=len(key)<=3
+                or not all(isinstance(k,str) and k for k in key)
+                or not all(v is None or isinstance(v,dict) for v in (old,new))):return None
+    return changes
 
 
 def settings(db,mid):
@@ -98,16 +146,17 @@ def settings(db,mid):
     if has_table(db,'p_cost_policy'):
         for kind,subject,day,raw in db.execute('SELECT kind,subject,since,body FROM p_cost_policy WHERE mid=?',(mid,)):
             if kind=='bundleFees' and subject=='shop':
-                rule=json.loads(raw)
-                require(rule in ({'mode':'strict'},{'mode':'max'}),'多规格费用规则无效')
-                result.setdefault('bundleFees',{})[valid_date(day)]=rule
+                if version_day(day) is None:
+                    result['invalidBundleDate']=True
+                else:
+                    result.setdefault('bundleFees',{})[day]=read_policy((kind,subject,day),raw)
     bundles=order_bundles.load(db,mid)
     if bundles:result['bundles']=bundles
     if has_table(db,'p_cost_detail'):
         for sku,day,raw in db.execute('SELECT sku,since,body FROM p_cost_detail WHERE mid=?',(mid,)):
             result['details'].setdefault(str(sku),{})[day]=read_version(raw)
     if has_table(db,'p_cost_order'):
-        result['orders']={str(sn):json.loads(raw) for sn,raw in db.execute(
+        result['orders']={str(sn):read_order_cost(raw) for sn,raw in db.execute(
             'SELECT sn,body FROM p_cost_order WHERE mid=?',(mid,))}
     # A dedicated one-fen price adjustment is sold in units of money.
     # Neither a large quantity nor a title substring establishes that on its own.
@@ -120,7 +169,9 @@ def settings(db,mid):
                 from p_sale where mid=? and day is not null and (? or (qty=income and qty>0 and goods like '%差价%'))""",
                 (mid,bool(links))):
             rule=links.get(str(gid))
-            if adjustment_sale(sn,sku,gid,title,qty,income,rule):
+            if str(gid) in links and rule is None:
+                result.setdefault('invalidLinkOrders',[]).append(sn)
+            elif adjustment_sale(sn,sku,gid,title,qty,income,rule):
                 result.setdefault('supplements',{})[sn]=[str(sku),day,qty,str(gid),str(when or '')]
             elif rule and sku:
                 result.setdefault('linkConflicts',{})[sn]=str(sku)
@@ -132,7 +183,14 @@ def consistent_price(rate,base):
         return False
     if base<0 or rate['unit']!=base or type(rate.get('fixed')) is not int or rate['fixed']<0:
         return False
-    if 'parts' not in rate:return True
+    if rate.get('charge')!='once' and ('anchor' in rate or 'total' in rate):return False
+    if 'charge' in rate:
+        if base or 'parts' in rate or 'once' in rate:return False
+        if rate['charge']=='once':
+            return (isinstance(rate.get('anchor'),str) and bool(rate['anchor']) and rate['fixed']==0
+                    and type(rate.get('total')) is int and rate['total']>0)
+        return rate['charge']==('order' if rate['fixed'] else 'none')
+    if 'parts' not in rate:return 'once' not in rate and rate['fixed']==0
     parts,once=rate['parts'],rate.get('once')
     return (isinstance(parts,dict) and set(parts)==set(PARTS)
             and isinstance(once,list) and all(k in ('freight','pack') for k in once)
@@ -145,23 +203,41 @@ class Rates:
         options=options or {}
         self.prices=defaultdict(dict)
         self.invalid=set()
-        self.orders=dict(options.get('orders',{}))
+        self.invalid_skus=set()
+        self.invalid_orders={sn for sn,row in options.get('orders',{}).items() if row is None}
+        self.invalid_orders.update(options.get('invalidLinkOrders',()))
+        self.orders={sn:row for sn,row in options.get('orders',{}).items() if row is not None}
         self.bundle_fees=dict(options.get('bundleFees',{}))
+        self.invalid_bundle_date=options.get('invalidBundleDate',False)
         self.bundles=options.get('bundles',{})
         self.supplements=dict(options.get('supplements',{}))
         self.links=dict(options.get('supplementLinks',{}))
+        require(isolate_conflicts or not (self.invalid_orders or self.invalid_bundle_date or None in self.bundle_fees.values()
+                or None in self.links.values()),'订单成本或计费规则损坏，请先恢复有效版本')
         self.link_conflicts=dict(options.get('linkConflicts',{}))
         self.link_rows=defaultdict(dict)
         self.money_skus={x[0] for x in self.supplements.values()}|set(self.link_conflicts.values())
+        details=options.get('details',{})
         for row in prices:
             sku,day=str(row['sku']),row['since']
-            rate=options.get('details',{}).get(sku,{}).get(day,{'unit':row['cents'],'fixed':0})
+            if version_day(day) is None:
+                self.invalid_skus.add(sku)
+                continue
+            rate=details.get(sku,{}).get(day,{'unit':row['cents'],'fixed':0})
             if not consistent_price(rate,row['cents']):
                 # Never fall through to a cheaper, older version. Cost edits remain strict.
                 require(isolate_conflicts,'单件成本与明细不一致，请核对')
                 self.invalid.add((sku,day))
                 rate=None
             self.prices[sku][day]=rate
+        for sku,versions in details.items():
+            for day in versions:
+                if version_day(day) is None:
+                    self.invalid_skus.add(sku)
+                elif day not in self.prices[sku]:
+                    self.invalid.add((sku,day))
+                    self.prices[sku][day]=None
+        require(isolate_conflicts or not (self.invalid_skus or self.invalid),'成本生效日或单件成本记录不完整')
 
     @classmethod
     def from_db(cls,db,mid,*,isolate_conflicts=False):
@@ -170,15 +246,21 @@ class Rates:
         return cls(rows,settings(db,mid),isolate_conflicts=isolate_conflicts)
 
     def price_conflict(self,sn,sku,day,qty):
-        if not self.invalid or not day:return False
+        if sn in self.invalid_orders:return True
+        if not day:return False
         override=self.orders.get(str(sn),{})
-        if 'total' in override and not override.get('charge'):return False
         effective=override.get('dispatch',day)
         bundle=self.bundle(sn,sku,day,qty)
+        if bundle and any(self.links.get(i['goods_id'],{}) is None for i in bundle['items']):return True
+        if 'total' in override and not override.get('charge'):return False
+        if bundle and self.fee_rule(effective) is None:return True
+        if self.invalid_orders and (self.version(sku,effective)[1] or {}).get('anchor') in self.invalid_orders:return True
+        if not (self.invalid or self.invalid_skus):return False
         skus=[item['sku'] for item in bundle['items']] if bundle else [str(sku)]
-        return any((s,self.version(s,effective)[0]) in self.invalid for s in skus)
+        return any(s in self.invalid_skus or (s,self.version(s,effective)[0]) in self.invalid for s in skus)
 
     def version(self,sku,day):
+        if str(sku) in self.invalid_skus:return None,None
         versions=self.prices.get(str(sku),{})
         key=max((d for d in versions if d<=day),default=None)
         return key,versions.get(key)
@@ -194,11 +276,17 @@ class Rates:
         effective=override.get('dispatch',day)
         return [i for i in self.bundles[sn]['items'] if not self.version(i['sku'],effective)[1]]
 
+    def fee_rule(self,day):
+        if self.invalid_bundle_date:return None
+        since=max((d for d in self.bundle_fees if d<=day),default=None)
+        return self.bundle_fees.get(since,{'mode':'strict'})
+
     def _mixed_cost(self,items,day):
         units=0
         once={}
-        since=max((d for d in self.bundle_fees if d<=day),default=None)
-        maximum=self.bundle_fees.get(since,{}).get('mode')=='max'
+        rule=self.fee_rule(day)
+        if rule is None:return None
+        maximum=rule['mode']=='max'
         for i in items:
             _,rate=self.version(i['sku'],day)
             if i['sku'] in self.money_skus or not rate or rate.get('charge') or type(rate['unit'])!=int or rate['unit']<0:return None
@@ -220,14 +308,14 @@ class Rates:
         from aftercare import no_fulfilment
         waived=official and no_fulfilment(exempt,sn,day,income,qty)
         if self.anchor_gap(sku,day,exempt):return None,waived
-        if self.price_conflict(sn,sku,day,qty) and (not waived or str(sku) in self.money_skus):
+        if self.price_conflict(sn,sku,day,qty) and (not waived or sn in self.invalid_orders or str(sku) in self.money_skus):
             return None,waived
         if waived:return 0,True
         return self.resolve(sn,sku,day,qty),False
 
     def resolve(self,sn,sku,day,qty):
         """An override must still describe this same order. A missing rate remains unknown."""
-        if sn in self.link_conflicts:return None
+        if sn in self.link_conflicts or sn in self.invalid_orders:return None
         bundle=self.bundle(sn,sku,day,qty)
         if (not sku and not bundle) or not day or type(qty)!=int or qty<=0:
             return None
@@ -329,8 +417,12 @@ def journal(db,mid):
         return []
     rows=db.execute("""SELECT seq,stamp,kind,memo,changes,impact,undone FROM p_cost_log
                        WHERE mid=? ORDER BY seq DESC""",(mid,))
-    return [dict(id=i,stamp=t,kind=k,memo=m,changes=json.loads(c),impact=json.loads(a),undo=u)
-            for i,t,k,m,c,a,u in rows]
+    result=[]
+    for i,t,k,m,c,a,u in rows:
+        changes,impact=read_changes(c),read_version(a)
+        require(changes is not None and impact is not None,'成本变更记录损坏，暂停变更及撤销')
+        result.append(dict(id=i,stamp=t,kind=k,memo=m,changes=changes,impact=impact,undo=u))
+    return result
 
 
 def persist(db,mid,changes,kind,memo,impact,undo=None):

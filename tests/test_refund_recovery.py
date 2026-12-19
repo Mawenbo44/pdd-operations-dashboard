@@ -30,7 +30,7 @@ class Recovery(unittest.TestCase):
         self.shop=dict(name='合成',mall_id=1,cdp_port=1234)
         self.enterContext(patch.object(collect_details,'resolve_mall_id',return_value=1))
 
-    def phase(self,*,daily=False):
+    def phase(self,*,daily=False,results=None):
         # The repair stage must use the real plan, not depend on a full import.
         stack=self.enterContext
         stack(patch.dict(os.environ,PDD_ACCOUNT_DIR=str(self.f.root)))
@@ -48,7 +48,34 @@ class Recovery(unittest.TestCase):
             stack(patch.object(getattr(collect_phase,module),'collect'))
         stack(patch('launch_monitor.collect'))
         stack(patch('morning_review.repair_prior'))
+        for source,value in (results or {}).items():
+            fn=(collect_phase.statement_sync.collect_reports if source=='ad_report'
+                else getattr(collect_phase,source).collect)
+            fn.return_value=value
         return collect_phase.run(daily=True) if daily else collect_phase.run(repair=True)
+
+    def test_phase_exposes_partial_sources_and_clears_only_after_coverage(self):
+        self.src.collect()
+        partial=dict(refund_backfill=dict(remaining=8),traffic=dict(remaining=2),
+                     ad_report=dict(remaining=4,spend=1,performance=3))
+        self.assertEqual(self.phase(daily=True,results=partial),1)
+        def states():
+            return {k:(s,t) for k,s,t in self.f.ledger.execute(
+                'select source,status,msg from source_state where mid=1') if k in partial}
+        for source,value in partial.items():
+            status,msg=states()[source]
+            self.assertEqual(status,'partial')
+            self.assertIn(str(value['remaining']),msg)
+        self.assertIn('效果',states()['ad_report'][1])
+        self.assertEqual(self.phase(daily=True,results={k:dict(remaining=0) for k in partial}),0)
+        self.assertEqual(states(),dict.fromkeys(partial,('ok','')))
+
+    def test_unpublished_traffic_and_trade_are_waiting_not_ok_or_failed(self):
+        self.src.collect()
+        for results in (dict(traffic='waiting'),dict(trade_display='waiting'),
+                        dict(traffic=dict(productPending=1,remaining=0))):
+            self.assertEqual(self.phase(daily=True,results=results),3)
+        self.assertEqual(self.phase(daily=True,results=dict(traffic='waiting',refund_backfill=dict(remaining=1))),1)
 
     def test_daily_prioritizes_closed_sources_and_leaves_research_to_repair(self):
         self.src.collect(self.row)
@@ -181,6 +208,26 @@ class Recovery(unittest.TestCase):
                 with self.assertRaises(ValueError):morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
                 self.assertFalse(self.f.db.execute("select * from detail_daily where state_date=?",(str(hole),)).fetchone())
 
+    def test_missing_prior_trade_row_stays_pending_without_loop_or_neighbor_writes(self):
+        import detail_store, morning_review
+        def report(day):
+            return dict(stateDate=str(day),payOrdrAmt=0,payOrdrCnt=0,payOrdrUsrCnt=0,
+                        payUvRto=0,sucRfOrdrAmt1d=0,sucRfOrdrCnt1d=0)
+        a,b=self.today-dt.timedelta(days=12),self.today-dt.timedelta(days=9)
+        detail_store.save_daily(self.f.db,1,[report(d) for d in ledger.dates(self.first,self.last)
+                                            if d not in (str(a),str(b))])
+        with patch.object(collect_details,'post',side_effect=[dict(dayList=[report(b)]),
+                                                            dict(dayList=[report(a)])]) as read:
+            with self.assertRaisesRegex(ValueError,'缺行 1 天'):
+                morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(self.f.ledger.execute("""select day,status from source_days
+                where source='trade_retry' and mid=1""").fetchall()[0][:],(str(a),'missing'))
+            for _ in range(2):morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(read.call_args.args[3]['queryDate'],str(a+dt.timedelta(days=1)))
+            self.assertFalse(self.f.ledger.execute("select * from source_days where source='trade_retry'").fetchall())
+
     def test_final_states_are_not_polled_daily_but_a_missing_book_still_is(self):
         import refund_recovery, incremental_collect
         statuses=('已撤销','售后单失败','换货补寄成功','退款关闭','确认完成补寄','已关闭','已完成')
@@ -202,6 +249,29 @@ class Recovery(unittest.TestCase):
             self.collect()
             self.collect()
             self.assertEqual(read.call_count,1)
+
+    def test_twelfth_conflict_cannot_starve_thirteenth_window(self):
+        import refund_recovery
+        self.src.collect()
+        days=[self.last-dt.timedelta(days=i*2) for i in range(13)]
+        with self.f.ledger as db:
+            db.executemany("delete from source_days where mid=1 and source='refunds' and day=?",
+                           [(str(d),) for d in days])
+        apply=ledger_import.refund_snapshot
+        def save(folder,mid,rows,first,last):
+            if first!=days[-1]:raise ledger_import.RefundConflict('合成冲突')
+            apply(folder,mid,rows,first,last)
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])) as read, \
+                patch.object(ledger_import,'refund_snapshot',side_effect=save):
+            for n in (13,12):
+                with self.assertRaisesRegex(ValueError,f'待补 {n} 天'):self.collect()
+                self.assertEqual(read.call_count,12)
+                read.reset_mock()
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),set(days[:-1]))
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])):
+            self.collect()
+        self.assertFalse(refund_recovery.due(self.f.root,1,self.today))
+        self.assertFalse(db.execute("select day from source_days where source='refund_retry'").fetchall())
 
     def test_daily_quota_excludes_old_applications_archive_cache_and_disputes(self):
         import refund_recovery

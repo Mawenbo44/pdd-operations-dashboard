@@ -94,10 +94,14 @@ def collect(folder, cdp, shop, mid, today):
         return
     cache = read_cache(Path(folder),mid)
     observed = _observed(cache,today)
-    conflict = False
-    for index, (first,last) in enumerate(windows(pending)):
-        if index >= MAX_WINDOWS:
-            break
+    # Separate retry scheduling from the verified application days. A
+    # disputed recent window must not starve an older, untried one.
+    with closing(ledger.connect(folder,True)) as db:
+        attempts=dict(db.execute("select day,attempt from source_days where mid=? and source='refund_retry'",(mid,)))
+    plan=sorted(windows(pending),key=lambda w:min(attempts.get(d) or '' for d in ledger.dates(*w)))
+    conflicts=set()
+    blocked=0
+    for first,last in plan[:MAX_WINDOWS]:
         resolve_mall_id(cdp, [], mid)
         rows = _pages(cdp, shop, mid, midnight(first), midnight(last+DAY)-1)
         try:
@@ -123,6 +127,17 @@ def collect(folder, cdp, shop, mid, today):
         except RefundConflict:
             # A disputed record is local to its window. Authentication, shop
             # identity, page integrity and database failures still stop now.
-            conflict = True
-    if due(folder, mid, today) or conflict:
-        raise ValueError('售后申请日仍缺完整凭据，保留已采结果')
+            conflicts.update(ledger.dates(first,last))
+            blocked+=1
+    remaining={str(d) for d in due(folder,mid,today)} | conflicts
+    if attempts or conflicts:
+        with closing(ledger.connect(folder)) as db,db:
+            db.executemany("delete from source_days where mid=? and source='refund_retry' and day=?",
+                           [(mid,d) for d in attempts.keys()-remaining])
+            db.executemany("insert or replace into source_days values(?,'refund_retry',?,'conflict',null,null,?)",
+                           [(mid,d,ledger.stamp()) for d in sorted(conflicts)])
+    if remaining:
+        complete=sum(remaining.isdisjoint(ledger.dates(*w)) for w in plan[:MAX_WINDOWS])
+        left=sum(1 for _ in windows({dt.date.fromisoformat(d) for d in remaining}))
+        raise ledger.IncompleteCoverage(f'售后申请日待补 {len(remaining)} 天。本轮补齐 {complete} 批，'
+                                        f'冲突 {blocked} 批，余 {left} 批，下轮优先补未查日期。')

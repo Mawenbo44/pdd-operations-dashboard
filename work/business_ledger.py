@@ -210,6 +210,10 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False,closed_only=False)
                 failure(db,mid,'bills',start,end)
                 raise
 
+class IncompleteCoverage(ValueError):
+    """A bounded collection finished with known gaps. Only include safe counts."""
+
+
 def mark(folder,mid,source,status,message):
     with closing(connect(folder)) as db,db:
         db.execute('insert or replace into source_state values(?,?,?,?,?)',(mid,source,status,stamp(),message))

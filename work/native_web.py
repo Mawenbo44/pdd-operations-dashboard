@@ -23,6 +23,7 @@ from contextlib import closing
 import business_ledger
 import collection_report
 import merchant_console
+from reconciliation_rules import display_day
 import sqlite3
 from urllib.parse import parse_qs
 
@@ -108,11 +109,14 @@ def overview(day,rows=None):
             continue
         folder=accounts.BASE/row['id']
         try:
-            data=profit_store.data(folder,row['mall'])
-            summary=data['selected'].get(day)
+            data=merchant_console.fetch(folder,int(row['mall']),row['label'],'summary')
+            summary=next((r for r in data['days'] if r['day']==day),None)
             if summary:
-                item.update({k:summary.get(k) for k in ('income','cost','refund','spend','orders','fee','other','profit','estimated','gaps')})
-            item['stamp']=data['incremental']['stamp']
+                summary=display_day(summary,data['today'])
+                item.update({k:summary.get(k) for k in ('income','cost','refund','spend','orders','fee','other','profit','estimated','gaps','profitConfirmed')})
+                if item['profit'] is None and not item['gaps']:
+                    item['gaps']=[summary.get('profitPendingReason') or '利润待核']
+            item['stamp']=data['stamp']
             state=folder/'sync-status.json'
             if state.exists():
                 info=json.loads(state.read_text(encoding='utf8'))
@@ -215,6 +219,7 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_response(status)
         if status==200 and self.command=='GET' and (path in ('/accounts/data','/me') or summary):
             self.send_header('X-Desk-Version',desk_page()[0])
+            self.send_header('X-Desk-Today',str(datetime.datetime.now(business_ledger.TZ).date()))
         if static or summary:self.send_header('Vary','Accept-Encoding')
         if static:self.send_header('ETag',tag)
         if compressed:self.send_header('Content-Encoding','gzip')
@@ -261,7 +266,8 @@ class Gateway(BaseHTTPRequestHandler):
         public = source=='public'
         scheduled = source=='schedule'
         if path=='/me' and self.command=='GET':
-            return self.send(200,json.dumps(dict(role=role,primary=workspace=='primary')),'application/json')
+            return self.send(200,json.dumps(dict(role=role,primary=workspace=='primary',
+                today=str(datetime.datetime.now(business_ledger.TZ).date()))),'application/json')
         if path.startswith('/_binding/'):
             key=path.removeprefix('/_binding/')
             if (source=='binding' and self.command=='GET' and role=='owner' and
@@ -293,7 +299,13 @@ class Gateway(BaseHTTPRequestHandler):
                 day=datetime.date.fromisoformat(parse_qs(urlsplit(self.path).query)['day'][0])
             except (ValueError,KeyError):
                 return self.send_error(400)
-            return self.send(200,json.dumps(overview(str(day),accounts.listing(workspace)),allow_nan=False),'application/json')
+            with summary_gate(workspace):
+                rows=accounts.listing(workspace)
+                view=overview(str(day),rows)
+                if any(r['status']=='ready' and report_binding(r['id'],workspace)!=
+                       (accounts.BASE/r['id'],int(r['mall']),r['label']) for r in rows if r.get('mall')):
+                    return self.send_error(404)
+            return self.send(200,json.dumps(view,allow_nan=False),'application/json')
         if path in ('/desk/v1/launch-photo','/desk/v1/launch-upload'):
             import ops_center,launch_media,ops_publish
             try:
@@ -380,14 +392,25 @@ class Gateway(BaseHTTPRequestHandler):
                 return self.send(400,json.dumps(dict(error=msg)),'application/json')
             except (sqlite3.Error,OSError):return self.send_error(503)
         if path=='/desk/v1/assistant':
-            import shop_assistant
+            import shop_assistant,assistant_access
+            def access():
+                return assistant_access.access(accounts.BASE,workspace,role,shop_assistant.capabilities())
             if self.command=='GET':
-                return self.send(200,json.dumps(shop_assistant.capabilities()),'application/json')
+                return self.send(200,json.dumps(access()[0]),'application/json')
             if self.command!='POST' or self.headers.get('Origin')!=ORIGIN or self.headers.get('X-Dashboard')!='sync':
                 return self.send_error(403)
             try:
                 body=read_json(self,16384)
-                result=shop_assistant.respond(accounts.BASE,workspace,body,merchant_console.fetch)
+                if isinstance(body,dict) and body.get('action')=='access':
+                    if role!='owner':return self.send_error(403)
+                    try:assistant_access.update(accounts.BASE,workspace,role,body)
+                    except assistant_access.Stale:return self.send_error(409)
+                    except accounts.MaintenanceBusy:return self.send_error(503)
+                    except ValueError:
+                        return self.send(400,json.dumps({'error':'请核对外部模型授权与每月请求上限'}),'application/json')
+                    return self.send(200,json.dumps(access()[0]),'application/json')
+                result=shop_assistant.respond(accounts.BASE,workspace,body,merchant_console.fetch,authorize=access()[1])
+                if role=='owner':result['modelStatus']=access()[0]
                 return self.send(200,json.dumps(result,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8')
             except BodyError:raise
             except LookupError:return self.send_error(404)

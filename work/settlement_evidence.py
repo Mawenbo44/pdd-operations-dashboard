@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 import datetime as dt
 
-from cash_rules import classify, RECEIPT, COUPON_IN, SPLIT
+from cash_rules import classify, RECEIPT, COUPON_IN, SPLIT, order_posting
 from marketing_subsidies import identifier
 from receivable_check import receipt_evidence
 
@@ -109,6 +109,7 @@ def _reversals(folder,mid,cache,lines,bills,closed):
         sn=bill['sn']
         if sn not in unshipped:continue
         if bill['kind']=='退款' or bill['detail']=='退款退优惠券':
+            if not order_posting(bill['amount'],bill['kind'],bill['detail'],bill['description']):continue
             debited[sn]=max(debited.get(sn,''),bill['day'])
         elif bill['kind'] in ('交易收入','优惠券结算') or bill['amount'] is None or bill['amount']>0:
             unshipped.discard(sn)

@@ -3,6 +3,7 @@ import csv
 import io
 import re
 import zipfile
+from reconciliation_rules import display_day
 
 
 BASE_SHEETS=(
@@ -123,9 +124,9 @@ def package(summary,tables):
         archive.writestr('00 说明.txt',note.encode('utf-8-sig'))
         daily=[]
         for day in summary['days']:
-            if day.get('profitConfirmed') is False and day['day']<end:
-                day=dict(day,profit=None,gaps=[day['profitPendingReason']])
-            state='、'.join(day['gaps']) or ('待核算' if day['profit'] is None else '含预估' if day['estimated'] else '已核算')
+            day=display_day(day,end)
+            state='、'.join(day['gaps']) or ((day.get('profitPendingReason') or '待核算')
+                    if day['profit'] is None else '含预估' if day.get('estimated') else '已核算')
             daily.append([day.get(k) for k in KEYS]+[state]+[day.get(k) for k in REFUND_KEYS]
                          +[(day.get('payment') or {}).get(k) for k in PAYMENT_KEYS]+checks(day,policy)+receipt_columns(day)
                          +[(day.get('accounting') or {}).get('reference'),

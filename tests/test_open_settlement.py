@@ -56,6 +56,22 @@ class OpenSettlement(unittest.TestCase):
                         order_days=[],refund_days=[],bills=self.live,refunds={},sales={})
         incremental_profit.save_cache(self.f.root,self.cache)
 
+    def test_shipping_debit_neither_blocks_accrual_nor_replaces_principal(self):
+        f=self.f
+        f.bill('postage',f.b,-7,desc='售后费用-运费补偿')
+        with self.cash as db:ledger.record(db,1,'bills',{f.b:1})
+        day=self.result()
+        self.assertEqual((day['refund'],day['other']),(90,7))
+        self.assertEqual(day['receivableRefunds'],{'one':('a',90)})
+        with self.cash as db:db.execute("update bills set description='售后费用-运费补偿异常'")
+        self.assertFalse(self.result().get('receivableRefunds'))
+
+    def test_same_day_shipping_is_separate_from_open_pair(self):
+        self.live['postage']=[self.date,'a',-7,'退款','退款','售后费用-运费补偿']
+        self.settlement()
+        self.assertEqual(self.result()['receivableRefunds'],{'one':('a',90)})
+        self.assertEqual(self.f.results()[0][self.date]['other'],7)
+
     def test_same_principal_before_during_and_after_settlement(self):
         self.settlement()
         f=self.f

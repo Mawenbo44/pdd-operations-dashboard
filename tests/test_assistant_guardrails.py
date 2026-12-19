@@ -135,7 +135,7 @@ class FollowUpScope(TestCase):
     def ask(self,question,**kwargs):
         body=dict(shops=self.ids,question=question)
         body.update(kwargs)
-        return ai.respond(self.base,'mine',body,self.fetch)
+        return ai.respond(self.base,'mine',body,self.fetch,authorize=lambda *_:True)
 
     def test_local_answer_and_comparison_recheck_after_assembling_the_report(self):
         for module,func in ((ai,'format_metrics'),(dec,'compare')):
@@ -271,7 +271,7 @@ class ModelChecks(TestCase):
         return ctx.start()
 
     def ask(self,q='利润怎么样',mode='deep'):
-        return ai.respond(Path('.'),self.id(),dict(shops=[self.shop['id']],question=q,mode=mode),None)
+        return ai.respond(Path('.'),self.id(),dict(shops=[self.shop['id']],question=q,mode=mode),None,authorize=lambda *_:True)
 
     def test_versioned_models_and_authorized_fallback(self):
         primary=reply('gpt-6.3-astra-2026-12-01')
@@ -297,7 +297,7 @@ class ModelChecks(TestCase):
             self.assertIn('繁忙',self.ask()['reason'])
             self.assertEqual(provider.call_count,10)
             isolated=ai.respond(Path('.'),self.id()+'.other',
-                                dict(shops=[self.shop['id']],question='利润怎么样',mode='deep'),None)
+                                dict(shops=[self.shop['id']],question='利润怎么样',mode='deep'),None,authorize=lambda *_:True)
             self.assertEqual(isolated['provider'],'openai')
             clock.monotonic=lambda:60
             self.assertEqual(self.ask()['provider'],'openai')

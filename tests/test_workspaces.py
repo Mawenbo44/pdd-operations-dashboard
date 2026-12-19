@@ -154,6 +154,36 @@ class Registry(unittest.TestCase):
         from test_decisions import sample,dec
         model=dec.analyze(*sample())
         ask={'shops':[self.original],'question':'昨天赚了多少钱？','mode':'standard'}
+        assistant='/desk/v1/assistant'
+        grant=dict(action='access',revision=0,providers=['deepseek'],monthlyLimit=2)
+        with patch('shop_assistant.configured_key',return_value='synthetic'):
+            for role in ('operator','viewer'):
+                self.assertEqual(query(assistant,'primary',role,grant)[0],403)
+            self.assertFalse(json.loads(query(assistant,'primary','owner')[1])['standard'])
+            status,payload=query(assistant,'primary','owner',grant)
+            self.assertEqual(status,200)
+            access=json.loads(payload)
+            self.assertTrue(access['standard'])
+            self.assertFalse(access['deep'])
+            self.assertEqual(query(assistant,'primary','owner',grant)[0],409)
+            self.assertFalse(json.loads(query(assistant,self.other,'owner')[1])['standard'])
+            self.assertFalse(json.loads(query(assistant,'primary','viewer')[1])['standard'])
+            self.assertTrue(json.loads(query(assistant,'primary','operator')[1])['standard'])
+            with patch.object(web.merchant_console,'fetch',return_value=model), \
+                    patch('shop_assistant.call_provider',return_value='请核对经营周期') as provider:
+                for role in ('viewer','owner','operator','owner'):
+                    status,payload=query(assistant,'primary',role,ask)
+                    self.assertEqual(status,200)
+                    if role=='viewer':provider.assert_not_called()
+                    if role=='owner':
+                        self.assertEqual(json.loads(payload)['modelStatus']['access']['used'],provider.call_count)
+                    else:self.assertNotIn('modelStatus',json.loads(payload))
+                self.assertEqual(provider.call_count,2)
+            capped=json.loads(query(assistant,'primary','owner')[1])
+            self.assertFalse(capped['standard'])
+            self.assertEqual(capped['access']['used'],2)
+            denied=dict(grant,revision=access['access']['revision'],providers=[],monthlyLimit=0)
+            self.assertEqual(query(assistant,'primary','owner',denied)[0],200)
         with patch.object(web.merchant_console,'fetch',return_value=model), \
              patch('shop_assistant.capabilities',return_value={'standard':False,'deep':False}), \
              patch('shop_assistant.call_provider',side_effect=AssertionError('模拟测试不得调用外部模型')):

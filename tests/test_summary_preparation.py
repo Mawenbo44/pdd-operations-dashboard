@@ -45,7 +45,8 @@ class SummaryPreparation(unittest.TestCase):
     @staticmethod
     def build_book(folder,mid,label):
         state=json.loads((folder/'sync-status.json').read_text())
-        return dict(sync=state,days=[dict(profit=100*mid)],inspection=dict(verified=1)),{'private':{}},{}
+        return dict(sync=state,today='2026-06-02',days=[dict(day='2026-06-01',profit=100*mid,
+                    profitConfirmed=True)],inspection=dict(verified=1)),{'private':{}},{}
 
     def run_scan(self):
         import desk_preload
@@ -67,6 +68,18 @@ class SummaryPreparation(unittest.TestCase):
         self.assertIsNone(desk.cached_summary(self.one[0],1,'其他'))
         self.assertEqual(desk.fetch(*self.one,'private'),{})
         self.assertEqual(self.build.call_count,3)
+
+    def test_cached_profit_requires_positive_confirmation_or_explicit_open_estimate(self):
+        day,today='2026-06-01','2026-06-02'
+        original=[dict(day=day,profit=100),dict(day=day,profit=0,profitConfirmed=True),
+                  dict(day=day,profit=100,profitConfirmed=1),
+                  dict(day=day,profit=100,profitConfirmed=True,accounting=dict(replay='conflict')),
+                  dict(day=today,profit=100),dict(day=today,profit=200,profitConfirmed=False),
+                  dict(day=today,profit=300,profitConfirmed=False,estimated=True),
+                  dict(day=today,profit=400,profitConfirmed=True)]
+        result=desk._summary_view(dict(days=original,today=today),'a')
+        self.assertEqual([r['profit'] for r in result['days']],[None,0,None,None,None,None,300,None])
+        self.assertEqual(original[0]['profit'],100)
 
     def test_disputed_closed_amount_is_never_served_as_profit_by_any_cache(self):
         # The internal reconciliation keeps its calculation for diagnosis.

@@ -54,7 +54,11 @@ class Patrol:
                 status=folder/'sync-status.json'
                 if status.is_file() and json.loads(status.read_text(encoding='utf8')).get('busy'):
                     continue
+                started=time.monotonic()
                 until=desk.prepare_summary(folder,mid,label,sig)
+                elapsed=time.monotonic()-started
+                if elapsed>=POLL_SECONDS:
+                    logging.warning('店铺汇总预热用时 %.2f 秒，%s',elapsed,'已就绪' if until is not None else '未采用')
                 if until is not None:self.next_read[key]=(sig,until)
             except Exception:
                 # A damaged book must neither expose its contents in logs nor
