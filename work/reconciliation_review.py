@@ -199,7 +199,7 @@ def details(days,tables,today,products):
         gaps=[g for g in day.get('gaps',[]) if g!=SUPPLEMENT_COST_GAP and ('件缺成本' in g or 'SKU 成本' in g)]
         if gaps:add(d,'成本','缺资料','、'.join(gaps),'利润待核','按成交日补充有效的 SKU 成本。')
         if SUPPLEMENT_COST_GAP in day.get('gaps',[]):
-            add(d,'成本','缺资料',SUPPLEMENT_COST_GAP,'利润待核','在成本管理中选择补差价计法。平台件数代表分，不按实物件数计成本。')
+            add(d,'成本','缺资料',SUPPLEMENT_COST_GAP,'利润待核','在成本管理中选择补差价计法。平台件数是计价单位，不按实物件数计成本。')
         if ORDER_COST_GAP in day.get('gaps',[]):
             add(d,'成本','缺资料',ORDER_COST_GAP,'利润待核','在成本管理的订单成本中填写实际整单总额。')
         if reships[d] and reships[d]==costs[d]:

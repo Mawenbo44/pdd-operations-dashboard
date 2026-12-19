@@ -234,7 +234,7 @@ function metrics(keys,cur,prev){
   else if(!ok(v))change=k==='profit'?'查看核算缺口':'查看数据来源';
   else if(state.hi>=today())change='当日尚未结账';
   else if(prior===0)change=v===0?'上期同为零':'上期为零';
-  else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
+  else if(ok(prior)){const delta=(v-prior)/Math.abs(prior);change=(delta>0?'↑ ':delta<0?'↓ ':'')+fmt(Math.abs(delta),'percent');direction=delta===0?'':(delta>0)!==['spend','success','refund','debited','fee','other','cost','share','refundOrders'].includes(k)?'good':'loss'}
   const reviewing=state.page==='profit'&&scope?.pending.length&&['beforeCost','cost'].includes(k);
   let value=ok(v)?esc(fmt(v,type))+(unit?' <small>'+unit+'</small>':''):missing&&scope.costDays?'待补成本':k==='profit'||reviewing?'待核算':'待补齐';
   const home=state.page==='home',headline=home&&(i===0||k==='profit');
@@ -708,11 +708,19 @@ function discountMatched(p){
 }
 function receiptsMatched(row){
  const p=row?.payment, s=p?.settledReceipts;
- return !!s&&row.accounting?.paymentBasis==='settlement'&&p.settlementVerified===true&&p.verification==='settled'&&
+ if(!s)return false;
+ const reversed=s.reversed??0,valid=v=>Number.isSafeInteger(v)&&v>=0;
+ const population=s.bridge?
+  [p.sameDay,p.laterDeals,p.priorPaid,s.reversed].every(valid)&&
+   s.orders===p.sameDay+p.priorPaid&&p.paidOrders===p.sameDay+p.laterDeals&&
+   s.orders===row.detailOrders&&p.paidAmount===p.sameDayAmount+p.laterDealsAmount&&
+   row.income===p.sameDayAmount+p.priorPaidAmount:
+  !reversed&&s.orders>0&&s.orders===p.paidOrders&&s.total===p.paidAmount;
+ return population&&row.accounting?.paymentBasis==='settlement'&&p.settlementVerified===true&&p.verification==='settled'&&
   row.available?.paymentProof===true&&p.receiptDelta===0&&p.orderDelta===0&&p.amountDelta>0&&s.day===row.day&&
-  [s.buyer,s.coupon,s.total,s.orders].every(v=>Number.isSafeInteger(v)&&v>=0)&&s.orders>0&&
-  s.orders===p.paidOrders&&s.orders===p.reportedOrders&&s.total===p.paidAmount&&s.total===row.income&&
-  s.total===s.buyer+s.coupon&&s.reported===p.reportedAmount&&s.total-s.reported===p.amountDelta
+  [s.buyer,s.coupon,s.total,s.orders,p.paidAmount,p.paidOrders].every(valid)&&
+  p.paidOrders===p.reportedOrders&&s.total===row.income&&
+  s.total===s.buyer+s.coupon+reversed&&s.reported===p.reportedAmount&&p.paidAmount-s.reported===p.amountDelta
 }
 function paymentDifferences(){
  const rows=chosen().flatMap(shop=>slice([shop]).filter(d=>Number.isSafeInteger(d?.payment?.amountDelta)&&d.payment.amountDelta!==0)
@@ -727,8 +735,10 @@ function paymentDifferences(){
  const dates=new Set(scope.map(x=>x.row.day)).size,shops=new Set(scope.map(x=>x.shop.id)).size;
  const count=(chosen().length>1?shops+' 家店共涉及 ':'')+dates+' 天';
  const counts=scope.every(x=>x.p.orderDelta===0)?'订单数一致':'部分订单数待核';
+ const mixed=receipts.some(x=>x.p.settledReceipts.bridge);
  const message=verified?(receipts.length?
-  count+'的订单已核实。'+fmt(sum(receipts.map(x=>x.p.paidOrders)))+' 笔订单的买家回款和平台券均与实收一致，回款差额 ¥0.00。'+
+  count+'的订单已核实。'+(mixed?'已按支付日和成交日分别核对，回款及全退冲销差额 ¥0.00。':
+   fmt(sum(receipts.map(x=>x.p.paidOrders)))+' 笔订单的买家回款和平台券均与实收一致，回款差额 ¥0.00。')+
    (discounts.length?'另核实商家营销优惠 '+amount(discounts)+'。':'')+'利润按实收计算。':
   count+'的订单已对平。日报包含商家营销优惠 '+amount(discounts)+'，核对后差额 ¥0.00。利润按实收计算。'):
   count+'的日报和订单金额不同，'+counts+'。待核部分'+
@@ -868,7 +878,7 @@ function reviewForm(item){
  $('details').append(form)
 }
 function downloadCsv(title,output){
-  function csv(v){v=String(v??'');if(/^[\t\r\n ]*[=+@-]/.test(v)&&!/^[-+]?\d+(\.\d+)?$/.test(v)||/^\d{12,}$/.test(v))v="'"+v;return '"'+v.replaceAll('"','""')+'"'}
+  function csv(v){v=String(v??'');if((/^\s*[=+@-]/.test(v)&&!/^[-+]?\d+(\.\d+)?$/.test(v))||/^\d{12,}$/.test(v)||/^[\t\r\n]/.test(v))v="'"+v;return '"'+v.replaceAll('"','""')+'"'}
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',output.map(row=>row.map(csv).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download=pages[state.page]+'-'+title+'-'+state.lo+'_'+state.hi+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
 
@@ -1111,7 +1121,7 @@ function fullRows(d,k,daily){
  const accrued=r=>Number.isSafeInteger(r[20])&&r[20]>0&&r[14]===null&&r[15]===null?r[20]:0;
  const orderMargin=r=>r.length>19?r[19]:[10,11,14,15,16].every(j=>ok(r[j]))?r[10]-r[14]-r[15]-r[16]-r[11]:null;
  const names=new Map(d.catalog.rows);
- if(k==='items')return {fields:d.items.fields,rows:active.map(r=>supplements.has(r[1])?r.map((value,i)=>i===6?value+' 分':value):r)};
+ if(k==='items')return {fields:d.items.fields,rows:active.map(r=>supplements.has(r[1])?r.map((value,i)=>i===6?value+(d.items.denominations?.[r[2]]===100?' 元':' 分'):value):r)};
  if(['traffic','goods','products'].includes(k))return {fields:['日期','商品ID','商品名称',...d[k].fields.slice(2).map((label,i)=>k==='traffic'&&i===4?'成交日差异':label)],rows:d[k].rows.filter(r=>between(r[0])).map(r=>[r[0],r[1],names.get(String(r[1])),...r.slice(2)])};
  if(k==='campaigns')return {fields:[...d.campaigns.fields,'归因投产倍'],rows:d.campaigns.rows.filter(r=>between(r[0])).map(r=>[...r,ratio(r[5],r[4])])};
  const group=(rows,key)=>{const m=new Map();for(const r of rows){const id=key(r);if(!m.has(id))m.set(id,[]);m.get(id).push(r)}return m};

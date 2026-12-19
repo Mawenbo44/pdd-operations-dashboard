@@ -15,19 +15,13 @@ class Overview extends StatelessWidget {
       required this.onAll,
       required this.onRefresh});
 
-  String shopTime(ShopReport shop) {
-    final instant = DateTime.tryParse(shop.stamp ?? '');
-    if (instant == null || !instant.isUtc) return '时点待核';
-    final cn = instant.add(const Duration(hours: 8));
-    return cn.toString().substring(0, 16);
-  }
+  String shopTime(ShopReport shop) => beijingTime(shop.stamp) ?? '时点待核';
 
   @override
   Widget build(BuildContext context) {
     final picks = report.priorities;
     final count = report.all.map((c) => c.id).toSet().length;
-    final asOf =
-        DateTime.tryParse(report.asOf)?.toUtc().add(const Duration(hours: 8));
+    final asOf = beijingTime(report.asOf);
     return RefreshIndicator(
         onRefresh: onRefresh,
         child: ListView(
@@ -99,12 +93,11 @@ class Overview extends StatelessWidget {
               for (final shop in report.shops)
                 Text('${shop.label} · ${shopTime(shop)}',
                     style: type(12, color: muted)),
-              if (asOf != null)
                 Center(
                     child: Padding(
                         padding: const EdgeInsets.only(top: 14),
                         child: Text(
-                            '报表生成于 ${asOf.toString().substring(5, 16)} · 北京时间',
+                            asOf == null ? '报表生成时点待核' : '报表生成于 ${asOf.substring(5)} · 北京时间',
                             style: type(12, color: muted)))),
             ]));
   }

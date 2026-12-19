@@ -20,12 +20,14 @@ sys.path[:0] = [str(ROOT / p) for p in ("work", "deploy/login", "tests")]
 
 import account_manager
 import auth
+import cost_book
 import decisions
 import marketing_subsidies
 import members
 import native_web
 import operator_analysis
 import order_checks
+import profit_calc
 import refund_analysis
 import shop_assistant
 import test_decisions
@@ -56,7 +58,8 @@ class FixtureSite(auth.Handler, native_web.Gateway):
         if not actor:
             return self.reply(401, {})
         # Stand in for the authenticated reverse proxy on this isolated server.
-        for name, value in (("Gateway", "1"), ("Workspace", actor["workspace"]),
+        for name, value in (("Gateway", "public"), ("Proxy-Token", self.server.test_proxy),
+                            ("Workspace", actor["workspace"]),
                             ("Role", actor["role"])):
             key = "X-Pdd-" + name
             del self.headers[key]
@@ -92,6 +95,25 @@ def sample_after_sales(day, section, *, verified):
     return tables[section]
 
 
+def check_profit(row, today):
+    """Run the synthetic day through the same Python engine as the ledger."""
+    day = row['day']
+    def yuan(fen):
+        return f'{fen//100}.{fen%100:02d}'
+    trade = json.dumps(dict(stateDate=day, payOrdrAmt=yuan(row['gmv']),
+                            payOrdrCnt=1, sucRfOrdrAmt1d=yuan(row['refund']), sucRfOrdrCnt1d=1))
+    rate = cost_book.Rates([dict(sku='sku', since=day, cents=row['cost'])])
+    result = profit_calc.calculate_day(
+        day, [dict(sn='sale', sku='sku', qty=1, income=row['income'])],
+        [dict(sn='sale', status='退款成功', cents=row['refund'])], [], None, trade,
+        {('daily', day):dict(status='complete', row_count=1, settled=True)},
+        {k:[(day, day)] for k in ('orders','refunds')}, rate, today,
+        dict(spend_source='官方分天报表', spend=row['spend'], bill_ready=True,
+             other=row['other'], fee=row['fee'], refundGap=False))
+    if result['gaps'] or any(result[k]!=row[k] for k in ('profit','income','refund','spend','cost','fee','other')):
+        raise AssertionError('合成报表与 Python 逐日利润计算不符')
+
+
 def sample_report(folder, mall, label, section, window=None, *, question=""):
     if mall == 1 and "缺报演练" in question:
         raise OSError("Synthetic report unavailable")
@@ -115,6 +137,8 @@ def sample_report(folder, mall, label, section, window=None, *, question=""):
                 day[field] += 100
             day["adRevenue"] += 100
     if section == "summary":
+        for row in info['days']:
+            check_profit(row, info['today'])
         return info
     if section in ("refundstages", "marketing", "orderchecks"):
         return sample_after_sales(info["days"][-1], section, verified=mall != 2)
@@ -154,11 +178,13 @@ def main():
         base = Path(folder)
         origin = f"http://127.0.0.1:{server.server_port}"
         server.members = members.Members(base / "members.db")
+        server.test_proxy = secrets.token_hex(32)
         password = populate(base, server.members)
         with patch.object(account_manager, "BASE", base), \
                 patch.object(auth, "ORIGIN", origin), \
                 patch.object(auth, "admin_record", return_value=("reserved", None)), \
                 patch.object(native_web, "ORIGIN", origin), \
+                patch.object(native_web.gateway_identity, "credential", return_value=server.test_proxy), \
                 patch.object(native_web.merchant_console, "fetch", sample_report), \
                 patch.object(shop_assistant, "capabilities",
                              return_value=dict(version=1, standard=False, deep=False)), \

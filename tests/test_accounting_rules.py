@@ -73,6 +73,17 @@ class DailyPolicy(unittest.TestCase):
         self.assertEqual(self.check(row)['paymentBasis'],'unverified')
         self.assertFalse(row['profitConfirmed'])
 
+    def test_supplement_rate_is_not_an_ordinary_missing_cost(self):
+        from profit_calc import SUPPLEMENT_COST_GAP
+        for gaps in ([SUPPLEMENT_COST_GAP],[SUPPLEMENT_COST_GAP,'2 件缺成本']):
+            row=self.sample()
+            row.update(cost=None,profit=None,beforeCost=720,gaps=gaps,missingCostOrders=len(gaps))
+            info=self.check(row)
+            self.assertIn('补差价',info['reference'])
+            self.assertNotIn('仅缺',info['reference'])
+            self.assertIn('¥7.20',info['reference'])
+            self.assertFalse(row['profitConfirmed'])
+
     def test_balance_only_when_every_non_cost_input_is_proved(self):
         sample=self.sample()
         sample.update(cost=None,profit=None,beforeCost=720,gaps=['2 件缺成本'],missingCostOrders=1)

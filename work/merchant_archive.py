@@ -29,7 +29,7 @@ PAYMENT_KEYS='status paidOrders orderDelta reportedAmount paidAmount amountDelta
 DAILY+='支付商品总价¥ 支付邮费¥ 满件折扣¥ 满减¥ 同日成团支付额¥ 后续成团支付额¥ 未成团退款支付额¥ 当日付款成交实收¥ 以前付款成交实收¥'.split()
 PAYMENT_KEYS+='goodsTotal freight multiDiscount thresholdDiscount sameDayAmount laterDealsAmount noDealRefundAmount sameDayIncome priorPaidAmount'.split()
 DAILY+='总营销花费¥ 其中结算券花费¥ 平台补贴退回¥ 应收冲减核对时点 对账规则 处理类别 核对事项'.split()
-RECEIPT_FIELDS=['逐单买家回款¥','逐单券入账¥','订单与回款差额¥']
+RECEIPT_FIELDS=['逐单买家回款¥','逐单券入账¥','订单与回款差额¥','未发货全退冲销¥']
 DAILY+=RECEIPT_FIELDS
 DAILY.append('核算参考')
 
@@ -40,7 +40,7 @@ def receipt_columns(day):
     if ((day.get('accounting') or {}).get('paymentBasis')=='settlement'
             and payment.get('settlementVerified') is True and proof.get('day')==day.get('day')
             and payment.get('receiptDelta')==0):
-        return [proof['buyer'],proof['coupon'],payment['receiptDelta']]
+        return [proof['buyer'],proof['coupon'],payment['receiptDelta'],proof.get('reversed',0)]
     return [None]*len(RECEIPT_FIELDS)
 
 

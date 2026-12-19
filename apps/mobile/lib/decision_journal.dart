@@ -3,6 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import 'decision_api.dart';
 import 'desk_connection.dart';
 
+int? journalCents(String value, {bool price = false}) {
+  if (value.isEmpty && !price) return null;
+  if (!RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(value)) {
+    throw const FormatException();
+  }
+  final a = value.split('.');
+  final cents = int.parse(a.first) * 100 +
+      (a.length == 1 ? 0 : int.parse(a.last.padRight(2, '0')));
+  if (price && (cents == 0 || cents > 100000000)) {
+    throw const DeskError('原料到仓价须在 0.01 至 1,000,000 元之间。');
+  }
+  if (cents > 1000000000) throw const DeskError('金额不能超过 10,000,000 元。');
+  return cents;
+}
+
 class DecisionJournal extends StatefulWidget {
   final Future<void> Function(ShopReport, Json) onSave;
   final Report report;
@@ -101,24 +116,21 @@ class _JournalState extends State<DecisionJournal> {
     });
     try {
       final Json data = {...input, ...fixed, 'op': op};
-      int? cents(String s) {
-        if (s.isEmpty) return null;
-        if (!RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(s))
-          throw const FormatException();
-        final a = s.split('.');
-        return int.parse(a.first) * 100 +
-            (a.length == 1 ? 0 : int.parse(a.last.padRight(2, '0')));
-      }
-
       for (final key in ['budget', 'loss', 'value']) {
-        if (input.containsKey(key)) data[key] = cents(input[key]!);
+        if (input.containsKey(key)) {
+          data[key] = journalCents(input[key]!, price: key == 'value');
+        }
       }
       if (op == 'profile' && data['state'] != '计划暂停') data['resume'] = '';
       if (op == 'plan') {
         data['scene'] = int.parse(input['scene']!);
         data['target'] = ['orders', 'uv'].contains(input['metric'])
             ? int.parse(input['target']!)
-            : cents(input['target']!);
+            : journalCents(input['target']!);
+        final target = data['target'];
+        if (target is! int || target < 0 || target > 1000000000) {
+          throw const DeskError('请填写有效的目标值，单数或人次最多为 1,000,000,000。');
+        }
       }
       await widget.onSave(shop, data);
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {

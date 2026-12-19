@@ -112,9 +112,24 @@ class DeskConnection {
             const {'店铺记录已更新，请刷新后再操作', '请刷新后重试'}.contains(body['error'])) {
           throw const DeskError('档案版本已变化，请核对刷新后的记录再操作。', refreshJournal: true);
         }
+        final message = body is Json ? body['error'] : null;
+        if (message is String && message.length <= 100 &&
+            RegExp(r'^(请|前|店铺|尚|输入|数值|当前)[一-龥0-9，。、（） ]+$').hasMatch(message)) {
+          throw DeskError(message);
+        }
         throw const DeskError('请检查档案内容和数值范围后再保存。');
       }
       await res.drain<void>();
+      if (request.method == 'GET' && request.uri.path == '/desk/v1/assistant' &&
+          (res.statusCode == 403 || res.statusCode == 404)) {
+        // Model discovery is optional. Confirm the role on the established
+        // session endpoint before keeping a report on screen.
+        final me = await _json(DeskRequest(Uri(path: '/me')));
+        if (me is! Json || _role == null || me['role'] != _role) {
+          throw const DeskError('登录或权限已变化，请重新登录', signedOut: true);
+        }
+        throw const DeskError('暂时无法查询问答能力，仍可查看经营报表。');
+      }
       if (journal && res.statusCode == 409) {
         throw const DeskError('店铺绑定已变化，请重新登录', signedOut: true);
       }
@@ -187,7 +202,7 @@ class DeskConnection {
       throw const DeskError('店铺尚未就绪或正在采集');
     }
     return await _json(DeskRequest(Uri(path: '/shop/$id/desk/summary')))
-        as Json;
+        .timeout(const Duration(seconds: 30)) as Json;
   }
 
   Future<bool> ownerRosterAvailable() async {

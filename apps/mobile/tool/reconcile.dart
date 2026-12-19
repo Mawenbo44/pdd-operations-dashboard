@@ -7,8 +7,39 @@ const names = {'profit': '经营利润', 'income': '订单实收', 'gmv': '支�
 /// A sample contains no shop names, IDs, account names or monetary amounts.
 class Result {
   int equal = 0, unknown = 0, different = 0, changing = 0;
+  int checkedDays = 0, incompleteDays = 0;
   int missingCards = 0;
   final details = <String>[];
+
+  // Audit only. Never display or write back a substitute profit. Comparing
+  // the same wrong server total on two clients cannot detect a missing leg.
+  void verifyProfit(Json? row, String label) {
+    final profit = row?['profit'];
+    final legs = [
+      for (final k in const [
+        'income',
+        'refund',
+        'spend',
+        'fee',
+        'other',
+        'cost',
+      ])
+        row?[k],
+    ];
+    if (profit is! int || legs.any((v) => v is! int)) {
+      incompleteDays++;
+      return;
+    }
+    final fen = legs.cast<int>();
+    final before = fen.first - fen.sublist(1, 5).fold<int>(0, (a, b) => a + b);
+    if (before - fen.last != profit ||
+        (row?['beforeCost'] != null && row?['beforeCost'] != before)) {
+      different++;
+      details.add('$label 利润与六项收支不一致');
+    } else {
+      checkedDays++;
+    }
+  }
 
   void compare(int? app, int? web, String label) {
     if (app == null) {
@@ -29,12 +60,13 @@ class Result {
 
   String get summary =>
       '相同 $equal 项，待核 $unknown 项，差异 $different 项，暂缓 $changing 处'
+      '，利润分项核实 $checkedDays 天，缺项 $incompleteDays 天'
       '${missingCards == 0 ? "" : "，缺少基础判断 $missingCards 项"}';
 }
 
 typedef Daily = Map<String, Json>;
 
-/// Mirror work/desk.js slice/aggregate. Never recreate the profit formula.
+/// Aggregate the reported totals independently from the per-day audit.
 int? dailyTotal(Daily table, String first, String last, String key) {
   final end = DateTime.parse('${last}T00:00:00Z');
   var d = DateTime.parse('${first}T00:00:00Z');
@@ -51,8 +83,9 @@ int? dailyTotal(Daily table, String first, String last, String key) {
 
 Future<Result> reconcile(
   Report report,
-  Future<Json> Function(String) fetch,
-) async {
+  Future<Json> Function(String) fetch, {
+  Duration timeout = const Duration(seconds: 30),
+}) async {
   final out = Result();
   final scope = report.scope;
   final aggregates = <String, int?>{for (final key in fields) key: 0};
@@ -62,7 +95,7 @@ Future<Result> reconcile(
   for (final shop in report.shops) {
     final number = scope.ids.indexOf(shop.id) + 1;
     final prefix = '第 $number 店';
-    final web = await fetch(shop.id);
+    final web = await fetch(shop.id).timeout(timeout);
     final stamp = web['sync']?['finished'] ?? web['stamp'];
     if (stamp == null ||
         stamp == '' ||
@@ -78,7 +111,10 @@ Future<Result> reconcile(
     }
     // Check the v1 base scenes independently of optional insights and money.
     final ids = shop.cards.map((card) => card.id).toSet();
-    final missing = [for (var id = 2; id <= 17; id++) if (!ids.contains(id)) id];
+    final missing = [
+      for (var id = 2; id <= 17; id++)
+        if (!ids.contains(id)) id,
+    ];
     if (missing.isNotEmpty) {
       out.missingCards += missing.length;
       out.details.add('$prefix 缺少基础判断编号 ${missing.join("、")}');
@@ -86,6 +122,12 @@ Future<Result> reconcile(
     final rows = web['days'] as List;
     final daily = {for (final day in rows) day['day'] as String: day as Json};
     check(daily.length == rows.length);
+    final end = DateTime.parse('${scope.last}T00:00:00Z');
+    var date = DateTime.parse('${scope.priorFirst}T00:00:00Z');
+    for (var n = 1; !date.isAfter(end); n++) {
+      out.verifyProfit(daily[iso(date)], '$prefix 第 $n 天');
+      date = date.add(const Duration(days: 1));
+    }
     for (final key in fields) {
       final current = dailyTotal(daily, scope.first, scope.last, key);
       final prior = dailyTotal(daily, scope.priorFirst, scope.priorLast, key);
@@ -140,7 +182,7 @@ Future<Result> review(
   final report = await api.load(scope);
   final result = await reconcile(report, (id) async {
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    return site.webSummary(id).timeout(const Duration(seconds: 30));
+    return site.webSummary(id);
   });
   return result;
 }

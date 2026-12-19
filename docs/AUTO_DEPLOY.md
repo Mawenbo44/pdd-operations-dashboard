@@ -86,15 +86,18 @@ sudo -u pdd-dashboard /usr/bin/python3 -I -B /usr/local/lib/pdd-release/worker.p
 
 ## 首次启用
 
-适用于与仓库现有 [systemd 单元](../deploy/systemd/) 和 [Nginx 配置](../deploy/nginx/) 一致的主机。需要 Git 2.30 以上、系统 Python 3.10 以上、看板 Python 3.11 以上、Playwright、报表依赖与有效的域名证书。应用目录为 `/var/lib/pdd-dashboard/pdd-dashboard`，已有 `.runtime/bin/python` 和 `work/accounts/registry.db`。运行用户 `pdd-dashboard` 需要能写入上级数据目录和需变更的源码目录。
+适用于已按[配套升级说明](SECURITY_UPGRADE.md#联合版本)安装系统服务、登录程序及反向代理的主机。请保留维护版的凭据和覆盖配置，禁止从主线复制旧主机模板替代现有配置。需要 Git 2.30 以上、系统 Python 3.10 以上、看板 Python 3.11 以上、Playwright、报表依赖与有效的域名证书。应用目录为 `/var/lib/pdd-dashboard/pdd-dashboard`，已有 `.runtime/bin/python` 和 `work/accounts/registry.db`。运行用户 `pdd-dashboard` 需要能写入上级数据目录和需变更的源码目录。
 
 1. 在 GitHub 复核提交和工作流，限制 `main` 的推送、合并及工作流修改权限。合入的程序会以看板账户运行，可以访问该账户的业务数据。建议为主分支启用保护并审查每次变更。
 2. 选在无人操作、没有同步或绑定的时间，确认同机备份与外部备份可用，并预留生成备份的磁盘空间。首次安装将立即检查最新主线。程序变更时，看板会在备份和重启期间暂时不可用，耗时与账本大小和网络有关。
 3. 在腾讯云终端进入已核实提交的仓库根目录，执行以下命令。发布器只安装到本机，启动前会核对运行用户、路径、服务及软件版本。安装不会调整现有目录的属主或开放权限。
 
 ```bash
+sudo bash deploy/auto/install.sh --check
 sudo bash deploy/auto/install.sh
 ```
+
+`--check` 只校验，不安装。它在目标主机的 systemd 系统范围同时验证待安装的三个发布单元和主机当前的十一个业务单元，包含每日任务、复查、补采、备份各自的服务和定时器。缺少主机业务单元或校验失败时先检查安装版本和依赖。正式安装在写入恢复配置之前重复这项检查。校验通过仍需要单独核实定时触发和备份恢复结果。
 
 安装器创建由 root 持有的 `/usr/local/lib/pdd-release/maintenance.lock`，保留既有锁的文件身份，并为业务服务、定时器及发布服务接入开机恢复依赖。安装时请区分「已启用自动检查」和「应用部署和本机健康检查成功」。前者只表明计时器已经启用。若当前应用文件已经与完整候选版本相同，会记录提交并跳过重启。网络异常、未通过检查或业务忙时可在后续周期重试。
 

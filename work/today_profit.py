@@ -4,7 +4,6 @@ import datetime as dt
 import json
 
 from profit_calc import TZ, cents, known_sum
-from aftercare import no_fulfilment
 from incremental_profit import financials, sku_mapping
 from profit_store import read_book, has_table, shop
 
@@ -93,15 +92,14 @@ def snapshot():
         qty = item.get('qty')
         if sn in held:
             continue
-        if sn in exact and no_fulfilment(care.get('exempt',{}),sn,day,amount,qty):
-            continue
+        total,waived=costs.sale_cost(sn,sku,day,qty,amount,care.get('exempt',{}),official=sn in exact)
+        if waived and total==0:continue
         if sn in exact and costs.bundle(sn,sku,day,qty):
-            total=costs.resolve(sn,sku,day,qty)
             if total is None:unmatched+=1
             else:cost+=total
         elif not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
-        elif (total:=costs.resolve(sn,sku,day,qty)) is None:
+        elif total is None:
             if str(sku) in costs.money_skus:supplement_gap=True
             else:missing += qty
         else:

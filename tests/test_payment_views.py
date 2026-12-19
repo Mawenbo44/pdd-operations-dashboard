@@ -74,7 +74,7 @@ class PaymentViews(unittest.TestCase):
         self.assertFalse(ai.supported('[1] 差额来自平台优惠',facts,1))
         self.assertTrue(ai.supported('[1] 金额口径待核，建议逐笔核对优惠券。',facts,1))
         table=desk.payment_table([row])
-        self.assertEqual(table['rows'][0][17:],[6,0,1203,603,None,None,None])
+        self.assertEqual(table['rows'][0][17:],[6,0,1203,603,None,None,None,None])
         self.assertEqual(self.result(dict(proof,paidAmount=0))['payment']['amountDelta'],-600)
         self.assertIsNone(self.result(dict(proof,paidAmount=None))['payment']['amountDelta'])
         self.assertIsNone(self.result(None)['payment']['orderDelta'])

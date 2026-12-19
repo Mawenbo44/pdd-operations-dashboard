@@ -338,6 +338,61 @@ class MixedCart(unittest.TestCase):
             _,amount=receivable_check.verify_record(dict(primary,**{field:[{'goods_id':12}]}),self.a)
             self.assertIsNone(amount)
 
+    def test_zero_price_gift_still_consumes_stock_and_requires_complete_line_terms(self):
+        gift=dict(self.two,**{'商品总价(元)':'3','平台优惠折扣(元)':'0','邮费(元)':'0',
+                        '店铺优惠折扣(元)':'3','用户实付金额(元)':'0','商家实收金额(元)':'0'})
+        self.save(self.one,gift)
+        self.price()
+        order=self.book()['orders'][0]
+        self.assertEqual((order['qty'],order['cost']),(3,587))
+        self.assertEqual(self.fx.results()[1][self.a]['profit'],613)
+        with self.assertRaises(ValueError):self.save(self.one,dict(gift,**{'店铺优惠折扣(元)':'2.99'}))
+        with self.assertRaises(ValueError):self.save(self.one,dict(gift,**{'邮费(元)':''}))
+        with self.assertRaises(ValueError):self.save(dict(gift,样式ID='a'),gift)
+
+    def test_unique_composition_survives_another_orders_marketing_discount(self):
+        import discount_evidence
+        def line(row,paid,amount):
+            return dict(row,**{'商品总价(元)':amount,'平台优惠折扣(元)':'1',
+                '邮费(元)':'0','店铺优惠折扣(元)':'0','用户实付金额(元)':paid,'商家实收金额(元)':amount})
+        self.report(self.a,2,'24.25')
+        other=dict(self.one,订单号='other',**{'商品总价(元)':'12.25','邮费(元)':'0','店铺优惠折扣(元)':'0.25'})
+        self.save(line(self.one,'4','5'),line(self.two,'6','7'),other)
+        self.price()
+        cache=dict(mid=1,since=self.a,through=self.a,stamp=ledger.stamp(),order_days=[self.a],
+                   sales={'cart':[self.a,None,'101','红',2],'other':[self.a,1200,'101','红',2]},
+                   orderItems={'cart':[['101','a','红',2],['102','b','蓝',1]]},
+                   bills={},refunds={},bill_days=[],refund_days=[])
+        incremental_profit.save_cache(self.folder,cache)
+        self.assertEqual(len(self.book()['orders']),2)
+        self.assertIsNone(self.fx.results()[1][self.a]['profit'])
+        discount_evidence.init(self.aux)
+        discount_evidence.save(self.aux,1,'other',self.a,1225,1200,dict(marketing=25,multi=0,threshold=0))
+        day=self.fx.results()[1][self.a]
+        self.assertEqual((day['income'],day['cost'],day['profit']),(2400,849,1551),day['gaps'])
+        with self.aux:self.aux.execute("update parts set total=total+1 where sku='b'")
+        self.assertIsNone(self.fx.results()[1][self.a]['profit'])
+
+    def test_mixed_fixed_prices_are_strict_by_default_and_versioned_only_on_opt_in(self):
+        self.save()
+        def price(sku,freight,pack):
+            return dict(sku=sku,day=self.a,parts=dict(purchase='1',freight=freight,pack=pack,labor='0',other='0'),
+                        once=['freight','pack'])
+        self.edit('set',rows=[price('a','2','1'),price('b','3','0.5')])
+        self.assertIsNone(self.book()['orders'][0]['cost'])
+        self.edit('bundleFees',day=self.b,mode='max')
+        self.assertIsNone(self.book()['orders'][0]['cost'])
+        result=self.edit('bundleFees',day=self.a,mode='max')
+        self.assertEqual((result['filled'],result['filledCost']),(1,700))
+        self.assertEqual(self.fx.results()[1][self.a]['profit'],500)
+        event=self.book()['log'][0]['id']
+        self.edit('undo',event=event)
+        self.assertIsNone(self.book()['orders'][0]['cost'])
+        self.edit('order',sn='cart',mode='actual',total='4.25')
+        self.edit('bundleFees',day=self.a,mode='max')
+        self.assertEqual(self.book()['orders'][0]['cost'],425)
+        with self.assertRaises(ValueError):self.edit('bundleFees',day=self.a,mode='average')
+
     def test_verified_line_level_prices_and_shared_once_per_order_freight(self):
         def line(row,paid,amount):
             return dict(row,**{'商品总价(元)':amount,'平台优惠折扣(元)':'1',

@@ -22,7 +22,8 @@ function renderTable(fields,rows,open,q){shown={fields,rows,open,q}}
 function dialog(title,html){content=html}
 function go(...args){link=args}
 """
-        for start,end in [('const $=', 'function toast('), ('function params(', 'function revealReport('),
+        for start,end in [('function reportBatch(', 'async function readShop('),
+                          ('const $=', 'function toast('), ('function selection(', 'function revealReport('),
                           ('const moneyName=', 'function purposeForm('),
                           ('const reconciliationFields=', 'function focusTab(')]:
             program += source[source.index(start):source.index(end)]

@@ -7,6 +7,7 @@ class AssistantView extends StatefulWidget {
   final DecisionApi api;
   final Report report;
   final ModelRoutes? models;
+  final bool demo;
   final String? draft;
   final VoidCallback clearDraft;
   final void Function(Finding) onEvidence;
@@ -15,6 +16,7 @@ class AssistantView extends StatefulWidget {
       required this.api,
       required this.report,
       required this.models,
+      required this.demo,
       required this.draft,
       required this.clearDraft,
       required this.onEvidence});
@@ -215,7 +217,9 @@ class _AssistantViewState extends State<AssistantView> {
                             style: type(22,
                                 color: Colors.white, weight: FontWeight.bold)),
                         const SizedBox(height: 8),
-                        Text('根据所选店铺的报表回答，点开依据可复核数据。',
+                        Text(widget.demo
+                            ? '演示问答免费，仅在本机使用示例数据。'
+                            : '点示例或发送后，问题和店铺范围将发往服务器。在线模型可能产生费用，请勿输入个人隐私。服务器本地分析不收模型费。',
                             style: type(14, color: Colors.white)),
                         const SizedBox(height: 12),
                         Text(

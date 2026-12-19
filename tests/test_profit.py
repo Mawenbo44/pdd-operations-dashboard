@@ -213,6 +213,30 @@ class ProfitTests(unittest.TestCase):
         self.assertIn('补差价',str(snapshot['gaps']))
         self.assertNotIn('630 件',str(snapshot['gaps']))
 
+    def test_today_and_incremental_keep_once_cost_visible_after_anchor_exemption(self):
+        import cost_book as cb
+        from profit_calc import SUPPLEMENT_COST_GAP
+        self.seed_today([])
+        with self.db:
+            cb.schema(self.db)
+            for sn in ('first','second'):
+                self.sale(sn,self.today,630,sku='special')
+            self.db.execute("update p_sale set goods='补收差价专用商品',qty=income where sku='special'")
+            cb.persist(self.db,1,[
+                [['special',self.today],None,dict(unit=0,fixed=0,charge='once',anchor='first',total=300)],
+                [['first'],None,dict(sku='special',qty=630,day=self.today,total=300,charge='once')]],
+                'set','test',{})
+        cache=self.cache(self.today,sales={},refunds={},bills={})
+        for waived in (False,True):
+            care={'exempt':{'first':[self.today,630,630]} if waived else {}}
+            with patch.object(today_profit,'financials',return_value={'days':{},'care':care}):
+                fallback=today_profit.snapshot()
+            current=incremental_profit.summarize(dict(cache,care=care),self.db)[self.today]
+            for result in (fallback,current):
+                self.assertEqual(result['cost'],None if waived else 300)
+                self.assertEqual(SUPPLEMENT_COST_GAP in result['gaps'],waived)
+                if waived:self.assertIsNone(result['profit'])
+
     def test_snapshot_honours_original_day_pending_cost_and_covered_deductions(self):
         self.seed_today([])
         with self.db:self.sale('pending',self.today,1000)

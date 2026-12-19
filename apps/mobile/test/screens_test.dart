@@ -202,6 +202,8 @@ void main() {
     await t.tap(find.text('问答'));
     await t.pumpAndSettle();
     expect(find.textContaining('标准 · DeepSeek'), findsOneWidget);
+    expect(find.textContaining('在线模型可能产生费用'), findsOneWidget);
+    expect(find.textContaining('发往服务器'), findsOneWidget);
     expect(find.textContaining('深度 · 本地'), findsOneWidget);
     expect(posts, 0);
     await t.tap(find.text('利润为什么变化？'));
@@ -245,6 +247,7 @@ void main() {
       await t.pumpAndSettle();
       await tap(find.textContaining('仅剩 12 件'));
       await tap(find.text('就这项提问'));
+      expect(find.textContaining('演示问答免费'), findsOneWidget);
       await tap(find.byTooltip('发送'));
       expect(find.text('本地分析'), findsOneWidget);
       await tap(find.textContaining('[1] 禾田食品旗舰店 · 在售与库存'));

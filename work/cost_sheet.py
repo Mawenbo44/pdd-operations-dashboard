@@ -160,7 +160,8 @@ def template(book,mid,selection=None):
                 spec=r['spec']
                 edit=(5,6)
                 if r.get('supplement'):
-                    spec='补差价按分计价，D、E 列留空。请在成本页单独选择成本计法。'+(spec or '')
+                    unit='1 元' if r['supplement'].get('denomination')==100 else '1 分'
+                    spec=f'补差价按 {unit} 计价，D、E 列留空。请在成本页单独选择成本计法。'+(spec or '')
                     edit=(ref,ref)
                 write(i,(r['sku'],r['name'],spec,'','',str(mid),r.get('goods_id',''),r.get('first') or ''),
                       (ref,ref,ref,*edit,ref,ref,7+band))

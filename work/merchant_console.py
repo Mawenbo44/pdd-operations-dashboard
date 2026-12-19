@@ -49,14 +49,20 @@ def payment_view(proof,trade,verified_sales,row):
         reason+='。系统将在补采后核对订单清单及付款时间。'
     elif settled:
         receipts=proof['settledReceipts']
+        reversed_amount=receipts.get('reversed',0)
         status='逐单回款已核'
         diagnostics.update(settledReceipts=receipts,settlementVerified=True,
                            settlementCandidate=proof['settlementCandidate'],
-                           receiptDelta=receipts['total']-receipts['buyer']-receipts['coupon'])
+                           receiptDelta=receipts['total']-receipts['buyer']-receipts['coupon']-reversed_amount)
         money=reconciliation_review.money
         reason=(f"{receipts['orders']} 单，买家回款 {money(receipts['buyer'])} 加平台券入账 "
                 f"{money(receipts['coupon'])}，逐单等于成交实收 {money(receipts['total'])}。"
                 '按成交实收核算。平台日报另列，不将统计差异计作收入或费用。')
+        if reversed_amount:
+            status='回款与全退已核'
+            reason=(f"当日成交 {receipts['orders']} 单，实收 {money(receipts['total'])}。"
+                    f"买家回款 {money(receipts['buyer'])}，平台券入账 {money(receipts['coupon'])}，"
+                    f"未发货全退冲销 {money(reversed_amount)}。冲销不计回款，退款按实际日期扣一次。")
     elif confirmed and diagnostics['amountDelta']:
         status='营销优惠已核对'
         diagnostics.update({k:proof[k] for k in (
@@ -363,13 +369,15 @@ def confirmed_offsets(days,flows,claims,conflicts):
     found=defaultdict(dict)
     for r in claims:
         ref,sn,amount,day=r[1],r[2],r[5],r[16]
-        if (day in expected and ref and sn and sn not in conflicts and seen[ref]==by_order[sn]==1
+        if (day in expected and ref and sn and sn not in conflicts and seen[ref]==1
                 and type(amount) is int and amount>0 and r[10]=='退款成功' and r[14]==ACCRUAL_NOTE
                 and r[6] is None and r[7] is None and type(r[17]) is int and r[17]==0
                 and flows.get(day,{}).get('receivableRefunds',{}).get(ref)==(sn,amount)):
             found[day][ref]=(sn,amount)
-    return {ref:value for day,group in found.items() if group==flows[day]['receivableRefunds']
-            and sum(v for _,v in group.values())==expected[day] for ref,value in group.items()}
+    verified={ref:value for day,group in found.items() if group==flows[day]['receivableRefunds']
+              and sum(v for _,v in group.values())==expected[day] for ref,value in group.items()}
+    confirmed=Counter(sn for sn,_ in verified.values())
+    return {ref:value for ref,value in verified.items() if confirmed[value[0]]==by_order[value[0]]}
 
 
 def refund_table(table,offsets,snapshot):
@@ -720,9 +728,7 @@ def item_tables(folder,mid,tables,data):
             orderRows.append([d,sn,str(gid or ''),str(sku or ''),label,sale.get('spec') if unique else None,qty,
                               *(x[5:8] if unique else [None]*3),None,None,x[9],reason,None,None,None,reason,None,None,None])
             continue
-        cost=rates.resolve(sn,sku,d,qty) if unique else None
-        waived=unique and x[9]!='成交估算' and aftercare.no_fulfilment(exempt,sn,d,x[8],qty)
-        if waived:cost=0
+        cost,waived=rates.sale_cost(sn,sku,d,qty,x[8],exempt,official=x[9]!='成交估算') if unique else (None,False)
         if sn in pending_cost or sn in disputed:cost=None
         claims=associated[sn]
         refunds=[r for r in claims if r[4]=='退款成功']
@@ -746,10 +752,11 @@ def item_tables(folder,mid,tables,data):
             # infer zero from an empty claim list or charge a guessed amount.
             principal=coupon=None
         offset=None
-        if (aligned and len(evidence)==len(refunds)==1 and sn not in refund_postings
+        if (aligned and len(evidence)==len(refunds)>0 and sn not in refund_postings
                 and sn not in coupons and sn not in disputed and x[10]=='已冲减应收，等待资金结算'
-                and data.get('verifiedOffsets',{}).get(evidence[0][1])==(sn,evidence[0][5])):
-            offset=evidence[0][5]
+                and all(verified_offset(r,data.get('verifiedOffsets')) for r in evidence)
+                and type(x[6]) is int and sum(r[5] for r in evidence)<x[6]):
+            offset=sum(r[5] for r in evidence)
         service=compensation[sn]
         paid=(-sum(tx[4] for tx in service) if unique and sn not in pending_compensation and all(type(tx[4]) is int and tx[4]<0
                and flows.get(tx[0],{}).get('bill_ready') for tx in service) else None)
@@ -769,7 +776,9 @@ def item_tables(folder,mid,tables,data):
                 '含当日补偿预估' if any(flows.get(tx[0],{}).get('provisional') for tx in service) else
                 '已核关联扣账' if claims or service else '无已知退款')
         if sn in rates.supplements:
-            reason+=' · 补差价按分计量'
+            reason+=(' · 补差价按元计量' if rates.links.get(str(gid),{}).get('denomination')==100 else ' · 补差价按分计量')
+            if rates.anchor_gap(sku,d,exempt):
+                reason+='，原计费单已发货前全退，请重新确认一次性成本归属'
             if cost is not None and not waived and rates.orders.get(sn,{}).get('charge')=='once':
                 reason+='，本 SKU 一次性成本计入此单'
         income=x[8] if unique and sn not in disputed else None
@@ -784,6 +793,7 @@ def item_tables(folder,mid,tables,data):
     items=table('成交日 订单号 商品ID SKU 商品名称 规格 件数 商品总价¥ 买家实付¥ 平台优惠¥ 订单实收¥ 商品成本¥ 订单状态 回款核验 关联扣账¥ 退券¥ 售后净成本¥ 核算说明 其中售后补偿¥ 商品毛利¥ 应收冲减¥',orderRows)
     if rates.supplements:
         items['supplements']=sorted(r[1] for r in orderRows if r[1] in rates.supplements)
+        if rates.links:items['denominations']={k:r['denomination'] for k,r in rates.links.items()}
     return dict(items=items,
                 components=table('成交日 订单号 商品ID SKU 商品名称 规格 件数',components),
                 campaigns=table('日期 商品ID 推广ID 计划名称 花费¥ 归因成交额¥ 成交单数 展现量 点击量',lines),

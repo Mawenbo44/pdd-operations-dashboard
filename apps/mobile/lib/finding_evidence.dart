@@ -96,7 +96,8 @@ class _FindingEvidenceState extends State<FindingEvidence> {
     } catch (e) {
       if (e is DeskError && e.signedOut) onExpired?.call(e.message);
       if (!current()) return;
-      error = e is DeskError ? e.message : '暂时无法读取对账明细，请稍后重试';
+      error = e is DeskError ? e.message : e is FormatException
+          ? '对账明细格式异常，相关金额暂不展示。' : '暂时无法读取对账明细，请稍后重试';
     } finally {
       if (current()) setState(() => busy = false);
     }
@@ -144,10 +145,8 @@ class _FindingEvidenceState extends State<FindingEvidence> {
   );
 
   Widget checked(Object? value) {
-    final instant = DateTime.tryParse('$value');
-    if (instant == null) return const SizedBox.shrink();
-    final cn = instant.isUtc ? instant.add(const Duration(hours: 8)) : instant;
-    return hint('采集时间 ${cn.toString().substring(0, 16)} · 北京时间');
+    final cn = beijingTime(value);
+    return hint(cn == null ? '采集时点待核' : '采集时间 $cn · 北京时间');
   }
 
   Widget more(int count) => TextButton(
@@ -367,7 +366,9 @@ class _FindingEvidenceState extends State<FindingEvidence> {
       pair('计入利润的退款', amount(row['refund'])),
       pair('待匹配扣账', '${row['refundPending'] ?? '待核'}'),
       pair('流水号未分配', '${row['refundUnallocated'] ?? '待核'}'),
-      if ((row['unallocatedCouponCases'] ?? 0) > 0)
+      if (row['unallocatedCouponCases'] == null)
+        hint('整单退券分配情况待核。', warning: true)
+      else if (row['unallocatedCouponCases'] > 0)
         hint('有 ${row['unallocatedCouponCases']} 笔售后涉及整单退券。订单已扣一次，单笔金额未分配。'),
       heading('按资金发生日'),
       pair('退款本金支出', amount(row['cashRefund'])),

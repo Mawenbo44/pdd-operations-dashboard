@@ -439,7 +439,7 @@ class Gateway(BaseHTTPRequestHandler):
                     accounts.remove_account(key,workspace)
                     return self.send(200,"{}","application/json")
                 with accounts.LOCK:
-                    if any(r["status"]=="binding" for r in accounts.listing()): raise ValueError("登录窗口正在使用，请稍后重试")
+                    if any(r["status"]=="binding" for r in accounts.listing(workspace)): raise ValueError("本工作空间的登录窗口正在使用，请稍后重试")
                     key=accounts.add(body.get("label"),key,worker=web_binding.worker,workspace=workspace)
                 return self.send(202,json.dumps({"id":key}),"application/json")
             except BodyError:raise

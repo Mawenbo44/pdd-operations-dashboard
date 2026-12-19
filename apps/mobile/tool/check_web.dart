@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,23 +29,21 @@ Future<void> compareWeb(DeskConnection site, Report report) async {
       expected.add([for (final key in fields) values[key]]);
     }
   }
-  final proc = await Process.start('node', [
-    Platform.script.resolve('web_reference.cjs').toFilePath(),
-  ]);
-  final output = proc.stdout.transform(utf8.decoder).join();
-  final errors = proc.stderr.transform(utf8.decoder).join();
-  proc.stdin.writeln(
+  final result = await runWebReference(
     jsonEncode({
       'periods': periods,
       'cards': [
         for (final c in report.all)
-          {'id': c.id, 'shop': c.shop, 'status': c.status, 'impact': c.impact, 'priority': c.priority},
+          {
+            'id': c.id,
+            'shop': c.shop,
+            'status': c.status,
+            'impact': c.impact,
+            'priority': c.priority,
+          },
       ],
     }),
   );
-  await proc.stdin.close();
-  if (await proc.exitCode != 0) throw StateError(await errors);
-  final result = jsonDecode(await output);
   require(jsonEncode(result['money']) == jsonEncode(expected), 'Web JS 两期金额');
   require(
     jsonEncode(result['selected']) ==
@@ -53,6 +52,42 @@ Future<void> compareWeb(DeskConnection site, Report report) async {
         ]),
     'Web JS 首屏优先判断',
   );
+}
+
+Future<Json> runWebReference(
+  String input, {
+  Duration timeout = const Duration(seconds: 10),
+}) async {
+  final starting = Process.start('node', [
+    Platform.script.resolve('web_reference.cjs').toFilePath(),
+  ]);
+  final proc = await starting.timeout(
+    timeout,
+    onTimeout: () {
+      unawaited(
+        starting.then<void>((p) {
+          p.kill(ProcessSignal.sigkill);
+        }, onError: (Object _) {}),
+      );
+      throw TimeoutException('Web 核对程序启动超时');
+    },
+  );
+  try {
+    final output = proc.stdout.transform(utf8.decoder).join();
+    final errors = proc.stderr.transform(utf8.decoder).join();
+    proc.stdin.writeln(input);
+    final results = await Future.wait<dynamic>([
+      proc.stdin.close(),
+      proc.exitCode,
+      output,
+      errors,
+    ], eagerError: true).timeout(timeout);
+    if (results[1] != 0) throw StateError(results[3] as String);
+    return jsonDecode(results[2] as String) as Json;
+  } catch (_) {
+    proc.kill(ProcessSignal.sigkill);
+    rethrow;
+  }
 }
 
 void require(bool ok, String step) {
@@ -85,6 +120,8 @@ Future<void> main(List<String> args) async {
       final result = await review(site, user.shops, DateTime.now());
       require(
         result.equal == (group == 'A' ? 21 : 6) &&
+            result.checkedDays == user.shops.length * 14 &&
+            result.incompleteDays == 0 &&
             result.unknown == 0 &&
             result.different == 0 &&
             result.missingCards == 0 &&
@@ -184,6 +221,7 @@ Future<void> checkAnswers(DeskConnection site) async {
     final scenes = shop.cards.map((card) => card.id).toSet();
     return scenes.containsAll([for (var id = 18; id <= 28; id++) id]);
   }
+
   require(
     report.shops.length == 3 &&
         report.shops.every(hasInsights) &&
@@ -222,7 +260,9 @@ Future<void> checkAnswers(DeskConnection site) async {
   final pair = await api.ask(scope, 'fixture-a 和 fixture-b 哪家店利润高？', 'auto');
   final comparison = pair.sources.singleWhere((source) => source.scene == 1);
   require(
-    pair.evidenceScope.matches(Scope(ids.take(2).toList(), scope.first, scope.last)) &&
+    pair.evidenceScope.matches(
+          Scope(ids.take(2).toList(), scope.first, scope.last),
+        ) &&
         pair.resolve(report, comparison) == null,
     '两店比较不能引用三店合计',
   );
@@ -255,15 +295,27 @@ Future<void> checkAnswers(DeskConnection site) async {
         sku.resolve(report, evidence) == null,
     '不能将问题中的指定规格跳转到默认主力规格',
   );
-  final second = await api.ask(scope, '那推广呢？', 'standard',
-      previous: question, context: sku.context);
-  final third = await api.ask(scope, '那退款呢？', 'standard',
-      previous: '那推广呢？', context: second.context);
+  final second = await api.ask(
+    scope,
+    '那推广呢？',
+    'standard',
+    previous: question,
+    context: sku.context,
+  );
+  final third = await api.ask(
+    scope,
+    '那退款呢？',
+    'standard',
+    previous: '那推广呢？',
+    context: second.context,
+  );
   require(
     third.sources.isNotEmpty &&
         third.sources.every((source) => source.shop == ids[1]) &&
         third.sources.any((source) => source.query == 'other-sku'),
     '连续追问保留店铺和指定规格',
   );
-  print('Viewer, shop scope, extended findings, totals and local answers passed.');
+  print(
+    'Viewer, shop scope, extended findings, totals and local answers passed.',
+  );
 }

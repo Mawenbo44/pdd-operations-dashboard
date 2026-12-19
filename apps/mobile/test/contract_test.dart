@@ -4,12 +4,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:dianzhang_mobile/decision_api.dart';
 import 'package:dianzhang_mobile/demo.dart';
 import 'package:dianzhang_mobile/desk_connection.dart';
+import 'package:dianzhang_mobile/decision_journal.dart';
 
 final ids = demoShops.map((s) => s.id).toList();
 final scope =
     Scope.recent(ids.take(2).toList(), DateTime.utc(2026, 12, 12, 16));
 
 void main() {
+  test('档案金额按分校验，原料单价单独限额', () {
+    expect(journalCents(''), isNull);
+    expect(journalCents('10000000.00'), 1000000000);
+    expect(journalCents('0.01', price: true), 1);
+    expect(journalCents('1000000.00', price: true), 100000000);
+    expect(() => journalCents('10000000.01'), throwsA(isA<DeskError>()));
+    expect(() => journalCents('1000000.01', price: true), throwsA(isA<DeskError>()));
+    expect(() => journalCents('0', price: true), throwsA(isA<DeskError>()));
+    expect(() => journalCents('1.003'), throwsFormatException);
+  });
+  test('仅在带有效时区时转换时间，不依赖设备所在地', () {
+    expect(beijingTime('2026-03-15T20:30:01Z'), '2026-03-16 04:30');
+    expect(beijingTime('2026-03-15T16:30:01-04:00'), '2026-03-16 04:30');
+    expect(beijingTime('2026-03-15T16:30:01+08:00'), '2026-03-15 16:30');
+    for (final value in [null,'2026-02-30T20:30Z','2026-03-15 20:30:01','2026-03-15T20:30:01+16:00']) {
+      expect(beijingTime(value), isNull);
+    }
+  });
   test('扩展场景优先级与档案写入范围由服务端确定', () async {
     final data = demoReport(scope);
     final first = data['shops'][0];
@@ -227,6 +246,7 @@ void main() {
     final conn = DeskConnection.loopback(server.port);
     addTearDown(conn.close);
     bool exited = false;
+    int capabilityStatus = 200, sessionStatus = 200;
     final detail = '/shop/${demoShops.first.id}/desk';
     final probes = <String>[];
     server.listen((req) async {
@@ -246,6 +266,7 @@ void main() {
         res.headers.contentType = ContentType.json;
         switch (req.uri.path) {
           case '/me':
+            res.statusCode = sessionStatus;
             res.write(jsonEncode({'role': 'operator', 'primary': false}));
           case '/accounts/data':
             res.write(jsonEncode([
@@ -270,6 +291,7 @@ void main() {
             res.statusCode = 404;
           case '/desk/v1/assistant':
             if (req.method == 'GET') {
+              res.statusCode = capabilityStatus;
               res.write(
                   jsonEncode({'version': 1, 'standard': true, 'deep': false}));
             } else {
@@ -296,11 +318,30 @@ void main() {
     expect((await api.load(scope)).all.length, 33);
     expect(await api.capabilities(), (standard: true, deep: false));
     expect((await api.ask(scope, '利润', 'deep')).provider, 'local');
+    final signedOut = <bool>[];
+    final monitored = api.observingErrors((error) {
+      if (error is DeskError) signedOut.add(error.signedOut);
+    });
+    for (final status in [404, 403]) {
+      capabilityStatus = status;
+      await expectLater(monitored.modelRoutes(), throwsA(isA<DeskError>()));
+      expect(signedOut.last, isFalse);
+      expect((await monitored.load(scope)).all.length, 33);
+    }
+    sessionStatus = 401;
+    await expectLater(monitored.modelRoutes(), throwsA(isA<DeskError>()));
+    expect(signedOut.last, isTrue);
+    sessionStatus = 200;
+    capabilityStatus = 401;
+    await expectLater(monitored.modelRoutes(), throwsA(isA<DeskError>()));
+    expect(signedOut.last, isTrue);
+    capabilityStatus = 200;
     for (final revision in [0, 1]) {
       await expectLater(
         conn.send(DeskRequest(Uri(path: '/desk/v1/action'), {'revision': revision})),
         throwsA(isA<DeskError>()
             .having((e) => e.signedOut, '会话有效', isFalse)
+            .having((e) => e.message, '可更正的字段', revision == 0 ? contains('档案版本') : '请检查文字和长度')
             .having((e) => e.refreshJournal, '版本冲突才刷新', revision == 0)),
       );
     }

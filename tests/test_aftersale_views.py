@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 
 WORK=Path(__file__).resolve().parents[1]/'work'
@@ -124,9 +123,9 @@ class AftersaleViews(unittest.TestCase):
             [POSTED,None,'order','申诉补回',80,None,None,'其他收入-申诉补回']])
         care=[[CLOSED,r[1],r[2],'仅退款',r[10],r[6],r[7],None,None,'保留发货成本']
               for r in self.returns if r[16]]
-        data=dict(sales=[],costs=[],incremental=dict(care=dict(rows=care),days={POSTED:dict(bill_ready=ready)}))
-        with tempfile.TemporaryDirectory() as tmp,patch('cost_book.Rates') as rates:
-            rates.return_value.resolve.return_value=200
+        data=dict(sales=[],costs=[dict(sku='sku',since=SALE,cents=200)],
+                  incremental=dict(care=dict(rows=care),days={POSTED:dict(bill_ready=ready)}))
+        with tempfile.TemporaryDirectory() as tmp:
             sqlite3.connect(Path(tmp)/'pdd.db').close()
             result=console.item_tables(Path(tmp),1,self.tables,data)['items']
             self.assertEqual(len(result['fields']),len(result['rows'][0]))

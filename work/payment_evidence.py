@@ -406,11 +406,13 @@ def _proof(db, mid, scope, folder):
                 and n>0 and item['paidAmount'] is not None and item['paidAmount']<amount
                 and item['dealIncome']==flows[d]['sameDayAmount']+flows[d]['priorPaidAmount']):
             item['receiptCandidate'] = amount
-        # A smaller statistical total cannot identify an omitted coupon. Only
-        # a complete same-day population may try independent cash verification.
+        # A lower platform metric cannot identify an omitted coupon. Include
+        # cross-day deals only when both populations are accounted for in full.
         if (issues==['支付金额不符'] and d not in invalid_receipts and n>0
-                and n==item['sameDay']==item['dealOrders']
-                and item['paidAmount']==item['dealIncome']==flows[d]['sameDayAmount']
+                and n==item['sameDay']+item['laterDeals'] and not item['noDealRefunds']
+                and item['dealOrders']==item['sameDay']+item['priorPaid']
+                and item['paidAmount']==flows[d]['sameDayAmount']+flows[d]['laterDealsAmount']
+                and item['dealIncome']==flows[d]['sameDayAmount']+flows[d]['priorPaidAmount']
                 and 0<=amount<item['paidAmount']):
             item['settlementCandidate']=amount
         if not issues or 'receiptCandidate' in item or 'settlementCandidate' in item:

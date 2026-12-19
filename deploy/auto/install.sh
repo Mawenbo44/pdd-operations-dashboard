@@ -12,8 +12,14 @@ fail() {
 
 scripts=(controller.py worker.py source.py preflight.py health.py auth_form.py)
 units=(pdd-release.service pdd-release.timer pdd-release-restore.service)
-guarded=(pdd-dashboard.service pdd-native-web.service pdd-web-login.service pdd-release.service
-         pdd-operations-{daily,review,repair,backup}.{timer,service})
+business=(pdd-dashboard.service pdd-native-web.service pdd-web-login.service
+          pdd-operations-{daily,review,repair,backup}.{timer,service})
+guarded=("${business[@]}" pdd-release.service)
+verify_units() {
+    # Check the incoming publisher alongside the actual host units. The main
+    # checkout's legacy business templates do not include host credentials.
+    systemd-analyze --system --man=no --generators=no verify "${units[@]/#/.\/}" "${business[@]}"
+}
 for file in "${scripts[@]}" "${units[@]}" restore.conf ../pages_release/release.py; do
     [[ -f "$file" && ! -L "$file" ]] || fail "安装文件缺失或异常 $file"
 done
@@ -28,13 +34,13 @@ for name in sys.argv[1:]:
 ' "${scripts[@]}" ../pages_release/release.py
 
 if [[ $# == 1 && $1 == --check ]]; then
-    systemd-analyze --user --man=no verify "${units[@]}"
-    echo '发布器文件检查通过，未修改服务'
+    verify_units
+    echo '发布器和主机业务单元检查通过，未修改服务'
     exit 0
 fi
 [[ $# == 0 && $EUID == 0 ]] || fail '请使用 sudo bash deploy/auto/install.sh 安装'
 [[ -d /run/systemd/system ]] || fail '需要在已运行看板的 systemd 主机执行'
-systemd-analyze --man=no verify "${units[@]}"
+verify_units
 command -v git >/dev/null || fail '缺少 Git，请安装 git 和 ca-certificates'
 dpkg --compare-versions "$(git version | awk '{print $3}')" ge 2.30 || fail '请安装 Git 2.30 或更高版本'
 

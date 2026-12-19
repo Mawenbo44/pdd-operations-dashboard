@@ -79,6 +79,19 @@ class OrderPage(unittest.TestCase):
         page.set_content('<a href="/orders/list"><b>订单</b>查询 <i>12</i></a>')
         self.assertEqual(statement_sync.menu_link(self.ctx, '订单查询'), LIST)
 
+    def test_stacked_notices_close_in_visible_order_and_never_submit(self):
+        message = """<section class="NewMsgBox_pop" style="position:fixed;inset:0;background:white">
+            <i class="ImportantList_close__sample" onclick="this.closest('section').remove()">×</i>
+            <button onclick="fetch('/read')">未读消息</button></section>"""
+        for notices in (message+NOTICE,NOTICE+message):
+            page=self.ctx.new_page()
+            self.html=[FORM+notices]
+            page.goto(LIST)
+            order_page.prepare_control(page,page.locator('#query'))
+            self.assertEqual(page.locator('section, [data-testid="beast-core-modal"]').count(),0)
+            page.close()
+        self.assertEqual(self.hits,['/orders/list','/orders/list'])
+
     def test_unread_message_covers_history_and_only_the_close_icon_is_clicked(self):
         self.html[0] += """
           <button>3个月前订单</button>

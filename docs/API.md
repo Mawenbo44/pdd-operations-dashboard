@@ -38,6 +38,8 @@
 | `POST /accounts/add` | `{}` 新增，携带 `id` 时继续已有店铺的授权。受理后返回 `202` 和登记 ID |
 | `POST /accounts/remove` | 传 `id`，成功返回 `200` 和 `{}`。从列表移除，历史记录保留 |
 
+同一工作空间一次只允许一个绑定窗口。不同空间可同时绑定，显示编号取自服务端分配的唯一浏览器端口，各有单独的显示授权和本地套接字。工作空间从登录成员取得，前端不能指定显示编号或端口。确认店铺身份时仍须跨空间排除已登记的同一平台店铺。登记、移除和店铺操作在 Linux 和 Windows 使用文件锁，锁不可用时拒绝写入。
+
 独立邀请创建空空间，内部邀请需确认 `share=all_shops` 并选择 `operator` 或 `viewer`。不要以内部邀请代替独立商家入驻。
 
 ## 单店读取
@@ -120,7 +122,12 @@
 
 `GET /shop/{id}/desk/care` 的 `zeroReturns`、`zeroReships` 标明当前工作空间的两条售后规则。`defaulted` 只含本次响应中采用默认值的售后编号。采用默认值无需提交表单，不产生逐笔人工修订。例外仍按原始签名、当前版本和实际日期提交。平台账单金额不随例外改写。请求不能自行指定工作空间或打开默认规则。
 
-补差价 SKU 的 `catalog[].supplement` 给出已识别订单数、实收分数、首次成交日和首笔订单号。用 `op=set`，传递对应 SKU、首次成交日和 `charge`。选项 `none` 对应 `price="0"`，`once` 为整个 SKU 的一次性总成本，`order` 为每单新增费用，金额以元输入。沿用预览、版本、确认和撤销。下载表标明相关行的 D、E 列留空，上传时禁止将其当作普通件价写入。`items.supplements` 可选，提供本店明细中按分计量的订单号，仅用于区分金额单位与实物数量。
+补差价 SKU 的 `catalog[].supplement` 给出已识别订单数、实收分数、首次成交日、首个可计费订单号 `anchor` 与日期 `anchorDay`，原归属发货前全退时重新确认。`denomination` 是每个计价单位的分数。`op=set` 传 SKU、首次成交日和 `charge`，`none` 对应 `price="0"`，`once` 表示整个 SKU 的一次性总成本，`order` 表示每单新增费用，价格以元输入。Excel 的 D、E 两列留空，禁止将面额写成普通件价。`items.supplements` 标明金额单位的订单号。`items.denominations` 按商品 ID 列出店主标记的面额，原专用链接按每件 1 分显示。
+
+同一成本接口的规则变更均须使用店主身份、单店版本、预览票据和保存确认，可在变更记录中撤销。
+
+- `op=bundleFees` 提供 `day` 和 `mode`。`strict` 要求同一项按单费用一致，`max` 分别取最高运费与最高包装费，`bundleFees` 按生效日期列出规则。已登记整单总额优先。
+- `op=supplementLink` 提供本店 `linkCandidates` 中的 `goods_id` 字符串与整数 `denomination`，只接受逐笔匹配的 1 或 100。标记对整件商品历史及今后成交生效。已标记的商品列于 `supplementLinks`。撤销时先撤销后续补差价成本。
 
 1. 读取 `GET /shop/{id}/desk/costs`，取得 `today`、`catalog`、`orders`、`versions`、`log` 和 `revision`。
 2. 向同一路径 POST 预览。示例中的版本、日期和 SKU 都是占位值。`12.34` 表示每件 12.34 元。
@@ -149,6 +156,8 @@
 - 店主可用 `GET /shop/{id}/desk/costtemplate` 直接下载本店全部 SKU。按选择导出时向同一路径发送同源 POST，请求体仅包含 `{"revision":"example-revision","skus":["123456","123457"]}`。每次选择 1 至 2,000 个本店 SKU，使用字符串 ID。版本过期、重复或未知 SKU 均返回 400。导出接口拒绝提交变更，响应禁止缓存。
 - 工作表前六列沿用旧版顺序，分别为 SKU ID、商品名称、规格、生效日期、综合单价（元）、店铺 ID。新增 G 列商品 ID 和 H 列最早缺成本日。只填 D、E 两列，日期可用 Excel 日期或 YYYY-MM-DD，金额非负且精确到分。留空两列跳过该行，价格 0 按零成本处理。编号按文本保存。
 - 上传时向 `POST /shop/{id}/desk/costs` 发送 `action=preview`、`op=import`、当前 `revision` 及 `file`（原文件的 Base64 文本，不含 data URL 前缀）。服务端解析并校验店铺、商品、SKU、日期、金额与重复项。有误时返回表内行号和原因。旧版六列表格和 CSV 仍可用。确认时带上相同文件、版本、备注和预览返回的 `ticket`，改为 `action=commit`。变更在本店锁和单次事务中保存。
+
+详情页与工作台 CSV 导出将含前导空白的公式字符串和十二位及以上的纯数字标识按文本处理，保留正常负数和小数的数值形式。导出只取当前成员授权的数据。
 
 ## 错误处理和兼容
 
@@ -294,7 +303,7 @@ python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 18991
 
 `payment.verification` 表示当前证据的状态。`verified` 已核实，`missing` 缺有效覆盖，`discount_pending` 缺逐单优惠明细，`platform` 等待成交，`conflict` 凭据不一致。`discountPending` 为待取的优惠笔数。`summary.discountProgress` 在存在采集记录或需补查时给出当前涉及的支付日数 `days` 和订单数 `remaining`，按读取时的有效凭据计算。
 
-日报低于支付明细而同日成交逐单回款已核实时，`payment.verification` 为 `settled`，`verified=false`，`settlementVerified=true`。`settledReceipts` 保存日期 `day`、订单数 `orders`、买家回款 `buyer`、券入账 `coupon`、实收 `total`、日报 `reported`、商品总价 `goods`、邮费 `freight`、店铺优惠 `discount` 和核验时点 `checked`。`receiptDelta` 为实收减两项回款，严格等于零分。保留原始 `amountDelta`，不填 `remainingDelta`。`available.paymentProof` 表示核算依据充分，不能据此声称原始指标相等。 工作台及整店导出中的「经营日报」和「支付与成交核对」末尾增加逐单买家回款、逐单券入账、订单与回款差额三列。只在该依据成立时显示金额。
+日报低于支付明细而成交依据逐单核实时，`payment.verification` 为 `settled`，`verified=false`，`settlementVerified=true`。`settledReceipts` 按成交日列出日期 `day`、订单数 `orders`、买家回款 `buyer`、券入账 `coupon`、实收 `total`、日报原金额 `reported` 和价款凭据。跨日或有未发货全退时，`bridge` 按 `sameDay`、`laterDeals` 和 `priorPaid` 区分订单数、回款分项与全退分项。`reversed` 只取该成交日全额冲销，不能当作现金。`receiptDelta` 等于成交实收减实收回款、券入账和全退冲销。保留原金额差 `amountDelta`，不填 `remainingDelta`。`available.paymentProof` 仅表示核算依据充分。工作台及整店导出的经营日报和支付与成交核对表列出买家回款、券入账、回款差额和未发货全退冲销，只有凭据成立时才显示。
 
 支付核验通过后，`sameDayAmount`、`laterDealsAmount`、`noDealRefundAmount` 分别为同日成团、后续成团和未成团退款的支付额。`sameDayIncome` 和 `priorPaidAmount` 分别为当日付款和以前付款的成交实收。金额均为整数分。`remainingDelta` 为核对后差额，`amountDelta` 保留原值。仅在逐单营销优惠核对通过时增加商品总价 `goodsTotal`、邮费 `freight`、满件折扣 `multiDiscount`、满减 `thresholdDiscount` 和商家营销优惠 `marketingDiscount`。未核通过时核对后差额留空。
 

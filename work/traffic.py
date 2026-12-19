@@ -7,6 +7,7 @@ import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
 from profit_import import verify_mall
+from source_identity import MallMismatch
 import peer_daily
 import product_payment_check
 
@@ -211,7 +212,7 @@ def save(db,mid,gid,items,first,last,*,delayed=False):
 
 def adjustment_products(db,mid):
     """A whole product can be excluded only when every sale is a verified monetary unit."""
-    from cost_book import adjustment_sale,adjustment_title
+    from cost_book import adjustment_sale,adjustment_title,link_rules
     from import_conflicts import read
     if not {'mid','sn','day','sku','goods_id','goods','spec','qty','income'}<={
             r[1] for r in db.execute('pragma mainshop.table_info(p_sale)')}:return set()
@@ -220,11 +221,15 @@ def adjustment_products(db,mid):
     candidates={str(r[0]) for r in db.execute("""select distinct goods_id from mainshop.p_sale
         where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,))
         if str(r[0]).isascii() and str(r[0]).isdigit() and str(r[0]).strip('0')}
+    rules=link_rules(db,mid,'mainshop')
+    if rules:
+        candidates.update(str(r[0]) for r in db.execute("select distinct goods_id from mainshop.p_sale where mid=? and day is not null",(mid,))
+                          if str(r[0]) in rules)
     if not candidates:return set()
     goods={r[1] for r in db.execute('pragma mainshop.table_info(detail_goods)')}
     if not {'mall_id','goods_id','goods_name'}<=goods:return set()
     for gid,name in db.execute('select goods_id,goods_name from mainshop.detail_goods where mall_id=?',(mid,)):
-        if str(gid) in candidates and not adjustment_title(name):candidates.discard(str(gid))
+        if str(gid) in candidates and str(gid) not in rules and not adjustment_title(name):candidates.discard(str(gid))
     conflicts=read(db,mid)['orders']
     blocked={sn for ids in conflicts.values() for sn in ids}
     from business_ledger import verified_days
@@ -235,7 +240,7 @@ def adjustment_products(db,mid):
             from mainshop.p_sale where mid=?""",(mid,)):
         gid=str(gid or '')
         if gid not in candidates:continue
-        if day not in closed or sn in blocked or not adjustment_sale(sn,sku,gid,name,qty,income) or sn in sales:
+        if day not in closed or sn in blocked or not adjustment_sale(sn,sku,gid,name,qty,income,rules.get(gid)) or sn in sales:
             candidates.discard(gid)
             if sn in sales:candidates.discard(sales[sn][1])
             continue
@@ -298,8 +303,22 @@ def _mall_rows(cdp,mid,first,last,*,optional):
     return data['rows']
 
 
+def _product_rows(data,mid,gid):
+    # Check all provided identities before deciding a malformed item is local.
+    items=data.get('dayGoodsDetailList') if isinstance(data,dict) else None
+    for row in [data,*(items if isinstance(items,list) else ())]:
+        if not isinstance(row,dict):continue
+        if any(k in row and str(row[k])!=str(v) for k,v in
+               (('mallId',mid),('mall_id',mid),('goodsId',gid),('goods_id',gid))):
+            raise MallMismatch('商品流量与店铺或商品不符')
+        verify_mall(row,mid)
+    if not isinstance(items,list) or not all(isinstance(r,dict) and isinstance(r.get('statDate'),str) for r in items):
+        raise ValueError('商品流量字段不完整')
+    return items
+
+
 def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,only_products=False):
-    from collect_details import resolve_mall_id,post
+    from collect_details import resolve_mall_id,post,EndpointUnavailable
     now=dt.datetime.now(TZ)
     today=now.date()
     waiting=None
@@ -328,6 +347,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
                 peer_enabled=peer_due=False
                 print('同行对标暂不可用，继续核验本店流量',flush=True)
             if not due and not peer_due:continue
+            processed=set()
             try:
                 rows=_mall_rows(cdp,mid,first,last,optional=not due and not only_peers)
                 if rows is None:
@@ -341,13 +361,14 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
                         day=dt.date.fromisoformat(d)
                         selected=[r for r in items if r['statDate']==d]
                         saved=save(db,mid,'',selected,day,day)
+                        processed.add(d)
                         seen+=saved
                         if (not saved and selected and day==today-dt.timedelta(days=1)
                                 and number(selected[0].get('uv'))==0 and payment_activity(db,mid,d)):
                             waiting='waiting'
                     print('店铺流量',first,last,seen,flush=True)
             except Exception:
-                for d in due-ready:
+                for d in due-ready-processed:
                     day=dt.date.fromisoformat(d)
                     failure(db,mid,'traffic',day,day)
                 raise
@@ -364,29 +385,32 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
         first,last=today-dt.timedelta(days=30),today-dt.timedelta(days=1)
         checked=verified_products(db,mid,last)
         if retry:checked.update(unpublished_for_retry(directory,db,mid,last))
+        failed=0
         for gid in ids:
             if gid in checked:continue
             try:
-                data=post(cdp,'新店铺',GOODS,dict(goodsId=int(gid)),
-                          lambda x:isinstance(x,dict) and isinstance(x.get('dayGoodsDetailList'),list),mid=mid)
+                # Check the response envelope in the shared client and the
+                # individual product's schema here. A missing list for one
+                # product must not trip the endpoint-wide circuit breaker.
+                try:
+                    data=post(cdp,'新店铺',GOODS,dict(goodsId=int(gid)),lambda x:isinstance(x,dict),mid=mid)
+                except (EndpointUnavailable,TimeoutError) as exc:
+                    if isinstance(exc,EndpointUnavailable) and exc.kind!='transient':raise
+                    data=None
                 resolve_mall_id(cdp,[],mid)
-                items=data['dayGoodsDetailList']
-                # Even a delayed window must belong to the requested shop and product.
-                if any(k in row and str(row[k])!=str(v) for row in [data,*items]
-                       for k,v in (('mallId',mid),('mall_id',mid),('goodsId',gid),('goods_id',gid))):
-                    raise ValueError('商品流量与店铺或商品不符')
-                if not matches_latest(items,last):
-                    # A delayed 30-day response still contains prior published
-                    # days. Fill holes only, and keep the latest day pending.
-                    overlap=[r for r in items if str(first)<=r['statDate']<str(last)]
-                    save(db,mid,gid,overlap,first,last,delayed=True)
-                else:
-                    save(db,mid,gid,items,first,last)
+                try:
+                    items=_product_rows(data,mid,gid)
+                    delayed=not matches_latest(items,last)
+                    if delayed:
+                        items=[r for r in items if str(first)<=r['statDate']<str(last)]
+                    save(db,mid,gid,items,first,last,delayed=delayed)
+                except MallMismatch:raise
+                except ValueError:
+                    _failed_product(db,mid,gid,first,last)
+                    failed+=1
                 time.sleep(.65)
             except Exception:
-                with db:
-                    product_payment_check.mark_stale(db,mid,gid,first,last)
-                    db.execute('insert or replace into product_checks values(?,?,?,?)',(mid,gid,stamp(),'failed'))
+                _failed_product(db,mid,gid,first,last)
                 mark(directory,mid,'product_traffic','error','商品流量未采全，已保留原始数据。')
                 raise
 
@@ -396,8 +420,15 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
         unpublished=unpublished_for_retry(directory,db,mid,last).intersection(ids)
         pending=len(set(ids)-checked-unpublished)
         if pending:
-            mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。')
+            note=(f'其中 {failed} 个商品请求超时或返回异常。' if failed else '')
+            mark(directory,mid,'product_traffic','waiting',f'昨日有 {pending} 个商品未披露完整流量或支付件数，等待复查。'+note)
         else:
             mark(directory,mid,'product_traffic','ok','')
         print('商品流量核验',len(set(ids)&checked),'已下架未披露',len(unpublished),'待复查',pending,flush=True)
         return waiting
+
+
+def _failed_product(db,mid,gid,first,last):
+    with db:
+        product_payment_check.mark_stale(db,mid,gid,first,last)
+        db.execute('insert or replace into product_checks values(?,?,?,?)',(mid,gid,stamp(),'failed'))

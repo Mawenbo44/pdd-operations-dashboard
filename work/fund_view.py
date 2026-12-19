@@ -46,6 +46,20 @@ def snapshot(page):
 
 
 def table(page,expected,size):
+    if expected==['限制原因','限制金额(元)']:
+        # The restriction page also has a table-free empty state. A blank
+        # page, a failed request or another widget's placeholder is not one.
+        area='.restrict-record-container .restrict-main-wrapper'
+        marker=area+' .no-content-info'
+        page.locator('thead:visible, '+marker+':visible').first.wait_for(timeout=5400)
+        message=page.locator(marker)
+        if message.count():
+            region=page.locator(area)
+            require(region.count()==message.count()==1 and message.is_visible()
+                    and not page.locator('table, [aria-busy="true"]:visible').count()
+                    and region.inner_text().strip()==message.inner_text().strip()=='暂无相关限制记录',
+                    '资金限制空结果不明确')
+            return []
     columns=page.locator('thead').first.inner_text(timeout=5400).split()
     require(columns[:len(expected)]==expected,'资金栏目变化')
     rows=page.locator('tbody tr').evaluate_all(

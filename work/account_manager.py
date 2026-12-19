@@ -152,13 +152,34 @@ class MaintenanceBusy(ValueError):
     """The release controller owns the writer gate or it cannot be checked."""
 
 
+def _windows_lock(handle,exclusive):
+    """Lock the first byte without waiting. Closing the descriptor releases it."""
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    class Overlapped(ctypes.Structure):
+        _fields_=[('internal',ctypes.c_size_t),('result',ctypes.c_size_t),
+                  ('offset',wintypes.DWORD),('high',wintypes.DWORD),('event',wintypes.HANDLE)]
+    lock=ctypes.WinDLL('kernel32',use_last_error=True).LockFileEx
+    lock.argtypes=[wintypes.HANDLE,*([wintypes.DWORD]*4),ctypes.POINTER(Overlapped)]
+    lock.restype=wintypes.BOOL
+    flags=1 | (2 if exclusive else 0)  # FAIL_IMMEDIATELY, EXCLUSIVE_LOCK
+    if not lock(msvcrt.get_osfhandle(handle.fileno()),flags,0,1,0,ctypes.byref(Overlapped())):
+        code=ctypes.get_last_error()
+        if code==33:raise BlockingIOError('文件正在使用')
+        raise ctypes.WinError(code)
+
+
+def _try_lock(handle,exclusive):
+    if os.name=='nt':return _windows_lock(handle,exclusive)
+    if os.name!='posix':raise OSError('不支持的文件锁平台')
+    import fcntl
+    fcntl.flock(handle,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+
+
 @contextmanager
 def writing():
     """Old installations have no gate. Never create or replace it from an app process."""
-    if os.name != 'posix':
-        yield
-        return
-    import fcntl
     with ExitStack() as stack:
         try:
             try:
@@ -167,7 +188,7 @@ def writing():
                 handle = None
             if handle is not None:
                 stack.enter_context(handle)
-                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                _try_lock(handle,False)
         except OSError as exc:
             raise MaintenanceBusy('系统正在维护或无法核对发布状态，请稍后重试') from exc
         yield
@@ -197,13 +218,13 @@ def account_operation(directory):
 
 @contextmanager
 def _exclusive(directory):
-    if os.name!='posix' or directory is None:
+    if directory is None:
         yield
         return
-    import fcntl
     with (Path(directory)/'operation.lock').open('a+b') as lockfile:
-        try:fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:_try_lock(lockfile,True)
         except BlockingIOError:raise ValueError('店铺正在采集或登录，请稍后重试') from None
+        except OSError as exc:raise ValueError('无法核对店铺运行状态，请稍后重试') from exc
         yield
 
 def environment(row):

@@ -28,17 +28,21 @@ def _candidate(mid,sn,rows,lines):
         payment=_order(row)
         _,_,_,day,gid,sku,spec,qty,total,paid,platform,income,status,_=line
         if (not gid or not sku or not day or not payment[1] or not payment[2]
-                or not _numbers(paid,platform,total,income) or not income
+                or not _numbers(paid,platform,total,income)
                 or paid+platform!=income):
             return []
         terms=(_amount(row,'邮费'),_amount(row,'店铺优惠折扣'))
         if ('邮费(元)' in row or '店铺优惠折扣(元)' in row) and not _numbers(*terms):return []
+        # A zero-price gift consumes inventory. Do not infer missing terms or
+        # accept a cart consisting entirely of zero-priced rows.
+        if not income and (not _numbers(*terms) or total+terms[0]!=terms[1]):return []
         item=dict(goods_id=gid,sku=sku,spec=spec,qty=qty,goods=str(row.get('商品') or ''),
                   total=total,paid=paid,platform=platform,received=income,
                   freight=terms[0],discount=terms[1],instant=payment[6])
         entries.append((payment,item))
     entries.sort(key=lambda x:x[1]['sku'])
     items=[r[1] for r in entries]
+    if not any(i['received'] for i in items):return []
     if len({r['sku'] for r in items})!=len(items):return []
     if not _whole([p[:4]+p[8:] for p,_ in entries]):return []
     p=entries[0][0]
@@ -76,8 +80,9 @@ def _candidate(mid,sn,rows,lines):
 def certify(db,mid,groups,rows,multi,singles,scope):
     """Resolve echoed order fields versus line amounts against the original payment day.
 
-    Only an exact all-low or all-high match is unique without guessing which
-    orders contributed the difference. Intermediate combinations are left open.
+    The order's own complete price terms may select a unique composition.
+    Ambiguous rows still require an extreme daily match. The independent
+    payment validator must explain any statistical gap before profit is final.
     """
     from payment_evidence import _daily
     if not multi or not scope:return {}
@@ -114,7 +119,10 @@ def certify(db,mid,groups,rows,multi,singles,scope):
     raw=_daily(db,mid,min(options),max(options))
     accepted={}
     for d,orders in options.items():
-        if d in invalid:continue
+        if d in invalid or d not in raw or raw[d][0]!=counts[d]:continue
+        for sn,values in orders.items():
+            if len(values)==1 and _numbers(values[0]['freight'],values[0]['discount']):
+                accepted[sn]=values[0]
         for index in (0,-1):
             candidates={sn:values[index] for sn,values in orders.items()}
             amount=paid[d]+sum(v['received'] for v in candidates.values())
@@ -297,6 +305,33 @@ def order_row(lines,b):
         return None
     return dict(lines[0],gid='',sku='',spec=f"{len(lines)} 个 SKU",bundle=b['items'],
                 **{k:b[k] for k in ('qty','total','paid','platform','received')})
+
+
+def verified_rows(db,mid,folder):
+    """One projection per proven cart for closed payment and receipt checks."""
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    from business_ledger import verified_days
+    from import_conflicts import read
+    if not folder:return {}
+    with closing(sqlite3.connect((Path(folder)/'pdd.db').resolve().as_uri()+'?mode=ro',uri=True)) as sales:
+        sales.execute('begin')
+        bundles=load(sales,mid)
+    if not bundles:return {}
+    invalid=payment_mismatches(db,mid,bundles)
+    closed=verified_days(db,mid,'orders')
+    disputed=read(db,mid)['orders']
+    parts=defaultdict(list)
+    for line in db.execute('select * from parts where mid=?',(mid,)):
+        if line['sn'] in bundles:parts[line['sn']].append(line)
+    result={}
+    for sn,lines in parts.items():
+        b=bundles[sn]
+        if sn in invalid or b['day'] not in closed or b['day'] in disputed:continue
+        row=order_row(lines,b)
+        if row:result[sn]=row
+    return result
 
 
 def collapse(parts,bundles):

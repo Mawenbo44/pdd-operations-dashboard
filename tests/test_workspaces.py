@@ -190,6 +190,18 @@ class Registry(unittest.TestCase):
             self.assertEqual(json.loads(query('/accounts/data','primary',role)[1])[0]['id'],self.original)
         self.assertEqual(query(root+'/sync/full','primary','viewer',{})[0],403)
         self.assertTrue(accounts.belongs(self.original,'primary'))
+        # The registration lock and one-per-workspace rule must not reject a
+        # second merchant or allow them to reach the first merchant's window.
+        with patch.object(accounts,'start_task') as jobs:
+            first,one=query('/accounts/add','primary','owner',{})
+            second,two=query('/accounts/add',self.other,'owner',{})
+            self.assertEqual((first,second),(202,202))
+            self.assertEqual(query('/accounts/add',self.other,'owner',{})[0],400)
+            self.assertEqual(jobs.call_count,2)
+            a,b=(json.loads(x)['id'] for x in (one,two))
+            self.assertNotEqual(accounts.get(a)['chrome'],accounts.get(b)['chrome'])
+            self.assertFalse(accounts.belongs(a,self.other,True))
+            self.assertFalse(accounts.belongs(b,'primary',True))
 
 
 class Teams(unittest.TestCase):

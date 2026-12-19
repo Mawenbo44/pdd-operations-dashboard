@@ -1,6 +1,6 @@
 """One release decision per shop and Beijing business day. All values are integer fen."""
 from payment_reconciliation import matches,settled_matches
-from profit_calc import ORDER_COST_GAP, cost_gap
+from profit_calc import ORDER_COST_GAP, SUPPLEMENT_COST_GAP, cost_gap
 
 VERSION='pdd-daily-v3'
 
@@ -122,7 +122,9 @@ def _reference(row,stops):
     legs=[row.get(k) for k in ('income','refund','spend','fee','other')]
     before=row.get('beforeCost')
     if (all(type(v) is int for v in [before,*legs]) and legs[0]>=0 and before==legs[0]-sum(legs[1:])):
-        return f'仅缺 {count} 单商品成本。扣商品成本前余额 {money(before)}，未计入利润。'
+        reason=(f'{count} 单成本待确认，含补差价 SKU 计费方式' if SUPPLEMENT_COST_GAP in row.get('gaps',())
+                else f'仅缺 {count} 单商品成本')
+        return f'{reason}。扣商品成本前余额 {money(before)}，未计入利润。'
 
 
 def _stops(row,reason):

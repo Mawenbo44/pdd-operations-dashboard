@@ -36,6 +36,7 @@
 | `p_fee_log` | 首次人工改费时创建。按 `(mid, day, revision)` 取最新修订。追加保存 `old_cents`、`new_cents`、`actor`、`memo`、北京时间 `stamp` 和撤销引用 `undo_of`。金额为空代表没有手工覆盖。日志与 `p_fee` 在同一事务提交 |
 | `p_cost`、`p_cost_detail` | 共同使用 `(mid, sku, since)`。基础单价与分项成本按生效日匹配 |
 | `p_cost_order`、`p_cost_log` | 按 `(mid, sn)` 保存单笔核算依据，变更日志记录序号、时间、变化、影响和撤销关系 |
+| `p_cost_policy` | `(mid,kind,subject,since)` 记录本店特殊计费规则。`bundleFees` 用 `shop` 和生效日期保存按单费用方式，`supplementLink` 用商品 ID 和 `all` 保存面额分数。仅在成本提交事务内建表，日志与撤销共用 `p_cost_log`。旧库无表时按原规则读取 |
 | `today_snapshot`、`quick_order` | 增量快照及订单辅助信息，正式报表到达后重新核验 |
 
 重点源码为 `work/detail_store.py`、`work/profit_store.py`、`work/cost_book.py` 和 `work/quick_sync.py`。原始明细中 `*_yuan` 以元表示，不能和核算表中的整数分直接相加。原始 JSON 需要按字段转换。
@@ -178,5 +179,6 @@ LIMIT 1;
 | `source_days` 的 `payments` | `mid, source, day` | 同一导出中完整支付日的去重笔数和时间，与 `payment_days` 交叉核验。历史库缺此标记时仍检查原始支付日覆盖。 |
 | `order_discounts` | `mid, sn` | `day` 对应成交日，未成团退款用支付日。`total` 为商品总价，`received` 为核对用的买家实付加平台优惠，未成团时不入成交账。`marketing, multi, threshold` 分别为商家营销优惠、满件折扣、满减。保存前在写事务内重新读取同一订单并逐项核验，不保存网页。旧值不一致时保留原记录。 |
 | `discount_attempts` | `mid, sn` | `retry` 为下次可查时间。成功写入订单优惠时同事务清除。重试时间不能证明订单已核实。 |
+| `discount_source_gaps` | `mid, sn` | 采集事务记录未识别来源的安全类型、支付日期、业务日期、商品总额、邮费、净额、词表版本与复试时点。成功写入凭据时同事务清除。旧库无表时仅读其他证据，不能代替任何金额 |
 | `promotion_revisions` | `mid, day, prior_digest, digest, decision` | 同日新旧花费及文件摘要，`decision` 记录 `disputed` 或 `accepted`。争议日另记 `source_days.ad_spend_conflict`，保留原数并暂停引用两个版本，待官方分天与已结推广账户同额后解除。 |
 | `promotion_components` | `mid, day, digest` | 通过验证的分天报表按摘要保存 `total, spend, coupon`。核验总营销花费等于推广加结算券，读取时还须匹配同店已验证文件、日期和当前有效推广金额。旧格式缺拆分时不推算。 |

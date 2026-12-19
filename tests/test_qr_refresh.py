@@ -20,6 +20,7 @@ class QRRefresh(unittest.TestCase):
 
     def test_only_read_only_binding_enables_refresh(self):
         import tempfile
+        displays=set()
         for workspace, flag in [('primary', '0'), ('a'*32, '1')]:
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(web_binding, 'SOCKET_DIR', Path(tmp)), \
@@ -28,12 +29,15 @@ class QRRefresh(unittest.TestCase):
                  patch.object(web_binding.accounts, 'cli') as cli:
                 def child(argv, **kwargs):
                     if argv[0] == 'Xtigervnc':
+                        self.assertEqual(argv[1],kwargs['env']['DISPLAY'])
+                        displays.add(argv[1])
                         Path(argv[argv.index('-rfbunixpath')+1]).touch()
                         self.assertEqual('-AcceptPointerEvents=0' in argv, flag == '1')
                     return Mock(**{'poll.return_value': None})
                 spawn.side_effect = child
-                web_binding.login(dict(id='b'*32, label='演示店', chrome=12345, workspace=workspace), {})
+                web_binding.login(dict(id='b'*32, label='演示店', chrome=12345+int(flag), workspace=workspace), {})
                 self.assertEqual(cli.call_args.args[0]['PDD_WEB_SCAN_ONLY'], flag)
+        self.assertEqual(len(displays),2)
 
     def test_only_single_official_login(self):
         with patch.object(cm, '_ws_connect') as connect:

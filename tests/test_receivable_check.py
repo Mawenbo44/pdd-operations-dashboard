@@ -44,6 +44,17 @@ class Receivables(unittest.TestCase):
             n=self.db.execute('select count(*) from bills where mid=1').fetchone()[0]
             ledger.record(self.db,1,'bills',{self.day:n})
 
+    def test_candidate_uses_signed_classification_even_when_gross_matches(self):
+        for sn in ('valid','held','broken','coupon'):
+            self.order(sn,status='已收货',paid=1000)
+        with self.db:
+            self.db.execute("update parts set paid=1000,platform=0")
+            self.db.execute("update bills set description='资金占用' where sn='held'")
+            self.db.execute("update bills set detail='未识别' where sn='broken'")
+            self.db.execute("insert into bills values(1,'b',?,'coupon',1,'优惠券结算','异常','','{}')",(self.day,))
+        self.settle()
+        self.assertEqual(set(check.candidates(self.db,1,self.date)),{'held','broken','coupon'})
+
     def test_partial_refund_rechecks_follow_verified_debits_and_exclude_other_shops(self):
         self.order('ordinary',status='已发货')
         self.order('partial',300,-300,paid=200)

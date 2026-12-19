@@ -428,13 +428,13 @@ def bill_conflicts(evidence, cached, closed):
     return conflicts
 
 
-def enrich(cache,folder,mid,*,sales_db=None):
+def enrich(cache,folder,mid,*,sales_db=None,_care_only=False):
     """Add verified historical days at read time. Never expand the live sync cursor."""
-    if not (Path(folder)/'collection.db').is_file():return cache
+    if not (Path(folder)/'collection.db').is_file():return {} if _care_only else cache
     if cache and cache['mid']!=mid:raise ValueError('店铺不匹配')
     with closing(connect(folder,True)) as db:
         tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
-        if not {'bills','ad_flow','parts','cases','source_days'}<=tables:return cache
+        if not {'bills','ad_flow','parts','cases','source_days'}<=tables:return {} if _care_only else cache
         db.execute('begin')
         today=dt.datetime.now(TZ).date()
         start=str(today-dt.timedelta(days=89))
@@ -449,7 +449,9 @@ def enrich(cache,folder,mid,*,sales_db=None):
         old_dates={d for d in window if old['since']<=d<=old['through']}
         out=dict(old,since=start,through=str(today))
         from payment_reconciliation import read_checked
-        out['payment_proof']=read_checked(folder,mid,db,cache)
+        # Verify a full reversal independently of the revenue proof requesting
+        # it. In-transit receivable estimates are never evidence of a reversal.
+        out['payment_proof']={} if _care_only else read_checked(folder,mid,db,cache)
         def closed(source):
             return {d for d,t in verified_days(db,mid,source).items() if t[:10]>d and d<str(today)}
         closed_orders=closed('orders')
@@ -544,7 +546,7 @@ def enrich(cache,folder,mid,*,sales_db=None):
         from refund_links import receivable_refunds,successful_claims,accrual_cutoff
         out['receivable_as_of']=accrual_cutoff(observations,str(today),conflicts)
         accrued=receivable_refunds(db,mid,cases,evidence,old['bills'],complete,out['payment_proof'],str(today),
-                                    successful_claims(sales_db,mid),as_of=out['receivable_as_of'])
+                                    successful_claims(sales_db,mid),as_of=out['receivable_as_of'],live_claims=old['refunds'])
         out['accrued_refunds']=accrued
         out['refund_without_receipt']={r['day'] for r in cases if r['ref'] not in accrued and r['sn'] and r['day'] in complete
                 and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}
@@ -607,6 +609,9 @@ def enrich(cache,folder,mid,*,sales_db=None):
                     stages=stages,disputed=disputes,prior=prior_unshipped(db,sales_db,mid,start,cases,parts),
                     **return_rules.defaults(folder,mid))
         out['care']=care
+        if _care_only:
+            return {case['sn']:(care['exempt'][case['sn']],case['day'],*matched[case['ref']][:2])
+                    for case in cases if case['sn'] in care['exempt'] and case['ref'] in matched}
         out['unmatched_refunds']={r['day'] for r in cases if r['ref'] not in accrued and r['day'] in complete and r['sn'] not in out['principal_orders']}
         tallies=defaultdict(int)
         for row in parts:tallies[row['day'],row['sn']]+=1

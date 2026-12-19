@@ -10,7 +10,7 @@
 - [backend/](backend/) 提供店铺列表和采集覆盖查询，仅供[独立只读试用](docs/API.md#只读-api-试点)。Web 与采集服务无需安装或启动它。
 - work/ 和 outputs/pdd-local.py 包含看板、采集、利润计算和店铺绑定源码。
 - [deploy/pages/](deploy/pages/) 存放登录、邀请注册和团队页模板。`deploy/login/` 保留认证服务与旧版初始模板。
-- deploy/systemd/、deploy/nginx/ 和 deploy/pdd-desktop 对应生产服务和反向代理配置。
+- 登录程序、网关凭据、反向代理、桌面与业务服务须按[配套升级说明](docs/SECURITY_UPGRADE.md#联合版本)从主机维护版本 `1a4ff0d` 取件。主线 `deploy/login/`、`deploy/nginx/`、`deploy/systemd/` 和 `deploy/pdd-desktop` 是旧主机模板，单独安装会造成网关拒绝访问或绑定失败。
 - start-linux.sh 和 README.txt 记录早期 Linux 图形会话启动方式。
 
 部署到新主机时，需要配置域名、TLS、运行用户、Python 环境、浏览器和认证文件。生产配置中的绝对路径以现有服务器为准。源码包不包含运行数据库或认证文件。
@@ -65,7 +65,7 @@
 
 生产使用现有 Linux 服务、Python 3.11、Playwright 和店铺专用浏览器。保持原有运行目录及登录配置。先备份源码、注册表、各店 SQLite、增量缓存及看板。升级时需保留 work/accounts 和 work/live-data，禁止用新源码目录整体替换业务目录。首次运行应调用 detail_store.connect 初始化覆盖记录并逐店重建报告。运行中的店铺服务由 pdd-native-web.service 管理。
 
-自动任务使用 deploy/systemd/pdd-operations-daily.service 和同名 timer。拼多多通常在次日凌晨 03:00 后更新交易日报，每天北京时间 05:00 开始依次触发已绑定店铺的全量对账，跳过正在同步或绑定中的店铺。日报暂缺时，经营总览单列已采订单数和实收，保留日报缺口。通过 systemctl list-timers pdd-operations-daily.timer 和各店 /status 检查执行状态。状态为 partial 时需在逐日核验中查看具体缺口。每店 sync-status.json 保留最后一次执行状态。
+自动任务使用[配套主机版本](docs/SECURITY_UPGRADE.md#联合版本)的 `pdd-operations-daily.service` 和同名 timer。拼多多通常在次日凌晨 03:00 后更新交易日报，每天北京时间 05:00 开始依次触发已绑定店铺的全量对账，跳过正在同步或绑定中的店铺。日报暂缺时，经营总览单列已采订单数和实收，保留日报缺口。通过 systemctl list-timers pdd-operations-daily.timer 和各店 /status 检查执行状态。状态为 partial 时需在逐日核验中查看具体缺口。每店 sync-status.json 保留最后一次执行状态。
 
 使用 `pdd-operations-review.timer` 在 05:30 和 06:45 复查首轮缺项。仅对交易日报、店铺流量或商品流量有缺口的店铺启动，无需重新申请全店订单报表。若自定义日历尚未开放昨日，交易日报使用官方「7日」表格，并严格核验日期和各项缺失标记。商品流量以平台返回的实际日期为准，延迟窗口保留待补状态。
 
@@ -77,12 +77,12 @@
 - 售后申请覆盖按申请日统计。成功退款按完成日核对，跨日等额扣账只列为候选。平台承担未单列时留空。商品趋势首次仅有 30 个完整日，后续逐日积累。
 - 推广账户在次日 11 点以后复采核验。优先核对官方「商品推广总览 → 下载分天数据」与实际账户支出，商品列表汇总保留为对照。分天数据和账户不一致时保留差额，暂停该日完整利润。未分类或返回失败不视为零。
 - 资金中心拒绝访问时保留原流水，记录提示，暂停该来源 12 小时。后续按缺失日期分段核对。长期未恢复时检查对应店铺的登录和权限。
-- 同时安装并启用 deploy/systemd/pdd-operations-repair.timer 及对应的 pdd-operations-repair.service。北京时间 11:35 通过 `daily_sync.py --repair` 补采推广账户、流量、资金和看板。05:00 的 daily 服务使用 `--full`，延迟到 11 点补跑也执行全量任务。更新服务文件后执行 `systemctl daemon-reload` 并重启 repair.timer，通过 `systemctl list-timers 'pdd-operations-*.timer'` 核对触发目标。
+- 同时安装并启用配套主机版本的 `pdd-operations-repair.timer` 及对应的 `pdd-operations-repair.service`。北京时间 11:35 通过 `daily_sync.py --repair` 补采推广账户、流量、资金和看板。05:00 的 daily 服务使用 `--full`，延迟到 11 点补跑也执行全量任务。更新服务文件后执行 `systemctl daemon-reload` 并重启 repair.timer，通过 `systemctl list-timers 'pdd-operations-*.timer'` 核对触发目标。
 - 交易日报与店铺流量校验实际采集时间，次日北京时间 03:00 前的占位数据不能随时间推移变成已确认值。补采任务也会检查昨日日报是否需要重读。
 
 ## 备份和恢复
 
-每天北京时间 07:30 由 `pdd-operations-backup.timer` 运行 `work/shop_backup.py`。备份保存在项目上级目录的 `shop-snapshots` 中，包含注册表、[已绑定店铺](docs/SYNC_RECOVERY.md)的两套业务数据库（含重登失败但仍有店号的店铺）、增量数据、任务历史、售后与费用核对记录。先在临时目录还原校验，成功后发布备份文件并更新 `latest.json`。保留至少 14 份及最近 14 天的备份。此为同机备份，浏览器登录资料和独立登录服务的成员库另行管理。
+每天北京时间 07:30 由配套主机版本的 `pdd-operations-backup.timer` 运行 `work/shop_backup.py`。备份保存在项目上级目录的 `shop-snapshots` 中，包含注册表、[已绑定店铺](docs/SYNC_RECOVERY.md)的两套业务数据库（含重登失败但仍有店号的店铺）、增量数据、任务历史、售后与费用核对记录。先在临时目录还原校验，成功后发布备份文件并更新 `latest.json`。保留至少 14 份及最近 14 天的备份。此为同机备份，浏览器登录资料和独立登录服务的成员库另行管理。核验时同时查看定时器上次触发时间、服务日志和最近一份已通过还原校验的快照，单看定时器启用状态无法确认备份完成。
 
 可用 `shop_backup.restore_copy(archive, target)` 在全新目录校验并恢复副本。先验证清单、店铺身份与日报，再决定是否切换数据。恢复或迁移时须保留当前数据副本，停止相关写入，核对工作空间和成员对应关系。请勿将运行数据或浏览器资料放入源码仓库。
 

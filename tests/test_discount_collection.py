@@ -62,6 +62,40 @@ class DiscountCollection(unittest.TestCase):
         self.assertTrue(self.fetch())
         self.assertEqual(self.portal.call_count,3)
 
+    def test_known_store_discounts_need_exact_paid_totals_and_unknowns_stop_repeating(self):
+        from payment_reconciliation import read_checked
+        labels=('店铺关注券','收藏券','复购券','限时立减','直播间专属券')
+        for label in labels:
+            self.assertEqual(de.parse([('0.25',label)]),self.amounts)
+        self.assertEqual(de.parse([('0.25','跨店满减')]),dict(marketing=0,multi=0,threshold=25))
+        def read(sn):
+            if sn==self.done[0]:return de.parse([('0.25','店铺会员尊享券')])
+            return de.parse([('0.25','店铺关注券')])
+        self.assertFalse(self.fetch(read,limit=30))
+        f=self.f
+        sales={sn:[day,120,'1','red',1] for sn,day in f.db.execute('select sn,day from p_sale')}
+        proof=read_checked(f.root,1,f.aux,dict(mid=1,stamp=ledger.stamp(),order_days=[f.a,f.b],sales=sales))
+        self.assertFalse(proof[f.a]['verified'])
+        self.assertIn('店铺会员尊享券',proof[f.a]['reason'])
+        self.assertTrue(proof[f.b]['verified'])
+        self.assertEqual(proof[f.b]['marketingDiscount'],50)
+        self.assertEqual(len(self.done),19)
+        with f.aux:
+            f.aux.execute("update discount_attempts set retry='2000-01-01T00:00:00+08:00'")
+        self.assertFalse(self.fetch(limit=30))
+        self.assertEqual(len(self.done),19)
+        with patch.object(de,'SOURCE_VERSION',de.SOURCE_VERSION+1):
+            self.assertTrue(self.fetch(limit=30))
+        self.assertEqual(len(self.done),20)
+        self.assertEqual(f.aux.execute('select count(*) from discount_source_gaps').fetchone()[0],0)
+
+    def test_never_echo_free_text_or_infer_a_platform_coupon(self):
+        for source in ('平台券','渠道补贴','店铺会员券 13612345678','<img>','123-456','收件人张三优惠券'):
+            with self.subTest(source=source),self.assertRaises(de.DetailUnavailable) as error:
+                de.parse([('0.25',source)])
+            if source not in ('平台券','渠道补贴'):
+                self.assertNotIn(source,str(error.exception))
+
     def test_wrong_amount_is_quarantined_and_other_orders_still_progress(self):
         self.assertFalse(self.fetch(lambda sn:dict(self.amounts,marketing=24) if len(self.done)==1 else self.amounts,
                                     limit=40))

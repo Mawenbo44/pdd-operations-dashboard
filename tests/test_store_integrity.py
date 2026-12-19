@@ -239,6 +239,27 @@ class StoreIntegrity(unittest.TestCase):
                 self.assertEqual(result['availableSubtotal'],amount)
                 self.assertEqual(native_web.overview(day,rows[:1])['total'],amount)
 
+    def test_store_lock_is_exclusive_and_reusable_on_supported_hosts(self):
+        with accounts.account_operation(self.store):
+            with self.assertRaisesRegex(ValueError,'采集或登录'):
+                with accounts.account_operation(self.store):self.fail('double writer')
+        with accounts.account_operation(self.store):pass
+
+    def test_windows_dispatch_preserves_shared_gate_and_exclusive_store(self):
+        self.gate.touch()
+        with (patch.object(accounts,'os',name='nt') as host,
+              patch.object(accounts,'_windows_lock',create=True) as lock):
+            host.name='nt'
+            with accounts.account_operation(self.store):
+                self.assertEqual([(Path(c.args[0].name),c.args[1]) for c in lock.call_args_list],
+                                 [(self.gate,False),(self.store/'operation.lock',True)])
+            lock.side_effect=[None,BlockingIOError()]
+            with self.assertRaisesRegex(ValueError,'采集或登录'):
+                with accounts.account_operation(self.store):self.fail('busy writer')
+            lock.side_effect=OSError()
+            with self.assertRaises(accounts.MaintenanceBusy):
+                with accounts.writing():self.fail('unavailable gate')
+
     @unittest.skipUnless(os.name=='posix','Linux publisher')
     def test_maintenance_rejects_admission_and_covers_async_handoff(self):
         import fcntl

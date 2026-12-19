@@ -1,7 +1,9 @@
 """Offline evidence checks for the shop-scoped cashier collector."""
 from contextlib import closing
 import datetime as dt
+from importlib.util import find_spec
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,9 +12,37 @@ from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import business_ledger as ledger
 import collect_phase
+import fund_view
 import incremental_collect as collector
 from incremental_profit import midnight, save_cache
 import operations_status as ops
+
+
+CHROME=shutil.which('chromium') or shutil.which('google-chrome') or shutil.which('chromium-browser')
+
+
+@unittest.skipUnless(CHROME and find_spec('playwright'),'需要本机 Chromium 和 Python Playwright')
+class RestrictionPage(unittest.TestCase):
+    def test_restrictions_require_a_specific_empty_state_or_valid_table(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=CHROME)
+            page=browser.new_page()
+            empty=('<div class="restrict-record-container"><section class="restrict-main-wrapper">'
+                   '<div class="no-content-info">暂无相关限制记录</div></section></div>')
+            header='<table><thead><tr><th>限制原因</th><th>限制金额(元)</th></tr></thead>'
+            active=header+'<tbody><tr><td>样例</td><td>1.03</td></tr></tbody></table>'
+            def read(html):
+                page.set_content(html)
+                return fund_view.table(page,['限制原因','限制金额(元)'],2)
+            self.assertEqual(read(empty),[])
+            self.assertEqual(read(active),[['样例','1.03']])
+            self.assertEqual(read(header+'<tbody><tr><td>暂无数据</td></tr></tbody></table>'),[])
+            for html in (empty.replace('暂无相关限制记录','仍在加载'),empty+empty,empty+active,
+                         empty.replace('<section','<section aria-busy="true"'),
+                         header+'<tbody></tbody></table>'):
+                with self.subTest(html=html),self.assertRaises(ValueError):read(html)
+            browser.close()
 
 
 class FundsAccess(unittest.TestCase):

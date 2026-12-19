@@ -117,14 +117,15 @@ def review_due(status,received,paid,successful,charged,issue=''):
 
 def candidates(db,mid,first):
     from refund_links import reconcile,order_vouchers
+    from cash_rules import classify,RECEIPT,COUPON_IN
     last=str(dt.datetime.now(TZ).date())
     settled={d for d,t in verified_days(db,mid,'bills').items() if t and t[:10]>d}
     # The date range selects sales. Look up receipts by the indexed shop/order
     # key, including any earlier posting that needs a date check.
     rows=db.execute("""select p.sn,p.day,p.status,p.received,p.paid,p.platform,
-            b.day as posted,b.amount,b.kind,b.bid,b.description from parts p
+            b.day as posted,b.amount,b.kind,b.detail,b.bid,b.description from parts p
         left join bills b on b.mid=p.mid and b.sn=p.sn and b.day<=?
-            and (b.kind='交易收入' or (b.kind='优惠券结算' and b.detail='优惠券补贴'))
+            and b.kind in ('交易收入','优惠券结算')
         where p.mid=? and p.day between ? and ? and p.received>=0 and p.sn<>''
         and (select count(*) from parts x where x.mid=p.mid and x.sn=p.sn)=1
         order by p.sn""",(last,mid,str(first),last))
@@ -132,9 +133,17 @@ def candidates(db,mid,first):
     for sn,group in groupby(rows,lambda r:r['sn']):
         lines=list(group)
         r=lines[0]
-        entries=[(x['posted'],'订单回款' if x['kind']=='交易收入' else '优惠券补贴',x['amount'],x['bid'],x['description'])
-                 for x in lines if x['posted']]
-        paid,issue=receipt_evidence(r,entries,settled)
+        entries=[]
+        for x in lines:
+            if not x['posted']:continue
+            rule=classify(sn,x['amount'],x['kind'],x['detail'],x['description'])
+            if rule.leg=='unknown':
+                paid,issue=None,UNVERIFIED
+                break
+            if rule in (RECEIPT,COUPON_IN):
+                entries.append((x['posted'],rule.label,x['amount'],x['bid'],x['description']))
+        else:
+            paid,issue=receipt_evidence(r,entries,settled)
         # The status endpoint only returns the gross amount. Legacy rows with
         # no component fields need a new export, not another gross recheck.
         if paid==r['received'] and None in (r['paid'],r['platform']):continue

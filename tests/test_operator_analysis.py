@@ -30,6 +30,18 @@ class OperatingTests(unittest.TestCase):
         result=dec.analyze(self.info,self.tabs,self.items,self.stock)
         return op.extend(result,self.folder,1,self.info,self.items,self.stock,q)
 
+    def test_primary_sku_uses_proved_margin_including_receivable_offset(self):
+        def evidence():
+            return next(c for c in self.run_report()['insights'] if c['id']==25)['evidence']
+        self.assertIn('单均毛利',evidence())
+        for row in self.items:
+            row[12]='已发货，退款成功'
+            row[14:16]=[None,None]
+            row.extend([None,row[10]-row[11]-1800,1800])
+        self.assertIn('单均毛利 ¥4,932.00',evidence())
+        self.items[-1][19]=None
+        self.assertIn('成本或售后未核齐',evidence())
+
     def test_money_quantities_are_verified_but_never_used_as_pack_sizes(self):
         for row in self.items:row[6]=row[10]
         supplements={r[1] for r in self.items}

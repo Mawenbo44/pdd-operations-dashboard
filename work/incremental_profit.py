@@ -237,7 +237,6 @@ def summarize(cache, db, *, pending_orders=None):
                               matchedAmount=0, cost=0, missingCostOrders=0, omit=False, unknown=False, unclassified=False,
                               refundGap=False, refund_coupon=0, subsidy=0, subsidy_return=0, experience_fee=0, unpriced=[], gaps=[])
         day += dt.timedelta(days=1)
-    from aftercare import no_fulfilment
     care=cache.get('care',{})
     exempt=care.get('exempt',{})
     pending_cost=set(care.get('pendingCostOrders',()))
@@ -418,13 +417,13 @@ def summarize(cache, db, *, pending_orders=None):
             if sn in received and received[sn] == amount:
                 d['matched'] += 1
                 d['matchedAmount'] += amount
-        if official and no_fulfilment(exempt,sn,date,amount,qty):
+        price,waived=costs.sale_cost(sn,sku,date,qty,amount,exempt,official=official)
+        if waived and price==0:
             d.setdefault('exempt',{})[sn]=exempt[sn]
             continue
         if sn in pending_cost:
             d['fulfilmentGap']=True
             continue
-        price = costs.resolve(sn,sku,date,qty)
         if official and costs.bundle(sn,sku,date,qty):
             if price is not None:
                 d['cost']+=price

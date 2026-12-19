@@ -18,6 +18,21 @@ class DeskRequest {
 String iso(DateTime d) => d.toIso8601String().substring(0, 10);
 String brief(String d) => d.substring(5, 10).replaceAll('-', '.');
 
+/// A missing zone cannot be recovered from the device's local time zone.
+String? beijingTime(Object? value) {
+  if (value is! String ||
+      !RegExp(r'^\d{4}-\d\d-\d\d[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[zZ]|[+-](?:(?:0\d|1[0-3]):?[0-5]\d|14:?00))$').hasMatch(value)) {
+    return null;
+  }
+  final instant = DateTime.tryParse(value);
+  final day = value.substring(0, 10);
+  final date = DateTime.tryParse('${day}T00:00:00Z');
+  if (instant == null || !instant.isUtc || date == null || iso(date) != day) {
+    return null;
+  }
+  return instant.add(const Duration(hours: 8)).toString().substring(0, 16);
+}
+
 class Scope {
   final List<String> ids;
   final String first, last;
@@ -527,9 +542,15 @@ class DecisionApi {
     final selected = <Json>[];
     if (exceptions) {
       // The refund review report can contain multiple claims on one order.
-      for (final row in raw['rows'] as List) {
-        check(row is List && row.length >= 9);
+      final rows = raw['rows'];
+      if (rows is! List) throw const FormatException();
+      for (final row in rows) {
+        if (row is! List || row.length < 9 || row[0] is! String) {
+          throw const FormatException();
+        }
         if (!scope.includesDay(row[0])) continue;
+        check([3,4,5].every((i) => row[i] == null || row[i] is int));
+        check([1,2,6,7,8].every((i) => row[i] == null || row[i] is String));
         selected.add({
           'day': row[0],
           'order': row[1],
@@ -545,9 +566,18 @@ class DecisionApi {
     } else {
       check(raw['label'] == card.label);
       final seen = <String>{};
-      for (final day in (raw['days'] as List).cast<Json>()) {
+      final days = raw['days'];
+      if (days is! List) throw const FormatException();
+      for (final day in days) {
+        if (day is! Json || day['day'] is! String) throw const FormatException();
         if (!scope.includesDay(day['day'])) continue;
         check(seen.add(day['day']));
+        check(day['refundBasis'] == null || day['refundBasis'] is String);
+        int? amount(String key) {
+          final value = day[key];
+          if (value != null && value is! int) throw const FormatException();
+          return value as int?;
+        }
         selected.add({
           'day': day['day'],
           'refundBasis': day['refundBasis'] as String?,
@@ -569,7 +599,7 @@ class DecisionApi {
             'shippingCompensation',
             'cashback',
           ])
-            key: day[key] as int?,
+            key: amount(key),
         });
       }
     }

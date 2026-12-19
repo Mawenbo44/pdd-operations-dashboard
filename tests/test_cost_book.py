@@ -144,6 +144,37 @@ class CostCase(unittest.TestCase):
         self.assertEqual(sum(r[11] for r in result['rows']),3000)
         self.assertEqual(sum('一次性成本' in r[17] for r in result['rows']),2)
 
+    def test_waived_supplement_anchor_never_erases_expense_or_freezes_other_skus(self):
+        import merchant_console
+        import profit_calc
+        edits=self.supplements()
+        self.submit('set',rows=edits)
+        data=profit_store.data(self.folder,1)
+        def review():
+            rates=cb.Rates(data['costs'],data['costSettings'])
+            book=cb.build_book(data,rates,[])
+            return rates,book,{x['sn']:x['cost'] for x in book['orders']}
+        self.assertEqual(review()[2],{'a':1500,'b':1500,'c':0})
+        data['incremental']['care']={'exempt':{'a':['2024-03-18',1700,1700]}}
+        rates,book,totals=review()
+        self.assertEqual(totals,{'a':None,'b':1500,'c':None})
+        affected=[r for r in profit_calc.reconcile(data)['reconciliation'] if r['day']!='2024-03-19']
+        self.assertEqual(len(affected),2)
+        for d in affected:
+            self.assertIsNone(d['cost'])
+            self.assertIsNone(d['profit'])
+            self.assertIn(profit_calc.SUPPLEMENT_COST_GAP,d['gaps'])
+        tables={'orders':{'rows':[[r['day'],r['sn'],r['goods_id'],r['sku'],r['qty'],None,None,None,
+                                  r['income'],r['status'],'已核对'] for r in data['sales']]}}
+        result=merchant_console.item_tables(self.folder,1,tables,data)['items']
+        self.assertEqual({r[1]:r[11] for r in result['rows']},totals)
+        # Reaffirm the SKU fee after seeing the actual replacement order in the preview.
+        changes=cb.changes_for(dict(op='set',rows=edits[:1]),book,rates)
+        self.assertEqual(cb.preview(book,rates,changes)['filledCost'],1500)
+        self.assertEqual({o['sn']:o['cost'] for _,o in cb.cost_orders(data,rates)},{'a':0,'b':1500,'c':1500})
+        self.assertNotIn('a',rates.orders)
+        self.assertEqual(rates.orders['c']['charge'],'once')
+
     def test_supplement_charge_variants_and_receipt_identity(self):
         rows=self.supplements()
         self.submit('set',rows=[dict(rows[0],charge='order'),dict(rows[1],charge='none',price='0')])
@@ -174,6 +205,30 @@ class CostCase(unittest.TestCase):
         with self.assertRaises(ValueError):self.preview('set',rows=[dict(row,charge='once')])
         self.submit('set',rows=[row])
         self.assertEqual(self.costs(),[300,300,300])
+
+    def test_one_yuan_denomination_is_explicit_reversible_and_obeys_price_evidence(self):
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("update p_sale set income=300,goods='定制补运费差价',status='已收货'")
+        self.assertFalse(self.read()['catalog'][0].get('supplement'))
+        link=dict(goods_id='1',denomination=100)
+        for bad in (dict(denomination=1),dict(denomination=True),dict(denomination=10),dict(goods_id='2')):
+            with self.assertRaises(ValueError):self.preview('supplementLink',**dict(link,**bad))
+        self.submit('supplementLink',**link)
+        book=self.read()
+        first=book['log'][0]['id']
+        info=book['catalog'][0]['supplement']
+        self.assertEqual((info['denomination'],info['income']),(100,900))
+        self.assertIn('1 元',list(cost_sheet.xlsx(cost_sheet.template(book,1)))[1][2])
+        with self.assertRaises(ValueError):self.preview('set',rows=[dict(sku='s',day='2024-03-18',price='15')])
+        self.submit('set',rows=[dict(sku='s',day='2024-03-18',price='15',charge='once')])
+        self.assertEqual(self.costs(),[1500,0,0])
+        with self.assertRaises(ValueError):self.preview('undo',event=first)
+        self.submit('undo',event=self.read()['log'][0]['id'])
+        self.submit('undo',event=first)
+        self.assertFalse(self.read()['catalog'][0].get('supplement'))
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("update p_sale set income=301 where sn='a'")
+        with self.assertRaises(ValueError):self.preview('supplementLink',**link)
 
     def test_effective_boundaries_and_unit_and_order_fees(self):
         self.confirmed_statements(self.folder)

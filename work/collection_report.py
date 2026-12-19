@@ -119,10 +119,10 @@ def report(folder,mid,label,*,refund_facts=False):
             cache=read_cache(folder,mid)
             return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
                          read_checked(folder,mid,db,cache),refund_facts=refund_facts,
-                         cached_bills=(cache or {}).get('bills',{}))
+                         cached_bills=(cache or {}).get('bills',{}),cached_refunds=(cache or {}).get('refunds',{}))
 
 
-def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None):
+def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None,cached_refunds=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
     from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL,delivery_progress
@@ -300,10 +300,11 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     aftersale_orders={r['sn'] for r in cases} | {claim[0] for claim in claims.values()}
     result['receivableAsOf']=accrual_cutoff(scopes['bills'],hi,conflicts_in_bills)
     accrued=receivable_refunds(db,mid,cases,all_bills,cached_bills,settled,payments,hi,claims,
-                               as_of=result['receivableAsOf'])
+                               as_of=result['receivableAsOf'],live_claims=cached_refunds)
     result['receivableRefunds']=defaultdict(dict)
-    reductions_by_order={sn:amount for sn,_,amount in accrued.values()}
+    reductions_by_order=Counter()
     for ref,(sn,day,amount) in accrued.items():
+        reductions_by_order[sn]+=amount
         result['receivableRefunds'][day][ref]=(sn,amount)
     links=refund_links(cases,all_bills,settled)
     from refund_links import posting_dates
@@ -642,7 +643,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if d in uncertain:goods[-1][-1]='当日有无法匹配的售后，仅列已匹配记录'
         if str(gid) in adjustments_only:
             goods[-1][3:5]=[0,0]
-            goods[-1][-1]='补差价按分计量，不计实物件数。'+goods[-1][-1]
+            goods[-1][-1]='补差价按金额计量，不计实物件数。'+goods[-1][-1]
         summary[d,gid].append(goods[-1])
     for (d,gid),lines in summary.items():
         values=[sum(x[i] for x in lines) if all(x[i] is not None for x in lines) else None for i in (3,4,5)]
@@ -653,7 +654,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if (d,gid) in cross_products and d not in uncertain:
             products[-1][-1]='含跨商品整单退款，金额未分摊到商品'
         if str(gid) in adjustments_only:
-            products[-1][-1]='补差价按分计量，不计实物件数。'+products[-1][-1]
+            products[-1][-1]='补差价按金额计量，不计实物件数。'+products[-1][-1]
     shopflow={}
     product_flow=defaultdict(list)
     from traffic import verified_shop_flow,unpublished_products

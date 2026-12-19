@@ -202,6 +202,25 @@ class LaunchPlans(unittest.TestCase):
             self.data['items']['rows'][0][19]=gross
             check_blocked()
 
+    def test_peer_price_is_a_ceiling_for_the_target_not_a_blanket_veto(self):
+        self._verified_campaign()
+        self.stock[0][8]=2400
+        raw=dict(self.full,specs=[4],daily=820)
+        baseline=self.fixture(raw)['plans'][1]
+        threshold=baseline['skus'][0]['target']
+        for price in (2500,threshold,threshold-1,1500):
+            with self.subTest(price=price),patch.object(lp.buyer_samples,'read',return_value=dict(state='ok',rows=[
+                    dict(key='4',sku='4斤',title='白砂糖',checked=ledger.stamp(),source='样本',price=price,
+                         listPrice=price,salesText='',url='',conditions='')])):
+                plan=self.fixture(raw)['plans'][1]
+                item=plan['skus'][0]
+                self.assertEqual((item['buyerPrice'],item['reference'],item['target']),(price,2400,threshold))
+                self.assertEqual(item['review'],price<threshold)
+                self.assertEqual(plan['daily'],0 if price<threshold else baseline['daily'])
+                self.assertIn('不能直接跟价',item['reason'])
+                with patch.dict(self.info['days'][0],adAccount=None):
+                    self.assertEqual(self.fixture(raw)['plans'][1]['daily'],0)
+
     def test_distinct_budget_caps_and_promotion_guard(self):
         self._verified_campaign()
         self.stock[0][8]=2400

@@ -52,6 +52,8 @@ def schema(db):
         mid INTEGER,sku TEXT,since TEXT,body TEXT NOT NULL,PRIMARY KEY(mid,sku,since))""")
     db.execute("""CREATE TABLE IF NOT EXISTS p_cost_order(
         mid INTEGER,sn TEXT,body TEXT NOT NULL,PRIMARY KEY(mid,sn))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS p_cost_policy(
+        mid INTEGER,kind TEXT,subject TEXT,since TEXT,body TEXT NOT NULL,PRIMARY KEY(mid,kind,subject,since))""")
     db.execute("""CREATE TABLE IF NOT EXISTS p_cost_log(
         seq INTEGER PRIMARY KEY AUTOINCREMENT,mid INTEGER,stamp TEXT,kind TEXT,
         memo TEXT,changes TEXT,impact TEXT,undone INTEGER)""")
@@ -62,14 +64,34 @@ def adjustment_title(title):
                              re.sub(r'\s+','',str(title))))
 
 
-def adjustment_sale(sn,sku,gid,title,qty,income):
+def link_rules(db,mid,schema='main'):
+    require(schema in ('main','mainshop'),'未知店铺账本')
+    if not db.execute(f"select 1 from {schema}.sqlite_master where type='table' and name='p_cost_policy'").fetchone():
+        return {}
+    rules={}
+    for gid,body in db.execute(f"""select subject,body from {schema}.p_cost_policy
+            where mid=? and kind='supplementLink' and since='all'""",(mid,)):
+        rule=json.loads(body)
+        require(re.fullmatch(r'[1-9][0-9]*',gid) and type(rule.get('denomination')) is int
+                and rule['denomination'] in (1,100),'补差价商品与面额信息异常')
+        rules[gid]=rule
+    return rules
+
+
+def adjustment_sale(sn,sku,gid,title,qty,income,rule=None):
     return bool(sn and sku and gid and type(qty) is int and qty>0 and type(income) is int
-                and qty==income and adjustment_title(title))
+                and (qty*rule['denomination']==income if rule else qty==income and adjustment_title(title)))
 
 
 def settings(db,mid):
     import order_bundles
     result={'details':{},'orders':{}}
+    if has_table(db,'p_cost_policy'):
+        for kind,subject,day,raw in db.execute('SELECT kind,subject,since,body FROM p_cost_policy WHERE mid=?',(mid,)):
+            if kind=='bundleFees' and subject=='shop':
+                rule=json.loads(raw)
+                require(rule in ({'mode':'strict'},{'mode':'max'}),'多规格费用规则无效')
+                result.setdefault('bundleFees',{})[valid_date(day)]=rule
     bundles=order_bundles.load(db,mid)
     if bundles:result['bundles']=bundles
     if has_table(db,'p_cost_detail'):
@@ -82,11 +104,17 @@ def settings(db,mid):
     # Neither a large quantity nor a title substring establishes that on its own.
     columns={r[1] for r in db.execute('pragma table_info(p_sale)')}
     if {'mid','sn','sku','day','qty','income','goods','goods_id'}<=columns:
+        links=link_rules(db,mid)
+        if links:result['supplementLinks']=links
         clock='trade_time' if 'trade_time' in columns else "''"
         for sn,sku,day,qty,title,gid,when,income in db.execute(f"""select sn,sku,day,qty,goods,goods_id,{clock},income
-                from p_sale where mid=? and day is not null and qty=income and qty>0 and goods like '%差价%'""",(mid,)):
-            if adjustment_sale(sn,sku,gid,title,qty,income):
+                from p_sale where mid=? and day is not null and (? or (qty=income and qty>0 and goods like '%差价%'))""",
+                (mid,bool(links))):
+            rule=links.get(str(gid))
+            if adjustment_sale(sn,sku,gid,title,qty,income,rule):
                 result.setdefault('supplements',{})[sn]=[str(sku),day,qty,str(gid),str(when or '')]
+            elif rule and sku:
+                result.setdefault('linkConflicts',{})[sn]=str(sku)
     return result
 
 
@@ -95,9 +123,13 @@ class Rates:
         options=options or {}
         self.prices=defaultdict(dict)
         self.orders=dict(options.get('orders',{}))
+        self.bundle_fees=dict(options.get('bundleFees',{}))
         self.bundles=options.get('bundles',{})
-        self.supplements=options.get('supplements',{})
-        self.money_skus={x[0] for x in self.supplements.values()}
+        self.supplements=dict(options.get('supplements',{}))
+        self.links=dict(options.get('supplementLinks',{}))
+        self.link_conflicts=dict(options.get('linkConflicts',{}))
+        self.link_rows=defaultdict(dict)
+        self.money_skus={x[0] for x in self.supplements.values()}|set(self.link_conflicts.values())
         for row in prices:
             sku,day=str(row['sku']),row['since']
             detail=options.get('details',{}).get(sku,{}).get(day)
@@ -130,17 +162,35 @@ class Rates:
     def _mixed_cost(self,items,day):
         units=0
         once={}
+        since=max((d for d in self.bundle_fees if d<=day),default=None)
+        maximum=self.bundle_fees.get(since,{}).get('mode')=='max'
         for i in items:
             _,rate=self.version(i['sku'],day)
             if i['sku'] in self.money_skus or not rate or rate.get('charge') or type(rate['unit'])!=int or rate['unit']<0:return None
             units+=rate['unit']*i['qty']
             for k in rate.get('once',()):
                 charge=rate['parts'][k]
-                if once.setdefault(k,charge)!=charge:return None
+                if k not in ('freight','pack') or type(charge) is not int or charge<0:return None
+                if maximum:once[k]=max(once.get(k,0),charge)
+                elif once.setdefault(k,charge)!=charge:return None
         return units+sum(once.values())
+
+    def anchor_gap(self,sku,day,exempt):
+        if not exempt or str(sku) not in self.money_skus:return False
+        rate=self.version(sku,day)[1] or {}
+        return rate.get('charge')=='once' and rate.get('anchor') in exempt
+
+    def sale_cost(self,sn,sku,day,qty,income,exempt,*,official=True):
+        """A waived fulfilment cannot silently cancel a recorded SKU-wide charge."""
+        from aftercare import no_fulfilment
+        waived=official and no_fulfilment(exempt,sn,day,income,qty)
+        if self.anchor_gap(sku,day,exempt):return None,waived
+        if waived:return 0,True
+        return self.resolve(sn,sku,day,qty),False
 
     def resolve(self,sn,sku,day,qty):
         """An override must still describe this same order. A missing rate remains unknown."""
+        if sn in self.link_conflicts:return None
         bundle=self.bundle(sn,sku,day,qty)
         if (not sku and not bundle) or not day or type(qty)!=int or qty<=0:
             return None
@@ -177,14 +227,30 @@ class Rates:
                         or self.version(sku,original[1])[1]!=rate
                         or first.get('total')!=rate.get('total')):return None
             return rate['fixed'] if rate['charge']=='order' else 0
-        if special and rate['unit']:return None
+        if special and (rate['unit'] or line[3] in self.links):return None
         return rate['unit']*qty+rate['fixed']
 
     def get(self,key):
+        if len(key)==3 and key[0]=='supplementLink':return self.links.get(key[1])
+        if len(key)==3 and tuple(key[:2])==('bundleFees','shop'):return self.bundle_fees.get(key[2])
         return self.orders.get(key[0]) if len(key)==1 else self.prices.get(key[0],{}).get(key[1])
 
     def put(self,key,val):
-        target=self.orders if len(key)==1 else self.prices[key[0]]
+        if len(key)==3 and key[0]=='supplementLink':
+            gid=key[1]
+            if val:
+                self.links[gid]=val
+                self.supplements.update(self.link_rows[gid])
+            else:
+                self.links.pop(gid,None)
+                self.supplements={sn:row for sn,row in self.supplements.items() if row[3]!=gid}
+                self.link_conflicts={sn:sku for sn,sku in self.link_conflicts.items() if sn not in self.link_rows[gid]}
+            self.money_skus={x[0] for x in self.supplements.values()}|set(self.link_conflicts.values())
+            return
+        if len(key)==3:
+            require(tuple(key[:2])==('bundleFees','shop'),'未知成本规则')
+            target=self.bundle_fees
+        else:target=self.orders if len(key)==1 else self.prices[key[0]]
         if val is None:
             target.pop(key[-1],None)
         else:
@@ -233,7 +299,11 @@ def journal(db,mid):
 def persist(db,mid,changes,kind,memo,impact,undo=None):
     schema(db)
     for key,_,new in changes:
-        if len(key)==1:
+        if len(key)==3:
+            db.execute('DELETE FROM p_cost_policy WHERE mid=? AND kind=? AND subject=? AND since=?',(mid,*key))
+            if new is not None:
+                db.execute('INSERT INTO p_cost_policy VALUES(?,?,?,?,?)',(mid,*key,encode(new)))
+        elif len(key)==1:
             db.execute('DELETE FROM p_cost_order WHERE mid=? AND sn=?',(mid,*key))
             if new is not None:
                 db.execute('INSERT INTO p_cost_order VALUES(?,?,?)',(mid,*key,encode(new)))
@@ -251,7 +321,6 @@ def persist(db,mid,changes,kind,memo,impact,undo=None):
 
 
 def cost_orders(data,rates):
-    from aftercare import no_fulfilment
     care=data.get('incremental',{}).get('care',{})
     exempt=care.get('exempt',{})
     pending_cost=set(care.get('pendingCostOrders',()))
@@ -262,7 +331,8 @@ def cost_orders(data,rates):
     for x in sold:
         sn,sku,qty,d=x['sn'],str(x.get('sku') or ''),x.get('qty'),x['day']
         bundle=rates.bundle(sn,sku,d,qty)
-        waived=counts[sn]==1 and x.get('status')!='成交估算' and no_fulfilment(exempt,sn,d,x.get('income'),qty)
+        total,waived=rates.sale_cost(sn,sku,d,qty,x.get('income'),exempt,
+                                    official=counts[sn]==1 and x.get('status')!='成交估算')
         conflict=sn in disputed or (d in conflicts and not conflicts[d])
         locked=('成交凭据冲突，待核' if conflict else
                 '发货前退款履约凭据待核' if sn in pending_cost else
@@ -270,12 +340,17 @@ def cost_orders(data,rates):
                 'SKU 或件数待核' if (not sku and not bundle) or type(qty)!=int or qty<=0 else
                 '待官方报表' if x.get('status')=='成交估算' else '')
         override=rates.orders.get(sn)
-        total=0 if waived else rates.resolve(sn,sku,d,qty)
         if counts[sn]>1 or conflict or sn in pending_cost:total=None
         order=dict(sn=sn,sku=sku,day=d,qty=qty,cost=total,locked=locked,override=override)
+        if sn in rates.link_conflicts:
+            order['locked']='补差价面额与订单实收不一致'
         if sn in rates.supplements:
             order['supplement']=True
-            if total is None:order['costReason']='补差价的件数代表分，请单独选择成本计法'
+            order['denomination']=rates.links.get(rates.supplements[sn][3],{}).get('denomination',1)
+            if waived:order['waived']=True
+            if rates.anchor_gap(sku,d,exempt):
+                order['costReason']='原计费单已发货前全退，请重新确认补差价的一次性成本归属'
+            elif total is None:order['costReason']='补差价件数是计价单位，请单独选择成本计法'
         if bundle:
             order['items']=[{k:i[k] for k in ('goods_id','goods','spec','sku','qty')} for i in bundle['items']]
             order['missingSkus']=[i['sku'] for i in rates.missing_items(sn,d)]
@@ -324,7 +399,8 @@ def product_catalog(data,orders,history=()):
         r['group']='sku:'+sku if len(candidates)>1 else product_group(r)
         groups[r['group']].append(r)
     for o in orders:
-        if o['cost'] is not None or o['locked'] not in ('','待官方报表') or o['override']:continue
+        if o['cost'] is not None:continue
+        if not o.get('supplement') and (o['locked'] not in ('','待官方报表') or o['override']):continue
         for item in o.get('items',[o]):
             r=catalog.get(item['sku'])
             if not r or ('items' in o and item['sku'] not in o['missingSkus']):continue
@@ -338,25 +414,62 @@ def product_catalog(data,orders,history=()):
 
 
 def build_book(data,rates,log):
-    rows=sorted((row for _,row in cost_orders(data,rates)),key=lambda r:(r['day'],r['sn']),reverse=True)
+    sales=list(cost_orders(data,rates))
+    rows=sorted((row for _,row in sales),key=lambda r:(r['day'],r['sn']),reverse=True)
     catalog=product_catalog(data,rows,rates.prices)
+    # A denomination match is only an option in the owner editor, never an
+    # automatic classification. Reject shared SKUs, mixed carts and partial data.
+    owners={r['sku']:r['goods_id'] for r in catalog}
+    candidates={}
+    blocked=set(rates.links)
+    for sale,r in sales:
+        gid=str(sale.get('goods_id') or '')
+        blocked.update(str(item['goods_id']) for item in r.get('items',()))
+        if not re.fullmatch(r'[1-9][0-9]*',gid):continue
+        sku,sn,qty,day=r['sku'],r['sn'],r['qty'],r['day']
+        rates.link_rows[gid][sn]=[sku,day,qty,gid,str(sale.get('trade_time') or '')]
+        amount=sale.get('income')
+        if (owners.get(sku)!=gid or r.get('supplement') or r['locked'] or r['override']
+                or not sku or type(qty) is not int or qty<=0 or type(amount) is not int
+                or amount not in (qty,100*qty)):
+            blocked.add(gid)
+            continue
+        item=candidates.setdefault(gid,dict(denomination=amount//qty,orders=0,income=0,first=day))
+        if item['denomination']*qty!=amount:blocked.add(gid)
+        item['income']+=amount
+        item['orders']+=1
+        item['first']=min(day,item['first'])
+    for gid in set(candidates)-blocked:
+        starts={}
+        for sku,day,*_ in rates.link_rows[gid].values():starts[sku]=min(starts.get(sku,day),day)
+        if any(set(rates.prices.get(sku,{}))-{day} for sku,day in starts.items()):blocked.add(gid)
     supplements=defaultdict(list)
     for r in rows:
         if r.get('supplement'):supplements[r['sku']].append(r)
     for item in catalog:
         matches=supplements.get(item['sku'])
         if not matches:continue
-        first=min(matches,key=lambda r:(r['day'],rates.supplements[r['sn']][4],r['sn']))
-        item['supplement']=dict(orders=len(matches),income=sum(r['qty'] for r in matches),
-                                day=first['day'],anchor=first['sn'])
+        matches.sort(key=lambda r:(r['day'],rates.supplements[r['sn']][4],r['sn']))
+        first=matches[0]
+        next_order=next((r for r in matches if not r.get('waived')),None)
+        item['supplement']=dict(orders=len(matches),income=sum(r['qty']*r['denomination'] for r in matches),
+                                denomination=first['denomination'],
+                                day=first['day'],anchor=next_order and next_order['sn'],
+                                anchorDay=next_order and next_order['day'])
     touched=set()
     undone={x['undo'] for x in log if x['undo']}
     for event in log:
         keys={tuple(c[0]) for c in event['changes']}
         event['canUndo']=not event['undo'] and event['id'] not in undone and not keys.intersection(touched) and all(
             rates.get(key)==new for key,_,new in event['changes'])
+        for key in keys:
+            if len(key)==3 and key[0]=='supplementLink' and any(rate.get('charge') for sku,*_ in
+                    rates.link_rows[key[1]].values() for rate in rates.prices.get(sku,{}).values()):
+                event['canUndo']=False
         if not event['undo'] and event['id'] not in undone:touched.update(keys)
-    return dict(today=data['today'],catalog=catalog,orders=rows,versions=dict(rates.prices),log=log)
+    return dict(today=data['today'],catalog=catalog,orders=rows,versions=dict(rates.prices),log=log,
+                bundleFees=dict(rates.bundle_fees),supplementLinks=dict(rates.links),
+                linkCandidates={gid:v for gid,v in candidates.items() if gid not in blocked})
 
 
 def supplement_changes(book,rates,row,sku,day):
@@ -370,30 +483,52 @@ def supplement_changes(book,rates,row,sku,day):
     require(day==source['day'],'请按该补差价 SKU 首次成交日登记')
     require(not (set(rates.prices.get(sku,{}))-{day}),'存在其他生效版本，请先核实补差价历史成本')
     orders=[r for r in book['orders'] if r['sku']==sku or any(p['sku']==sku for p in r.get('items',()))]
-    require(item['goods_id'] and orders and all(r.get('supplement') and not r['locked']
+    require(item['goods_id'] and orders and all(r.get('supplement')
+            and (not r['locked'] or (r.get('waived') and r['locked']=='发货前全额退款'))
             and rates.supplements[r['sn']][:4]==[sku,r['day'],r['qty'],item['goods_id']] for r in orders),
             '补差价商品仍有未匹配或不同计价的订单')
     existing=rates.get([sku,day])
     anchor=source['anchor']
-    require(not existing or existing.get('anchor',anchor)==anchor,'首笔补差价订单已变化，不能重复登记')
-    require(all(not r['override'] or (r['sn']==anchor and r['override'].get('charge')=='once'
-            and existing and existing.get('anchor')==anchor) for r in orders),'已有整单成本，不能重复计入补差价')
-    first=next(r for r in orders if r['sn']==anchor)
+    previous=(existing or {}).get('anchor')
+    prior=next((r for r in orders if r['sn']==previous),None)
+    require(not previous or (prior and (previous==anchor or prior.get('waived'))),
+            '首笔补差价订单已变化，不能重复登记')
+    require(all(not r['override'] or (r['sn']==previous and r['override']==dict(
+        sku=sku,qty=r['qty'],day=r['day'],total=existing.get('total'),charge='once')) for r in orders),
+        '已有整单成本，不能重复计入补差价')
+    require(not previous or prior['override'],'原一次性成本记录不完整')
     new=dict(unit=0,fixed=fee if mode=='order' else 0,charge=mode)
-    override=None
+    changes=[]
+    if previous and (mode!='once' or previous!=anchor):changes.append([[previous],prior['override'],None])
     if mode=='once':
+        require(anchor,'补差价订单均已发货前全退，没有可归属的一次性成本订单')
+        first=next(r for r in orders if r['sn']==anchor)
         new.update(anchor=anchor,total=fee)
-        override=dict(sku=sku,qty=first['qty'],day=day,total=fee,charge='once')
-    return [[key,old,value] for key,old,value in (([sku,day],existing,new),([anchor],first['override'],override))
-            if old!=value]
+        override=dict(sku=sku,qty=first['qty'],day=first['day'],total=fee,charge='once')
+        if first['override']!=override:changes.append([[anchor],first['override'],override])
+    if existing!=new:changes.insert(0,[[sku,day],existing,new])
+    return changes
 
 
 def changes_for(payload,book,rates):
     action=payload.get('op')
-    require(action in ('set','import','adjust','order','undo'),'未知成本操作')
+    require(action in ('set','import','adjust','order','undo','bundleFees','supplementLink'),'未知成本操作')
     known={r['sku']:r.get('goods_id','') for r in book['catalog']}
     supplements={r['sku'] for r in book['catalog'] if r.get('supplement')}
     changes=[]
+    if action=='supplementLink':
+        gid,unit=payload.get('goods_id'),payload.get('denomination')
+        require(type(gid) is str and type(unit) is int and unit in (1,100) and gid not in rates.links
+                and book['linkCandidates'].get(gid,{}).get('denomination')==unit,
+                '仅可标记当前店铺已核实、所有成交均符合所选面额的商品')
+        return [[['supplementLink',gid,'all'],None,{'denomination':unit}]]
+    if action=='bundleFees':
+        key=['bundleFees','shop',valid_date(payload.get('day'))]
+        require(payload.get('mode') in ('strict','max'),'请选择同单多规格费用规则')
+        new={'mode':payload['mode']}
+        old=rates.get(key)
+        require(old!=new,'该日规则未变化')
+        return [[key,old,new]]
     if action=='undo':
         event=next((e for e in book['log'] if e['id']==payload.get('event') and e['canUndo']),None)
         require(event,'记录已撤销或有更新的变更，请刷新历史记录')
@@ -462,9 +597,13 @@ def preview(book,rates,changes):
     affected=[]
     for key,old,new in changes:
         rates.put(key,new)
+    waived={o['sn'] for o in book['orders'] if o.get('waived')}
     for order in book['orders']:
-        if order['locked'] not in ('','待官方报表'):continue
-        cost=rates.resolve(order['sn'],order['sku'],order['day'],order['qty'])
+        if order['locked'] not in ('','待官方报表','发货前全额退款'):continue
+        if order['locked']=='发货前全额退款' and not order.get('supplement'):continue
+        if rates.anchor_gap(order['sku'],order['day'],waived):cost=None
+        elif order.get('waived'):cost=0
+        else:cost=rates.resolve(order['sn'],order['sku'],order['day'],order['qty'])
         if cost!=order['cost']:
             affected.append([order['day'],order['sn'],order['cost'],cost])
     paired=[(old,new) for _,_,old,new in affected if old is not None and new is not None]
@@ -489,7 +628,8 @@ def handle(folder,mid,payload=None):
         rates=Rates.from_db(db,mid)
         log=journal(db,mid)
         book=build_book(data,rates,log)
-        book['revision']=digest([mid,book['today'],book['catalog'],book['orders'],book['versions'],
+        book['revision']=digest([mid,book['today'],book['catalog'],book['orders'],book['versions'],book['bundleFees'],
+                                 book['supplementLinks'],book['linkCandidates'],
                                  log[0]['id'] if log else 0])
         if payload is None:return book
         require(payload.get('revision')==book['revision'],'成本或订单已更新，请刷新后重新预览')

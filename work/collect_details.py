@@ -44,12 +44,19 @@ def unwrap(value, *, mid=None):
     return value
 
 
+class EndpointUnavailable(RuntimeError):
+    """Expose the retry category without leaking the platform response."""
+    def __init__(self,kind):
+        self.kind=kind
+        super().__init__(f'{kind}: endpoint unavailable; see local health state')
+
+
 def post(cdp, shop, endpoint, body, validate, *, mid):
     ok, data, error = R.run(endpoint, lambda: _mms_call(cdp,endpoint,body),
                              validate=lambda r: validate(unwrap(r)), shop=shop)
     if not ok:
         # Never persist the raw body or exception, which may contain credentials.
-        raise RuntimeError(f'{error["kind"]}: endpoint unavailable; see local health state')
+        raise EndpointUnavailable(error['kind'])
     time.sleep(0.7)
     return unwrap(data,mid=mid)
 

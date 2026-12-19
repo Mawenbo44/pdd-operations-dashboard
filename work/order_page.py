@@ -65,14 +65,30 @@ def _guard(page, step):
 
 def _dismiss(page, step):
     """Close only a unique notice control. Do not open messages or save preferences."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
     closed = False
     _guard(page, step)
-    for selector in (MESSAGE_CLOSE, NOTICE_CLOSE):
-        icon = page.locator(selector)
-        if icon.count() == 1:
-            icon.click(timeout=3000)
+    # These two notices can overlap in either order. Only try the uppermost
+    # actionable close control. Never force a click through another overlay.
+    remaining = [MESSAGE_CLOSE, NOTICE_CLOSE]
+    while remaining:
+        blocked = None
+        controls = {selector: page.locator(selector) for selector in remaining}
+        candidates = [(s, icon) for s, icon in controls.items() if icon.count() == 1]
+        for selector, icon in candidates:
+            try:
+                icon.click(timeout=1000 if len(candidates)>1 else 3000)
+            except PlaywrightTimeout as error:
+                _guard(page, step)
+                if icon.count():blocked=error
+                continue
             closed = True
             _guard(page, step)
+            remaining.remove(selector)
+            break
+        else:
+            if blocked:raise blocked
+            break
     return closed
 
 

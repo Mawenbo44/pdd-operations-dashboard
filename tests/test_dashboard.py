@@ -160,6 +160,29 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(dest.read_text(encoding='utf-8'), 'previous')
 
     @unittest.skipUnless(shutil.which("node"), "JavaScript coverage checks require Node")
+    def test_csv_preserves_identifiers_and_refund_debits_have_expense_direction(self):
+        page=(WORK/'dashboard_details.html').read_text(encoding='utf-8')
+        desk=(WORK/'desk.js').read_text(encoding='utf-8')
+        safe=page[page.index('const safe=v=>'):page.index('const lines=[cols[tab]')]
+        metrics=desk[desk.index('const measures='):desk.index('function trendPanel(')]
+        js=r"""
+const assert=require('node:assert/strict');
+const palette=['a'],state={page:'returns',hi:'2026-03-04'},today=()=>'2026-03-05',
+      ok=Number.isInteger,esc=String,fmt=String,icon=String;
+""" + safe+metrics+r"""
+for(const s of [' =1','\t+SUM(1)','\r\n-2*3','  @a','1234567890123456789'])
+  assert.equal(safe(s),'"\''+s+'"');
+assert.equal(safe('-3.52'),'"-3.52"');
+assert.equal(safe('a"b'),'"a""b"');
+const compare=(k,v)=>metrics([k],{[k]:v},{[k]:100});
+assert.match(compare('debited',150),/class="loss"/);
+assert.match(compare('debited',50),/class="good"/);
+assert.match(compare('gmv',150),/class="good"/);
+"""
+        result=subprocess.run(['node'],text=True,input=js,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "JavaScript coverage checks require Node")
     def test_live_refunds_mixed_coverage_and_date_gaps(self):
         self.daily(11)
         page = (WORK / 'dashboard_details.html').read_text(encoding='utf-8')

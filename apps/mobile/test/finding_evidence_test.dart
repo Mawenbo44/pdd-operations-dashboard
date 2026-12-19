@@ -248,6 +248,7 @@ void main() {
     expect(find.text('¥0.00'), findsOneWidget);
     expect(find.text('¥0.80'), findsOneWidget);
     expect(find.text('¥999.00'), findsNothing);
+    expect(find.textContaining('整单退券分配情况待核'), findsOneWidget);
     final button = find.text('查看当日退款复核');
     await t.ensureVisible(button);
     await t.pumpAndSettle();
@@ -262,6 +263,14 @@ void main() {
     );
     await expectLater(unauthorized.refundDetails(card), throwsStateError);
     await expectLater(api.refundDetails(_card(26)), throwsStateError);
+    for (final row in [
+      [_scope.last, 'order', 'claim', '100', null, null, null, null, '待查'],
+      [_scope.last, 'order', 'claim', 100, true, null, null, null, '待查'],
+      [_scope.last, 'order', 'claim', 100, null, 1.5, null, null, '待查'],
+    ]) {
+      final bad = DecisionApi((_) async => {'rows': [row]}, [_shop.id]);
+      await expectLater(bad.refundDetails(card, exceptions: true), throwsFormatException);
+    }
     expect(observed, hasLength(2));
   });
 

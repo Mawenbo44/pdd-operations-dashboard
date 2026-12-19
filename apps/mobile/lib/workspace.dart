@@ -302,6 +302,7 @@ class _WorkspaceState extends State<Workspace> {
           api: api,
           report: report!,
           models: models,
+          demo: demo,
           draft: draft,
           clearDraft: () => draft = null,
           onEvidence: details,

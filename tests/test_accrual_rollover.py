@@ -55,6 +55,35 @@ class AccrualCutoff(unittest.TestCase):
         self.assertNotIn('receivableRefunds',after)
         self.assertEqual(after['refund'],90)
 
+    def test_multiple_open_refunds_are_atomic_and_never_exceed_buyer_payment(self):
+        f=self.f
+        f.report(f.c,110,1)
+        f.case('two',f.c,110)
+        with f.ledger:f.ledger.execute("update cases set order_amount=300")
+        def read():
+            days=f.results()[0]
+            return tuple(days[d].get('receivableRefunds') for d in (f.b,f.c))
+        self.assertEqual(read(),({'one':('a',90)},{'two':('a',110)}))
+        with f.ledger:f.ledger.execute("update cases set coupon=1 where ref='two'")
+        self.assertEqual(read(),(None,None))
+        with f.ledger:f.ledger.execute("update cases set coupon=0")
+        with f.db:f.db.execute("update p_ref set cents=111 where ref='two'")
+        self.assertEqual(read(),(None,None))
+        for amount in (210,211):
+            with f.db,f.ledger:
+                f.db.execute("update p_ref set cents=? where ref='two'",(amount,))
+                f.ledger.execute("update cases set amount=? where ref='two'",(amount,))
+            self.assertEqual(read(),(None,None))
+        with f.db,f.ledger:
+            f.db.execute("update p_ref set cents=110 where ref='two'")
+            f.ledger.execute("update cases set amount=110 where ref='two'")
+        f.bill('posted',f.c,-90)
+        self.assertEqual(read(),(None,None))
+        f.bill('second',f.c,-110)
+        self.assertEqual(read(),(None,None))
+        days=f.results()[0]
+        self.assertEqual([days[d]['refund'] for d in (f.b,f.c)],[90,110])
+
     def test_gap_changed_order_missing_or_failed_snapshot_cannot_be_reused(self):
         f=self.f
         for sql in ["delete from source_days where day=?","update source_days set status='failed' where day=?",

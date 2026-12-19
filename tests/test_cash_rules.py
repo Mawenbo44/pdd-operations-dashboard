@@ -9,6 +9,26 @@ import test_reconciliation_guards as guards
 
 
 class CashRules(unittest.TestCase):
+    def test_signed_penalty_reversals_and_order_linked_subsidy_debits(self):
+        import cash_rules as cr
+        for text in ('延迟发货','平台扣款-延迟发货','售后费用-延迟发货'):
+            for detail in ('其他扣款','平台扣款','扣款'):
+                self.assertEqual(cr.classify('a',50,'扣款',detail,text).code,'penalty_return')
+                self.assertEqual(cr.classify('a',-50,'扣款',detail,text).code,'penalty')
+        for text in ('平台补贴-延迟发货','延迟发货-未知','售后费用-运费','未确认是否延迟发货'):
+            self.assertEqual(cr.classify('a',50,'扣款','其他扣款',text).leg,'unknown')
+        self.assertEqual(cr.classify('a',40,'其他','其他收入','平台补贴-补贴汇入'),cr.AMBIGUOUS)
+        self.assertEqual(cr.classify('a',-40,'其他','其他支出','平台补贴-补贴退回'),cr.SUBSIDY_RETURN)
+        self.assertEqual(cr.classify('a',40,'其他','其他支出','平台补贴-补贴退回'),cr.UNKNOWN)
+        g=self.fixture()
+        f=g.f
+        f.bill('penalty',f.a,-80,'扣款','其他扣款','平台扣款-延迟发货')
+        f.bill('restore',f.a,50,'扣款','其他扣款','平台扣款-延迟发货')
+        f.bill('sub',f.a,-40,'其他','其他支出','平台补贴-补贴退回')
+        f.results()
+        day=g.view()
+        self.assertEqual((day['other'],day['profit'],day['subsidyReturn']),(70,430,40))
+
     def fixture(self):
         g=guards.ReconciliationGuards()
         self.addCleanup(g.doCleanups)
@@ -126,6 +146,9 @@ class CashRules(unittest.TestCase):
                 self.assertIsNone(g.view()['profit'])
                 with f.ledger:f.ledger.execute(f'update bills set {field}=? where bid=?',(original,where))
         f.bill('share2',f.a,-75,'分账','分账','其他支出-分账支出')
+        f.results()
+        self.assertEqual(g.view()['profit'],350)
+        f.bill('over',f.a,-851,'分账','分账','其他支出-分账支出')
         f.results()
         self.assertIsNone(g.view()['profit'])
 

@@ -101,7 +101,7 @@ def report_gaps(trade, day, orders, refund, refund_orders, *, payment_verified=F
     return gaps
 
 
-def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, costs, today, inc):
+def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, costs, today, inc,*,exemptions=None):
     gaps = []
     if day >= today:
         gaps.append('当日尚未结算' if day == today else '日期尚未到达')
@@ -122,15 +122,14 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
     income = known_sum(cents(row['income']) for row in sales)
     if income is None:
         gaps.append('商家实收待核')
-    from aftercare import no_fulfilment
     cost = missing = unmatched = 0
     need_total=need_supplement=False
-    exempt=(inc or {}).get('exempt',{})
+    exempt=exemptions or (inc or {}).get('exempt',{})
     for row in sales:
-        if no_fulfilment(exempt,row['sn'],day,row['income'],row['qty']):continue
         sku, qty = row['sku'], row['qty']
+        amount,waived=costs.sale_cost(row['sn'],sku,day,qty,row['income'],exempt)
+        if waived and amount==0:continue
         if costs.bundle(row['sn'],sku,day,qty):
-            amount=costs.resolve(row['sn'],sku,day,qty)
             if amount is None:
                 missing_lines=costs.missing_items(row['sn'],day)
                 if missing_lines:
@@ -142,7 +141,6 @@ def calculate_day(day, sales, refunds, promos, manual, trade, coverage, loaded, 
         if not sku or type(qty) is not int or qty <= 0:
             unmatched += 1
             continue
-        amount = costs.resolve(row['sn'],sku,day,qty)
         if amount is None and str(sku) in costs.money_skus:
             need_supplement=True
         elif amount is None:
@@ -275,12 +273,14 @@ def reconcile(data, today=None):
 
     flow = data.get('incremental', {})
     incremental = flow.get('days', {})
+    exemptions=dict(flow.get('care',{}).get('exempt',{}))
+    for record in incremental.values():exemptions.update(record.get('exempt',{}))
     pending_cost=set(flow.get('care',{}).get('pendingCostOrders',()))
     conflict_days={record['day'] for r in data['refunds'] if r.get('conflictRecord')
                    for record in (r,r['conflictRecord']) if record['day']}
     summaries = [
         calculate_day(day, sales[day], refunds[day], promos[day], fees.get(day), daily.get(day),
-                      coverage, loaded, costs, today, incremental.get(day))
+                      coverage, loaded, costs, today, incremental.get(day),exemptions=exemptions)
         for day in sorted(days)
     ]
     # An import can reject a correction older than the rolling dashboard.

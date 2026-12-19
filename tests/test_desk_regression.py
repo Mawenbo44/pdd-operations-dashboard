@@ -108,6 +108,25 @@ class DeskLedger(unittest.TestCase):
         r=item()
         self.assertEqual((r[11],r[14],r[15],r[19],r[20]),(300,None,None,500,200))
         self.assertIn('已冲减应收',r[17])
+        extra=claim.copy()
+        extra[1],extra[5]='two',70
+        days[0]['receivableRefund']=270
+        flows[d]['receivableRefunds']['two']=('A',70)
+        self.assertFalse(offsets([claim]))
+        data['verifiedOffsets']=offsets([claim,extra])
+        self.assertEqual(data['verifiedOffsets'],{'ref':('A',200),'two':('A',70)})
+        tables['returns']['rows'].append(extra)
+        care=data['incremental']['care']['rows']
+        care.append([d,'two','A','仅退款','退款成功',None,None,None,None,'保留发货成本'])
+        self.assertEqual(item()[19:],[430,270])
+        sale[6]=270
+        self.assertIsNone(item()[20])
+        sale[6]=1000
+        care.pop()
+        tables['returns']['rows'].pop()
+        days[0]['receivableRefund']=200
+        flows[d]['receivableRefunds'].pop('two')
+        data['verifiedOffsets']=offsets([claim])
         tables['cash']=dict(rows=[[d,None,'A','订单退款',-200]])
         self.assertEqual(item()[19:],[None,None])
         data['incremental']['pendingRefundOrders']=[]
@@ -975,6 +994,19 @@ class DeskBrowser(unittest.TestCase):
         self.assertIn('1 天的日报和订单金额不同',info.inner_text())
         self.assertIn('明细高出 ¥0.15',info.inner_text())
         self.assertNotIn('¥0.28',info.inner_text())
+        # The day's booked amount can differ from its payment total. A
+        # verified reversal is never rendered as a positive receipt.
+        paid.update(sameDay=1,laterDeals=1,priorPaid=0,sameDayAmount=120,laterDealsAmount=120,
+                    priorPaidAmount=0,reason='未发货全退冲销 ¥1.20，不计回款')
+        proof.update(orders=1,buyer=0,coupon=0,total=120,reversed=120,bridge={'sameDay':{'voidOrders':1}})
+        self.days[0].update(income=120,detailOrders=1)
+        self.open(f'page=sales&shop={self.a}&from={a}&to={a}')
+        self.assertIn('回款及全退冲销差额 ¥0.00',info.inner_text())
+        p.locator('#showPayments').click()
+        self.assertIn('未发货全退冲销 ¥1.20',p.locator('#paymentDetails').inner_text())
+        proof['reversed']=119
+        self.open(f'page=sales&shop={self.a}&from={a}&to={b}')
+        self.assertIn('2 天的日报和订单金额不同',info.inner_text())
 
     def test_receipt_verified_days_in_long_mobile_overview_and_mixed_alert(self):
         p=self.page
@@ -1368,6 +1400,42 @@ class DeskBrowser(unittest.TestCase):
         page.locator('[data-cb=multi]').click()
         self.assertIn('补差价商品须单独设置成本',page.locator('#toast').inner_text())
         self.assertFalse(page.locator('#cbEdit').is_visible())
+
+    def test_owner_selects_link_denomination_and_can_preview_fee_policy_on_mobile(self):
+        import cost_book
+        import test_cost_book
+        fixture=test_cost_book.CostCase()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(fixture.path)) as db,db:
+            db.execute("update p_sale set income=300,goods='定制补运费差价',status='已收货'")
+        page=self.page
+        page.set_viewport_size(dict(width=390,height=844))
+        def book(route):
+            body=route.request.post_data_json if route.request.method=='POST' else None
+            route.fulfill(json=cost_book.handle(fixture.folder,1,body))
+        page.route('**/desk/costs',book)
+        self.open('page=costs&tab=catalog&shop='+self.a)
+        page.locator('[data-cb=supplementLink]').click(timeout=3000)
+        page.locator('#cbEdit input[name=confirmLink]').check()
+        page.locator('#cbEdit [type=submit]').click()
+        page.locator('#cbSave').wait_for()
+        self.assertIn('1 元',page.locator('#cbPreview').inner_text())
+        self.assertFalse(fixture.read()['supplementLinks'])
+        page.locator('#cbSave').click()
+        page.locator('#cbRows').get_by_text('按元计价',exact=False).wait_for()
+        self.assertEqual(fixture.read()['supplementLinks'],{'1':{'denomination':100}})
+        self.open('page=costs&tab=orders&shop='+self.a)
+        self.assertIn('3 元',page.locator('#cbRows').inner_text())
+        page.locator('[data-cb=bundleFees]').click()
+        page.locator('#cbEdit select[name=mode]').select_option('max')
+        page.locator('#cbEdit [type=submit]').click()
+        page.locator('#cbSave').wait_for()
+        self.assertIn('分别取最高值',page.locator('#cbPreview').inner_text())
+        self.assertFalse(fixture.read()['bundleFees'])
+        self.assertTrue(page.locator('#dialog').evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
 
     def test_cost_product_paging_filter_selection_and_shop_switch(self):
         page=self.page

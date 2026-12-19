@@ -112,6 +112,13 @@ def total(rows,i):
     return sum(r[i] for r in rows) if all(type(r[i]) is int for r in rows) else None
 
 
+def margin(r):
+    """The order calculation already includes confirmed receivable offsets."""
+    if len(r)>19:return r[19] if type(r[19]) is int else None
+    if len(r)<=16 or any(type(r[i]) is not int for i in (10,11,14,15,16)):return None
+    return r[10]-r[11]-r[14]-r[15]-r[16]
+
+
 def verified_payment(day):
     """Only fully reconciled payment cohorts support same-day / late explanations."""
     p=day.get('payment') or {}
@@ -278,10 +285,6 @@ def analyze(info,tables,items,stock,window=None,*,offsets=None,supplements=()):
                     add(12,'关注' if diff else '稳定',f'{label(r)}，同为 {r[6]} 件的单均成本 {cash(last)} → {cash(now)}。',
                         '检查生效版本、按单运费和发货前全退豁免。',tab='profit.orderMargin',query=r[3])
                 else:few(12,f'本期 {len(selected)} 笔已核成本。上期缺同规格同件数的可比成本。',tab='profit.orderMargin')
-            def margin(r):
-                if len(r)>19:return r[19]
-                if any(type(r[i]) is not int for i in (10,11,14,15,16)):return None
-                return r[10]-r[11]-r[14]-r[15]-r[16]
             if any(margin(r) is None for r in selected):
                 top=max(sku.values(),key=lambda v:total(v,10))
                 insufficient(4,f'实收最多的规格为 {label(top[0])}，共 {cash(total(top,10))}。成本或售后未齐，暂不排毛利。',query=top[0][3])

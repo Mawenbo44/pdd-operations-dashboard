@@ -161,13 +161,14 @@ def classify(sn, amount, kind, detail, description, *, service=None, split_verif
     rule=_purpose(kind,detail or '',text)
     # This generic statement item is a signed adjustment. Explicit expenses
     # and named service-fee returns have separate one-way entries.
-    if (amount>0 and rule.code=='penalty' and detail=='其他扣款' and text in _PENALTY):
-        return Posting('penalty_return','平台扣款冲回·'+text,'other')
+    if (amount>0 and rule.code=='penalty' and
+            (detail in ('其他扣款','平台扣款') or (detail=='扣款' and isinstance(sn,str) and sn.strip()))):
+        return Posting('penalty_return','平台扣款冲回·'+rule.label.split('·',1)[1],'other')
     if rule in (COUPON_IN,COUPON_OUT):
         if not coupon_kind(amount,kind,detail,text):return UNKNOWN
     elif rule in (SUBSIDY,SUBSIDY_RETURN):
         if not subsidy_kind(amount,kind,detail,text):return UNKNOWN
-        if sn:return AMBIGUOUS
+        if sn and rule==SUBSIDY:return AMBIGUOUS
     elif rule in (RECEIPT,SERVICE_RETURN,APPEAL):
         if amount<0 or detail=='其他支出':return DIRECTION
     elif rule.leg=='other' or rule in (PRINCIPAL,EXPERIENCE,SERVICE_FEE,AD_TRANSFER):

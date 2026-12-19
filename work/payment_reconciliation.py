@@ -51,6 +51,26 @@ def matches(row,paid_orders,paid_amount,deal_orders,deal_income):
             and (paid_orders>0 or paid_amount==0) and (deal_orders>0 or deal_income==0))
 
 
+def _bridge_matches(row,evidence):
+    bridge=evidence.get('bridge')
+    if not isinstance(bridge,dict) or set(bridge)!={'sameDay','laterDeals','priorPaid'}:return False
+    fields={'orders','buyer','coupon','voidBuyer','voidCoupon','voidOrders'}
+    for name,part in bridge.items():
+        if (not isinstance(part,dict) or set(part)!=fields or
+                any(type(v) is not int or v<0 for v in part.values())):return False
+        count,void=part['orders'],part['voidOrders']
+        actual=part['buyer']+part['coupon']
+        reversed_amount=part['voidBuyer']+part['voidCoupon']
+        if (count!=row[name] or void>count or bool(void)!=bool(part['voidBuyer'])
+                or bool(void)!=bool(reversed_amount) or bool(actual)!=(void<count)
+                or actual+reversed_amount!=row[name+'Amount']):return False
+    same,prior,later=(bridge[k] for k in ('sameDay','priorPaid','laterDeals'))
+    return (type(evidence.get('reversed')) is int
+            and evidence['reversed']==sum(g['voidBuyer']+g['voidCoupon'] for g in (same,prior))
+            and all(evidence[k]==same[k]+prior[k] for k in ('buyer','coupon','orders'))
+            and sum(g['buyer']+g['voidBuyer'] for g in (same,later))<=evidence['reported'])
+
+
 def settled_matches(row,paid_orders,paid_amount,deal_orders,deal_income,day):
     """A receipt proof certifies revenue, never the raw statistical payment total."""
     if (not row or row.get('verified') is not False or row.get('paymentVerified') is not False
@@ -69,12 +89,16 @@ def settled_matches(row,paid_orders,paid_amount,deal_orders,deal_income,day):
     if any(type(v) is not int or v<0 for v in (
             *values,*(row.get(k) for k in fields),*(evidence.get(k) for k in amounts))):
         return False
-    return (paid_orders==deal_orders==row['paidOrders']==row['dealOrders']==row['sameDay']==evidence['orders']>0
+    if 'bridge' in evidence or 'reversed' in evidence or row['laterDeals'] or row['priorPaid']:
+        if not _bridge_matches(row,evidence):return False
+    elif evidence['buyer']>paid_amount:return False
+    return (paid_orders==row['paidOrders']==row['sameDay']+row['laterDeals']>0
+            and deal_orders==row['dealOrders']==row['sameDay']+row['priorPaid']==evidence['orders']
             and row['pending']==row['other']==row['missingPayment']==0
-            and row['laterDeals']==row['priorPaid']==row['noDealRefunds']==0 and _flows(row)
-            and evidence['buyer']<=paid_amount==evidence['reported']==row['settlementCandidate']<deal_income
-            and deal_income==row['paidAmount']==row['dealIncome']==evidence['total']
-            and deal_income==evidence['buyer']+evidence['coupon']
+            and row['noDealRefunds']==0 and row['sameDayAmount']==row['sameDayIncome'] and _flows(row)
+            and paid_amount==evidence['reported']==row['settlementCandidate']<row['paidAmount']
+            and deal_income==row['dealIncome']==evidence['total']
+            and deal_income==evidence['buyer']+evidence['coupon']+evidence.get('reversed',0)
             and deal_income==evidence['goods']+evidence['freight']-evidence['discount'])
 
 
@@ -207,13 +231,13 @@ def _read_checked(folder,mid,ledger,cache=None):
     today=dt.datetime.now(TZ).date().isoformat()
     result={}
     from discount_evidence import scan
-    groups=scan(ledger,mid,{d for d,r in source.items() if r.get('receiptCandidate') is not None})
+    groups=scan(ledger,mid,{d for d,r in source.items() if r.get('receiptCandidate') is not None},folder=folder)
     covered=set((cache or {}).get('order_days',()))
     closed=(cache or {}).get('stamp','')[:10]
     candidates={d:r for d,r in source.items() if 'settlementCandidate' in r and d not in conflicts}
     if candidates:
         from settlement_evidence import settled_days
-        settlements=settled_days(ledger,mid,candidates,cache,today)
+        settlements=settled_days(ledger,mid,candidates,cache,today,folder=folder,source=source,conflicts=conflicts)
     else:settlements={}
     for day,info in source.items():
         paid=daily.get(day)
@@ -240,6 +264,9 @@ def _read_checked(folder,mid,ledger,cache=None):
                 reason='跨日成交订单与增量明细冲突'
             elif group.pending:
                 reason=f'商家营销优惠待逐单核对，剩余 {len(group.pending)} 笔'
+                if group.unsupported:
+                    labels='、'.join(sorted(set(group.unsupported.values()))[:3])
+                    reason+=f'，待识别的店铺优惠来源「{labels}」'
                 info['discountPending']=len(group.pending)
                 status='discount_pending'
             else:
@@ -253,7 +280,9 @@ def _read_checked(folder,mid,ledger,cache=None):
         elif day in settlements:
             candidate=dict(info,settlementVerified=True,verification='settled',settledReceipts=settlements[day])
             if settled_matches(candidate,*paid,counts[day],totals[day],day):
-                result[day]=dict(candidate,reason='订单实收、买家回款和平台券入账逐单一致，按实收核算')
+                note=('逐单核实回款与未发货全退，按成交日计收入、退款日扣回'
+                      if settlements[day].get('reversed') else '订单实收、买家回款和平台券入账逐单一致，按实收核算')
+                result[day]=dict(candidate,reason=note)
                 continue
             reason=info['reason']
         elif not matches(info,*paid,counts[day],totals[day]):

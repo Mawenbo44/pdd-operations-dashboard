@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dianzhang_mobile/desk_connection.dart';
 import 'package:dianzhang_mobile/decision_api.dart';
@@ -6,6 +8,38 @@ import 'package:dianzhang_mobile/demo.dart';
 import '../tool/reconcile.dart';
 
 void main() {
+  test('跨端同源总额也逐日检查六项，不能用相反误差抵消', () {
+    final r = Result();
+    final row = <String, dynamic>{
+      'income': 1000,
+      'refund': 150,
+      'spend': 110,
+      'fee': 5,
+      'other': -18,
+      'cost': 300,
+      'beforeCost': 753,
+      'profit': 453,
+    };
+    r.verifyProfit(row, 'a');
+    r.verifyProfit({...row, 'profit': 454}, 'b');
+    r.verifyProfit({...row, 'profit': 452}, 'c');
+    r.verifyProfit({...row, 'other': null}, 'd');
+    expect([r.checkedDays, r.incompleteDays, r.different], [1, 1, 2]);
+  });
+
+  test('跨端核对限制单次读取时间', () async {
+    final scope = Scope([demoShops.first.id], '2026-12-12', '2026-12-12');
+    final report = Report(scope, demoReport(scope));
+    await expectLater(
+      reconcile(
+        report,
+        (_) => Completer<Json>().future,
+        timeout: const Duration(milliseconds: 10),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+  });
+
   test('店铺依据内部登记范围比较，同名店铺由不同登记区分', () {
     final scopes = Scopes();
     final a = {demoShops.first.id};
@@ -71,7 +105,8 @@ void main() {
         {'day': '2026-12-12', ...shop['totals']['current']},
       ],
     };
-    Future<Result> compare() => reconcile(Report(scope, data), (_) async => web);
+    Future<Result> compare() =>
+        reconcile(Report(scope, data), (_) async => web);
     expect((await compare()).equal, 6);
     shop['totals']['current']['profit'] += 1;
     for (final last in [17, 28, 29, 30]) {

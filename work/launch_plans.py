@@ -473,7 +473,8 @@ def _suggest(p,mode,n,obs,rates):
                 feeBps=fee,requiredProfit=required,roi=roi,stress=stress,productInput=form,
                 reference=reference,buyerPrice=peer,knownFloor=floor,ready=not missing,missing=missing,
                 adEvidence=obs['adEvidence'],estimated=estimated,
-                review=bool(missing or obs['stopped'] or not reference or target>reference or peer or not paid),
+                review=bool(missing or obs['stopped'] or not reference or target>reference
+                            or (peer and target>peer) or not paid),
                 reason='。'.join(bits)+'。')
 
 

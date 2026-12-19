@@ -118,12 +118,12 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     sums, unknown = _postings(entries, counts, proof, pending)
     covered = sale_verified and day > last_gap and not (disputed or intraday or early or issue or late)
     count = len(claims) if claims or (covered and not missing_claim) else None
-    accrued = (covered and count == 1 and not entries and not vouchers and not bad_refs
-               and claims[0][14] == ACCRUAL_NOTE and claims[0][17] == 0
-               and claims[0][6] is None and claims[0][7] is None
-               and _valid(claims[0][5]) and _valid(buyer) and 0 < claims[0][5] < buyer)
+    accrued = (covered and count and not entries and not vouchers and not bad_refs
+               and all(r[14]==ACCRUAL_NOTE and type(r[17]) is int and r[17]==0
+                       and r[6] is None and r[7] is None and _valid(r[5]) and r[5]>0 for r in claims)
+               and _valid(buyer) and sum(r[5] for r in claims)<buyer)
     if accrued:
-        principal, coupon = claims[0][5], 0
+        principal, coupon = sum(r[5] for r in claims), 0
     elif count is None or disputed or bad_refs:
         principal = coupon = None
     else:

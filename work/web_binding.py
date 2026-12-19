@@ -33,7 +33,12 @@ def login(row,env):
                         proc.wait()
             stack.callback(stop)
             return proc
-        display=':176'
+        # The server assigns a unique browser port to each registration.
+        # Reuse that number for the private X display (TCP is disabled).
+        number=row['chrome']
+        if type(number) is not int or not 1024<=number<=65535:
+            raise ValueError('专用登录窗口配置无效')
+        display=f':{number}'
         auth=directory/'Xauthority'
         auth.touch(mode=0o600)
         login_env=dict(env,DISPLAY=display,XAUTHORITY=str(auth),PDD_CHROME_PATH=str(directory/'browser'))

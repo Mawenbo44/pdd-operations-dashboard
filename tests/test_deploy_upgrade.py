@@ -3,12 +3,35 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from deploy.auto import upgrade as u
+
+
+@unittest.skipUnless(shutil.which('bash') and Path('/usr/bin/python3').is_file(), 'Linux installer')
+class InstallerCheck(unittest.TestCase):
+    def test_system_scope_and_all_guarded_services_before_changes(self):
+        # Intercept the verifier without touching the host's service manager.
+        script = """
+        systemd-analyze() { printf '%s\\n' "$@"; return "$result"; }
+        . "$1" --check
+        """
+        for result in (0, 1):
+            run = subprocess.run(['bash', '-c', script, '_', u.HERE/'install.sh'],
+                                 env=dict(os.environ, result=str(result)), text=True, capture_output=True)
+            self.assertEqual(run.returncode, result, run.stderr)
+            args = run.stdout.splitlines()
+            self.assertIn('--system', args)
+            self.assertNotIn('--user', args)
+            self.assertIn('verify', args)
+            expected = {p.name for p in (u.HERE.parent/'systemd').glob('pdd-*')}
+            expected.update('./'+p.name for p in u.HERE.glob('pdd-release*') if p.suffix in ('.service', '.timer'))
+            self.assertEqual({v for v in args if v.endswith(('.service', '.timer'))}, expected)
+            self.assertEqual('未修改服务' in run.stdout, result == 0)
 
 
 class Upgrade(unittest.TestCase):

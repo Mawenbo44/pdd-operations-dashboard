@@ -109,6 +109,14 @@ class OrderChecks(unittest.TestCase):
         self.assertIsNone(row['退款扣账¥'])
         self.assertIsNone(row['本金差额¥'])
         self.assertEqual(self.read({'a'})['a']['核验状态'],'待核')
+        self.claim(ref='r2',amount=105,debit=None,returned=None)
+        self.claims[1][14]=order_checks.ACCRUAL_NOTE
+        row=self.read()['a']
+        self.assertEqual(row['核验状态'],'待回款')
+        self.assertEqual(row['对照本金¥'],405)
+        self.assertIsNone(row['退款扣账¥'])
+        self.claims[1][5]=600
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
 
     def test_matched_open_posting_requires_independent_components(self):
         self.sale()

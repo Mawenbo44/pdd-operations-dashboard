@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from business_ledger import TZ
-from decisions import DAY, cash, delta, div, rate, groups, total, verified_payment
+from decisions import DAY, cash, delta, div, rate, groups, margin, total, verified_payment
 import decision_book as book
 import decision_cohorts as cohorts
 import market_reference
@@ -366,7 +366,8 @@ def extend(report,folder,mid,info,items,stock,question='',*,supplements=()):
     if fulfilled and total(fulfilled,10)>0:
         g=max(groups(fulfilled,lambda r:(r[2],r[3])).values(),key=lambda v:total(v,10))
         share=rate(total(g,10),total(fulfilled,10))
-        profit=None if any(total(g,i) is None for i in (11,14,15,16)) else total(g,10)-sum(total(g,i) for i in (11,14,15,16))
+        margins=[margin(r) for r in g]
+        profit=None if None in margins else sum(margins)
         cost='成本或售后未核齐，不能估算单均毛利。' if profit is None else f'扣除关联售后，单均毛利 {cash(div(profit,len(g)))}，未扣公共费用及投放。'
         cost=f'单均实收 {cash(div(total(g,10),len(g)))}。'+cost
         add(25,'已履约含发货后退款，按原始成交实收选主力规格。采购试算按每件，不假设未来销量。',

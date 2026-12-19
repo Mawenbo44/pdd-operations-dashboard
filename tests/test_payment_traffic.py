@@ -35,6 +35,26 @@ class PaymentTraffic(unittest.TestCase):
         report=merchant_console.fetch(self.shop.root,1,'测试','decisions',window or (self.a,self.b))
         return next(c for c in report['cards'] if c['id']==8)
 
+    def test_one_yuan_supplement_needs_owner_policy_and_each_original_row(self):
+        import cost_book
+        shop=self.shop
+        shop.seed([(1,1),(0,0)])
+        with shop.db,shop.aux:
+            cost_book.schema(shop.db)
+            shop.db.execute("update p_sale set goods='定制补运费差价',qty=3,income=300 where mid=1")
+            shop.aux.execute("update parts set qty=3,paid=300,platform=0,received=300 where mid=1")
+            shop.aux.execute("update payment_orders set buyer=300,platform=0,income=300")
+            shop.db.execute("update detail_daily set payload=json_set(payload,'$.payOrdrAmt',3) where state_date=?",(self.a,))
+        def marker():
+            return self.display()['tables']['goods']['rows'][0][-1]
+        self.assertNotIn('补差价',str(marker()))
+        with shop.db:shop.db.execute("insert into p_cost_policy values(2,'supplementLink','1','all',?)",('{"denomination":100}',))
+        self.assertNotIn('补差价',str(marker()))
+        with shop.db:shop.db.execute("update p_cost_policy set mid=1")
+        self.assertIn('补差价',str(marker()))
+        with shop.aux:shop.aux.execute('update parts set qty=4')
+        self.assertNotIn('补差价',str(marker()))
+
     def test_money_only_product_does_not_block_physical_traffic_or_count_as_units(self):
         import traffic
         shop=self.shop
