@@ -11,8 +11,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import ad_ledger
 import business_ledger as ledger
 import collection_report
+import order_checks
 import order_evidence
 import receivable_check
+import reconciliation_review
 import traffic
 
 
@@ -64,6 +66,75 @@ class ReceiptCoverage(unittest.TestCase):
         self.db.execute("update bills set amount=case bid when 'p' then 939 else 61 end")
         self.load()
         self.assertIn('待核',self.rows['pending'][0][-1])
+
+    def prepare_delivery(self):
+        self.sale(status='已发货，待收货')
+        self.db.execute("update parts set checked=?",(self.day(1)+'T15:00:00+08:00',))
+        self.bill('p',0,940)
+        self.bill('c',0,60,kind='优惠券结算',detail='优惠券补贴')
+        self.close()
+        receivable_check.init(self.db)
+        self.db.execute("insert into order_recheck values(1,'a',?,'已收货',1000)",(ledger.stamp(),))
+
+    def delivery_check(self):
+        self.load()
+        days=[dict(day=self.day(age),available=dict(orders=True,bills=age>0,refunds=age>0))
+              for age in range(4,-1,-1)]
+        proof={d['day']:dict(orders=True,bills=True,ledger=True) for d in days[:-1]}
+        tables=dict(self.report['tables'],marketing=dict(coverage=proof))
+        return order_checks.build(days,tables,today=self.day(0))['rows'][0]
+
+    def test_delivery_progress_with_both_legs_is_provisional_until_close(self):
+        self.prepare_delivery()
+        for _ in range(2):
+            row=self.delivery_check()
+            pending,=self.rows['pending']
+            self.assertEqual(pending[5:7],['已发货，待收货','已收货'])
+            self.assertEqual(pending[-1],receivable_check.OPEN_PAID)
+            self.assertEqual(row[2],'待日终')
+            self.assertEqual(row[5:11],[940,940,None,60,60,None])
+            self.assertIsNone(pending[4])
+            self.assertTrue(all(r[6] is None and r[8] is None for r in self.rows['receipts']))
+            self.assertIn('a',self.recheck)
+            review=reconciliation_review.details([],{'pending':self.report['tables']['pending']},self.day(0),{})
+            self.assertEqual(review['rows'][0][2],'待结算')
+        self.db.execute('update bills set day=?',(self.day(1),))
+        self.close()
+        self.assertEqual(self.delivery_check()[2],'已核对')
+        self.assertFalse(self.rows['pending'])
+        self.assertFalse(self.recheck)
+
+    def test_delivery_does_not_clear_a_change_or_missing_evidence(self):
+        self.prepare_delivery()
+        for edit in (
+            "update bills set amount=case bid when 'p' then 939 else 61 end",
+            "update order_recheck set received=999",
+            "update order_recheck set status='已收货，退款成功'",
+            "update parts set status='待发货'",
+            "update parts set status='已收货，退款成功'",
+            "update order_recheck set checked='"+self.day(1)+"T18:00:00+08:00'",
+            "update order_recheck set checked='invalid'",
+            "update order_recheck set checked=null",
+            "update parts set checked=(select checked from order_recheck)",
+            "update order_recheck set mid=2",
+            "insert into bills values(1,'r','"+self.day(0)+"','a',-1,'退款','退款','','{}')",
+            "update source_days set status='failed' where source='bills' and day='"+self.day(0)+"'",
+            "update source_days set status='failed' where source='refunds' and day='"+self.day(0)+"'",
+            "update source_days set status='failed' where source='bills' and day='"+self.day(2)+"'",
+            "update source_days set status='failed' where source='refunds' and day='"+self.day(2)+"'",
+            "update source_days set status='failed' where source='orders' and day='"+self.day(4)+"'",
+            "insert into mainshop.p_ref values(1,'a','x','"+self.day(0)+"',60,'退款','退款成功')",
+        ):
+            with self.subTest(edit=edit):
+                self.db.execute("savepoint change")
+                try:
+                    self.db.execute('create table mainshop.p_ref(mid,sn,ref,day,cents,kind,status)')
+                    self.db.execute(edit)
+                    self.assertEqual(self.delivery_check()[2],'待核')
+                    self.assertNotEqual(self.rows['pending'][0][-1],receivable_check.OPEN_PAID)
+                finally:
+                    self.db.execute("rollback to change")
+                    self.db.execute("release change")
 
     def test_legacy_daily_owner_mismatch_invalidates_only_affected_day(self):
         for age,owner in ((4,2),(5,1)):

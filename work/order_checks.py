@@ -176,6 +176,10 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
             elif open_reason == OPEN_PARTIAL and count == 1 and not entries:
                 open_day = _valid(claims[0][5]) and 0 < claims[0][5] < buyer
     if open_day:
+        # The daily coupon total is still open. Show only the independently
+        # observed posting, alongside the buyer receipt, with both deltas unset.
+        if COUPON[0] in observed:
+            comparisons[2] = observed[COUPON[0]]
         state, action = '待日终', '以日终资金账单复核，未计为已结算'
         pending, waiting = [open_reason], []
     elif differences and covered:

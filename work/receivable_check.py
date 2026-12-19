@@ -5,7 +5,7 @@ import datetime as dt
 from itertools import groupby
 import time
 
-from business_ledger import connect,stamp,TZ,verified_days
+from business_ledger import connect,stamp,TZ,verified_days,observed_stamp
 from incremental_profit import midnight,day_of
 from source_identity import matches_mall
 
@@ -38,6 +38,22 @@ UNVERIFIED='回款凭据待核'
 OPEN_PAID='当日回款分项相符，等待日终结算'
 OPEN_RETURN='当日回款及全额退回相符，等待日终结算'
 OPEN_PARTIAL='当日部分退回，尚未回款，等待日终结算'
+
+
+def delivery_progress(order, fresh, day, scopes, now):
+    """A later confirmation of delivery can explain a status change, never a settlement."""
+    if (order['status'] not in ('已发货，待收货','已发货') or not fresh or fresh['status']!='已收货'
+            or 'bundle' in order.keys() or type(fresh['received']) is not int
+            or fresh['received']!=order['received']):
+        return False
+    original=observed_stamp(order['checked'])
+    latest=observed_stamp(fresh['checked'])
+    bills=scopes['bills'].get(day)
+    refunds=scopes['refunds'].get(day)
+    return bool(original and latest and bills and refunds and
+                latest[:10]==bills[:10]==refunds[:10]==day and
+                order['day']<=original[:10] and original<latest and
+                max(bills,refunds)<=latest<=now.isoformat(timespec='seconds'))
 
 
 def receipt_evidence(order,entries,settled):

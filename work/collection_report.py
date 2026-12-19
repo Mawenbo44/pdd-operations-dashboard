@@ -126,7 +126,7 @@ def report(folder,mid,label,*,refund_facts=False):
 def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
-    from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL
+    from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL,delivery_progress
     from receivable_check import refund_totals,review_due,receipt_evidence,missing_success,UNVERIFIED
     choices=choices or {}
     service_reviews={}
@@ -298,6 +298,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     settled={d for d in scopes['bills'] if complete('bills',d)}
     from refund_links import receivable_refunds,successful_claims,ACCRUAL_NOTE,accrual_cutoff
     claims=successful_claims(db,mid,attached=True)
+    aftersale_orders={r['sn'] for r in cases} | {claim[0] for claim in claims.values()}
     result['receivableAsOf']=accrual_cutoff(scopes['bills'],hi,conflicts_in_bills)
     accrued=receivable_refunds(db,mid,cases,all_bills,cached_bills,settled,payments,hi,claims,
                                as_of=result['receivableAsOf'])
@@ -396,6 +397,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             post_day=prior
             result['cashCheckAsOf']=min(observed,refunds_at)
     last_gap=max((d for d in span if d<post_day and d not in settled),default='')
+    last_refund_gap=max((d for d in span if d<post_day and not complete('refunds',d)),default='')
     # Current-day receipts are provisional even if both components already match.
     # Never add the open day to the settled set used by accounting.
     same_day={r['sn']:r for r in cases if r['day']==post_day and r['status']=='退款成功'
@@ -450,7 +452,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if d and lo<=d<=hi and sn and len(lines)==1 and due:
             fresh=checked.get(sn)
             state=fresh['status'] if fresh else None
-            stamp=fresh['checked'][:19].replace('T',' ') if fresh else None
+            stamp=fresh['checked'][:19].replace('T',' ') if fresh and fresh['checked'] else None
             verification='金额待核' if not fresh or fresh['received'] is None else '一致' if fresh['received']==r['received'] else '金额有变化'
             unpaid='截至昨日未见入账' if post_day==hi else '截至上次账单未见入账，等待结算'
             reason='成交当日未结' if d>=post_day else unpaid if paid is None else '部分回款待核'
@@ -459,24 +461,26 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             if not issue and d<=last_gap:
                 issue=UNVERIFIED+'，成交后有账单缺失'
             if issue:reason=issue
-            if (d>last_gap and d<post_day and state==r['status'] and verification=='一致'
-                    and sn not in conflicts.get(d,()) and (d,sn) not in receipt_changes
-                    and open_ready):
+            changed=state!=r['status']
+            if (last_gap<d<post_day and verification=='一致' and state
+                    and sn not in disputed and (d,sn) not in receipt_changes and open_ready):
                 entries=by_sn.get(sn,[])
                 current=same_day.get(sn)
                 posted=(issue==UNVERIFIED+'，入账日账单未结或不完整'
                         and entries and all(e[0]==post_day for e in entries)
                         and receipt_evidence(r,entries,{post_day})==(r['received'],''))
-                if posted and successful is None:
+                delivered=(changed and posted and d>last_refund_gap and complete('orders',d)
+                           and sn not in aftersale_orders and delivery_progress(r,fresh,post_day,scopes,now))
+                if posted and successful is None and sn not in unknown_orders and (not changed or delivered):
                     reason=OPEN_PAID
-                elif current and posted and len(principal[sn])==1 and principal[sn][0]['day']==post_day and (
+                elif not changed and current and posted and len(principal[sn])==1 and principal[sn][0]['day']==post_day and (
                         -principal[sn][0]['amount']==successful==r['received']):
                     reason=OPEN_RETURN
-                elif (current and not issue and not entries and sn not in unknown_orders
+                elif (not changed and current and not issue and not entries and sn not in unknown_orders
                       and state=='已发货，退款成功' and current['order_amount']==r['paid']
                       and type(r['paid']) is int and 0<successful<r['paid']):
                     reason=OPEN_PARTIAL
-            if state and state!=r['status']:reason+='，订单状态变化'
+            if state and changed and reason!=OPEN_PAID:reason+='，订单状态变化'
             delta=r['received']-paid if paid is not None and not issue.startswith(UNVERIFIED) else None
             pending.append([d,sn,r['received'],paid,delta,r['status'],
                             state,stamp,verification,successful,net if partial_refund else None,reason])

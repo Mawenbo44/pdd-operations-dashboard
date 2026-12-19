@@ -114,10 +114,17 @@ class OrderChecks(unittest.TestCase):
         self.sale()
         self.pay(day=TODAY)
         self.pending=[[A,'a',1000,1000,None,'已收货','已收货',None,'一致',None,None,order_checks.OPEN_PAID]]
-        self.assertEqual(self.read()['a']['核验状态'],'待日终')
+        row=self.read()['a']
+        self.assertEqual(row['核验状态'],'待日终')
+        self.assertEqual((row['订单回款¥'],row['券入账¥']),(900,100))
+        self.assertIsNone(row['回款差额¥'])
+        self.assertIsNone(row['券差额¥'])
+        self.assertEqual(self.read({'a'})['a']['核验状态'],'待核')
         self.cash[0][4]-=1
         self.cash[1][4]+=1
-        self.assertEqual(self.read()['a']['核验状态'],'待核')
+        row=self.read()['a']
+        self.assertEqual(row['核验状态'],'待核')
+        self.assertIsNone(row['券入账¥'])
 
     def test_offsetting_errors_across_orders_and_legs_are_both_visible(self):
         for sn, cash, coupon in [('a', 905, 95), ('b', 895, 105)]:

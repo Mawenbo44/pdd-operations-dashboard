@@ -64,7 +64,8 @@ class MerchantArchive(unittest.TestCase):
             self.assertEqual(exported[-1][5:],['']*(len(fields)-5))
             note=z.read('00 说明.txt').decode('utf-8-sig')
             for term in ('本期首次相关业务日','已见流水的绝对值减去对照项','无订单号的补贴仅列在补贴流水中',
-                         '所列截止日的订单与资金凭据相符','待发布和待日终','对照本金优先取已核本金','售后金额明确不含退券',
+                         '所列截止日的订单与资金凭据相符','待发布和待日终','仅列已见流水，结算差额留空',
+                         '对照本金优先取已核本金','售后金额明确不含退券',
                          '无法确认补贴所属的具体活动'):
                 self.assertIn(term,note)
 
