@@ -94,6 +94,16 @@ def fetch_promotion(page,db,folder,cdp,mid,start,end):
     from collect_details import resolve_mall_id
     target='yingxiao.pinduoduo.com'
     require(urlsplit(page.url).hostname==target,'推广报表未授权')
+    # The portal hides the daily XLS download for a single date. Include
+    # one closed neighbor for the UI, without claiming coverage for it.
+    today=dt.datetime.now(TZ).date()
+    require(start<=end<today,'只采集已结束日期的推广分天报表')
+    target_day=None
+    if start==end:
+        target_day=start
+        delta=dt.timedelta(days=1)
+        if end+delta<today:end+=delta
+        else:start-=delta
     begin=page.get_by_placeholder('开始日期',exact=True).first
     finish=page.get_by_placeholder('结束日期',exact=True).first
     begin.click(timeout=5500)
@@ -110,7 +120,7 @@ def fetch_promotion(page,db,folder,cdp,mid,start,end):
     with download(page,button,'.xls',folder) as path:
         require(urlsplit(page.url).hostname==target,'报表页面已跳转')
         resolve_mall_id(cdp,[],mid)
-        return save_promotion(db,mid,path,start,end)
+        return save_promotion(db,mid,path,start,end,target_day=target_day)
 
 
 def intervals(missing,maximum=30):

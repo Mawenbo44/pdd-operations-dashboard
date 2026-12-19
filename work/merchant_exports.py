@@ -108,7 +108,7 @@ def parse_performance(rows):
     return parsed
 
 
-def save_promotion(db,mid,file,start,end):
+def save_promotion(db,mid,file,start,end,*,target_day=None):
     try:
         import xlrd
     except ModuleNotFoundError:
@@ -122,17 +122,21 @@ def save_promotion(db,mid,file,start,end):
     try:performance=parse_performance(rows)
     except (ValueError,IndexError):performance={}
     require(end<dt.datetime.now(TZ).date(),'当日推广尚未结算')
+    # Keep the digest, row count and validation of the entire download.
+    # The extra date of a single-day repair is not an import request.
+    scope=set(parsed) if target_day is None else {str(target_day)}
+    require(scope<=parsed.keys(),'补采日期不在推广分天报表范围内')
     from business_ledger import ad_days,promotion_conflicts,promotions
     rejected=set()
     with db:
         db.execute('begin immediate')
         digest=provenance(db,mid,'promotion',start,end,file,len(parsed))
         previous={d:(v,k) for d,v,k in db.execute("""select day,amount,digest from promotion_report
-            where mid=? and day between ? and ?""",(mid,str(start),str(end)))}
+            where mid=? and day between ? and ?""",(mid,min(scope),max(scope)))}
         pending=promotion_conflicts(db,mid)
         usable=promotions(db,mid)
         changed={d for d,(v,_) in previous.items() if parsed[d]!=v}
-        review=changed|(pending & parsed.keys())
+        review=changed|(pending & scope)
         known=review and db.execute("select 1 from sqlite_master where name='ad_flow'").fetchone()
         accounts=ad_days(db,mid) if known else {}
         now=stamp()
@@ -151,7 +155,7 @@ def save_promotion(db,mid,file,start,end):
                     values(?,'ad_spend_conflict',?,'conflict',null,null,?)""",(mid,day,now))
         # Accept the other days only after verifying the whole file and its totals.
         # Optional traffic metrics can neither veto nor replace verified spend.
-        allowed=parsed.keys()-rejected
+        allowed=scope-rejected
         if breakdown:
             db.executemany("""insert into promotion_components values(?,?,?,?,?,?,?)
                 on conflict(mid,day,digest) do update set checked=excluded.checked""",
@@ -169,7 +173,7 @@ def save_promotion(db,mid,file,start,end):
             digest=excluded.digest where ? or amount<>excluded.amount''',
             [(mid,d,parsed[d],now,digest,bool(performance) or d not in usable) for d in sorted(allowed)])
     if rejected:raise PromotionConflict('推广报表修订，与已结推广账户核对后再采用')
-    return len(parsed)
+    return len(scope)
 
 
 def classify(kind,note,desc,amount):

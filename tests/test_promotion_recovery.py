@@ -5,7 +5,7 @@ import datetime as dt
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import ad_ledger
@@ -30,6 +30,70 @@ class PromotionRecovery(unittest.TestCase):
         path.write_bytes(workbook([['日期','花费(元)']]+[
             [str(self.a+dt.timedelta(days=i)),v] for i,v in enumerate(values)]+[['总计',sum(values)]]))
         return reports.save_promotion(self.db,5,path,self.a,end)
+
+    def test_single_day_download_selects_two_closed_dates_but_saves_only_the_gap(self):
+        yesterday=dt.datetime.now(ledger.TZ).date()-dt.timedelta(days=1)
+        for wanted,lo,hi in ((self.a,self.a,self.b),(yesterday,yesterday-dt.timedelta(days=1),yesterday)):
+            with self.subTest(day=wanted):
+                path=self.folder/'gap.xls'
+                path.write_bytes(workbook([['日期','花费(元)'],[str(lo),3],[str(hi),4],['总计',7]]))
+                page=Mock(url='https://yingxiao.pinduoduo.com/report')
+                inputs=[Mock(),Mock()]
+                page.get_by_placeholder.side_effect=inputs
+                inputs[0].first.input_value.return_value=lo.strftime('%Y/%m/%d')
+                inputs[1].first.input_value.return_value=hi.strftime('%Y/%m/%d')
+                with patch.object(sync,'download') as get,patch.object(ad_ledger,'choose') as choose,\
+                        patch('collect_details.resolve_mall_id') as verify:
+                    get.return_value.__enter__.return_value=path
+                    self.assertEqual(sync.fetch_promotion(page,self.db,self.folder,None,5,wanted,wanted),1)
+                    self.assertEqual([call.args[1] for call in choose.call_args_list],[lo,hi])
+                    verify.assert_called_once_with(None,[],5)
+                stored=ledger.promotions(self.db,5)
+                self.assertEqual(stored[str(wanted)],300 if wanted==lo else 400)
+                self.assertNotIn(str(hi if wanted==lo else lo),stored)
+                self.assertEqual(self.db.execute('select n from verified_files where lo=? and hi=?',
+                                                 (str(lo),str(hi))).fetchone()[0],2)
+
+    def test_single_day_repair_validates_the_full_file_without_touching_the_neighbor(self):
+        self.save([10])
+        old=tuple(self.db.execute('select * from promotion_report').fetchone())
+        path=self.folder/'both.xls'
+        header=['日期','总营销花费(元)','推广花费(元)','结算券花费(元)','交易额(元)','净交易额(元)',
+                '结算交易额(元)','成交笔数','净成交笔数','结算成交笔数','曝光量','点击量']
+        def repair(total):
+            rows=[header,[str(self.a),12,11,1,9,8,7,2,1,1,10,3],[str(self.b),3,2,1,4,3,2,1,1,1,5,1],
+                  ['总计',total,13,2,13,11,9,3,2,2,15,4]]
+            path.write_bytes(workbook(rows))
+            return reports.save_promotion(self.db,5,path,self.a,self.b,target_day=self.b)
+        with self.assertRaises(ValueError):repair('15.01')
+        self.assertEqual(ledger.promotions(self.db,5),{str(self.a):1000})
+        for _ in range(2):
+            self.assertEqual(repair(15),1)
+            self.assertEqual(ledger.promotions(self.db,5),{str(self.a):1000,str(self.b):200})
+            self.assertEqual(tuple(self.db.execute('select * from promotion_report where day=?',(str(self.a),)).fetchone()),old)
+            self.assertEqual(set(ledger.promotion_performance(self.db,5)),{str(self.b)})
+            self.assertEqual([r[0] for r in self.db.execute('select day from promotion_components')],[str(self.b)])
+            self.assertFalse(ledger.promotion_conflicts(self.db,5))
+            self.assertEqual(self.db.execute('select count(*) from promotion_revisions').fetchone()[0],0)
+        with self.assertRaises(ValueError):
+            reports.save_promotion(self.db,5,path,self.a,self.b,target_day=self.b+dt.timedelta(days=1))
+
+    def test_single_day_revision_still_requires_the_target_account_and_rejects_open_dates(self):
+        self.save([10,2])
+        path=self.folder/'revision.xls'
+        path.write_bytes(workbook([['日期','花费(元)'],[str(self.a),11],[str(self.b),2],['总计',13]]))
+        def repair():
+            return reports.save_promotion(self.db,5,path,self.a,self.b,target_day=self.a)
+        with self.assertRaises(reports.PromotionConflict):repair()
+        self.assertEqual(ledger.promotions(self.db,5),{str(self.b):200})
+        ad_ledger.save(self.db,5,self.a,self.a,[['2025/06/01 20:30:00','t','现金','支出','-11.00','','推广支出']],1)
+        self.assertEqual(repair(),1)
+        self.assertEqual(ledger.promotions(self.db,5),{str(self.a):1100,str(self.b):200})
+        page=Mock(url='https://yingxiao.pinduoduo.com/report')
+        today=dt.datetime.now(ledger.TZ).date()
+        with self.assertRaises(ValueError):
+            sync.fetch_promotion(page,self.db,self.folder,None,5,today,today)
+        page.get_by_placeholder.assert_not_called()
 
     def test_same_spend_can_repair_an_unusable_export_without_optional_metrics(self):
         self.save([10,0])
