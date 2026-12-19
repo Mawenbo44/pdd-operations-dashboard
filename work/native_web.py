@@ -162,6 +162,26 @@ def static_variant(raw, compress):
     return body, '"' + hashlib.sha256(body).hexdigest() + '"'
 
 
+@lru_cache(maxsize=1)
+def desk_page():
+    """Build the authenticated entry once per server start. No shop data in the cache."""
+    root=Path(__file__).parent
+    html=(root/'desk.html').read_bytes()
+    asset=re.compile(rb'''(?:src|href)=["']/desk/([a-zA-Z0-9_-]+\.(?:js|css))(?=["'])''')
+    tags={}
+    revision=hashlib.sha256(html)
+    for name in sorted(set(asset.findall(html))):
+        filename={b'app.js':'desk.js',b'app.css':'desk.css'}.get(name,name.decode('ascii'))
+        digest=hashlib.sha256((root/filename).read_bytes()).digest()
+        revision.update(digest)
+        tags[name]=digest.hex()[:20].encode('ascii')
+    version=revision.hexdigest()[:20]
+    # Use the same entry URL for preload and execution. Other assets can be
+    # revalidated independently when a single stylesheet or script changes.
+    tags[b'app.js']=version.encode('ascii')
+    return version,asset.sub(lambda m:m[0]+b'?v='+tags[m[1]],html)
+
+
 class Gateway(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options","nosniff")
@@ -186,6 +206,8 @@ class Gateway(BaseHTTPRequestHandler):
         elif compressed:
             body=gzip.compress(body,compresslevel=3,mtime=0)
         self.send_response(status)
+        if status==200 and self.command=='GET' and (path in ('/accounts/data','/me') or summary):
+            self.send_header('X-Desk-Version',desk_page()[0])
         if static or summary:self.send_header('Vary','Accept-Encoding')
         if static:self.send_header('ETag',tag)
         if compressed:self.send_header('Content-Encoding','gzip')
@@ -254,7 +276,10 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send(200,Path(__file__).with_name(path.split('/')[-1]).read_bytes(),
                              ('application/javascript' if suffix=='js' else 'text/css')+'; charset=utf-8')
         if self.command=='GET' and path in ('/','/accounts','/desk','/desk/app.css','/desk/app.js'):
-            if path in ('/','/accounts'):path='/desk'
+            # The loopback deployment health check still hashes the original
+            # HTML via static_entry. Only the authenticated browser gets URLs.
+            if path in ('/','/accounts','/desk'):
+                return self.send(200,desk_page()[1],'text/html; charset=utf-8')
             return Gateway.static_entry(self,path)
         if self.command=="GET" and path=="/accounts/overview":
             try:

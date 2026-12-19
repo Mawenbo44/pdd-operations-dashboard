@@ -64,6 +64,8 @@ const DAY=86400000,shift=(d,n)=>new Date(Date.parse(d)+n*DAY).toISOString().slic
 const today=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
 const days=(a,b)=>Array.from({length:Math.round((Date.parse(b)-Date.parse(a))/DAY)+1},(_,i)=>shift(a,i));
 const state={page:'home',tab:'',shops:[],all:[],ids:[],lo:'',hi:'',view:'',busy:false};
+const deskVersion=document.currentScript?.src?new URL(document.currentScript.src).searchParams.get('v'):null;
+let newerDesk=false,reloadingDesk=false;
 let seq=0,refreshSeq=0,tableData,chartObserver,toastTimer;
 const cache=new Map(),byShop=new Map();
 const chosen=()=>state.shops.filter(s=>state.ids.includes(s.id));
@@ -94,6 +96,8 @@ async function request(path,body,signal){
  if(res.redirected&&new URL(res.url).pathname==='/login'){location.assign('/login');throw Error('请重新登录')}
  if(res.status===400){const bad=await res.json().catch(()=>({}));throw Error(bad.error||'请检查输入内容')}
  if(!res.ok)throw Error(res.status===409?'正在同步，请稍后刷新':res.status===403?'当前账号无权操作':'数据暂不可用，请刷新或检查店铺状态');
+ const version=res.headers.get('X-Desk-Version');
+ if(deskVersion&&version&&/^[a-f0-9]{20}$/.test(version)&&version!==deskVersion)newerDesk=true;
  return res.json()
 }
 function detail(shop,name){
@@ -706,13 +710,14 @@ function paymentDifferences(){
   .map(row=>({shop,row,p:row.payment})));
  if(!rows.length)return null;
  rows.sort((a,b)=>b.row.day.localeCompare(a.row.day));
- const dates=new Set(rows.map(x=>x.row.day)).size,shops=new Set(rows.map(x=>x.shop.id)).size;
- const count=(chosen().length>1?shops+' 家店共涉及 ':'')+dates+' 天';
  const amount=list=>money(sum(list.map(x=>Math.abs(x.p.amountDelta))));
  const receipts=rows.filter(x=>receiptsMatched(x.row)),discounts=rows.filter(x=>discountMatched(x.p));
  const unresolved=rows.filter(x=>!discountMatched(x.p)&&!receiptsMatched(x.row));
  const verified=!unresolved.length;
- const counts=rows.every(x=>x.p.orderDelta===0)?'订单数一致':'部分订单数待核';
+ const scope=verified?rows:unresolved;
+ const dates=new Set(scope.map(x=>x.row.day)).size,shops=new Set(scope.map(x=>x.shop.id)).size;
+ const count=(chosen().length>1?shops+' 家店共涉及 ':'')+dates+' 天';
+ const counts=scope.every(x=>x.p.orderDelta===0)?'订单数一致':'部分订单数待核';
  const message=verified?(receipts.length?
   count+'的订单已核实。'+fmt(sum(receipts.map(x=>x.p.paidOrders)))+' 笔订单的买家回款和平台券均与实收一致，回款差额 ¥0.00。'+
    (discounts.length?'另核实商家营销优惠 '+amount(discounts)+'。':'')+'利润按实收计算。':
@@ -1691,6 +1696,7 @@ async function load(){
   const shops=rows.filter(s=>s.status==='ready'),loadedDay=today();
   if(state.loadedDay&&(state.role!==me.role||state.primary!==me.primary||
     state.shops.some(old=>!shops.some(s=>s.id===old.id&&s.mall===old.mall))))return changeAccount(true);
+  if(refreshDeskVersion())return;
   const loading=!state.loadedDay&&$('view').querySelector('.loading');
   let completed=0;
   const progress=()=>{
@@ -1702,6 +1708,7 @@ async function load(){
    finally{completed++;progress()}
   }));
   if(tick!==refreshSeq)return;
+  if(refreshDeskVersion())return;
   const next=new Map();
   ready.forEach((res,i)=>{
    if(res.status==='fulfilled'&&Array.isArray(res.value?.days)){
@@ -1736,14 +1743,36 @@ function changeAccount(keepScope=false){
 window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')changeAccount()});
 try{new BroadcastChannel('desk-account-changed').onmessage=()=>changeAccount()}catch{}
 const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy]));
+// Loading newer figures into older reconciliation code can turn a verified
+// receipt back into an alarm. Never discard edits or repeat a failed reload.
+function refreshDeskVersion(manual=false){
+ if(!newerDesk)return false;
+ if(reloadingDesk)return true;
+ const busy=state.busy||$('dialog').open||$('askPanel').open||$('askQuestion').value||
+  !$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
+  document.activeElement?.closest('input,select,textarea,[contenteditable=true]')||$('query')?.value;
+ const safe=!document.hidden&&!busy&&(!state.loadedDay||['home','health','tasks','profit','sales'].includes(state.page));
+ if(manual||safe&&Date.now()-(history.state?.deskReload||0)>60000){
+  history.replaceState({...history.state,deskReload:Date.now()},'');
+  reloadingDesk=true;
+  location.reload();
+  return true
+ }
+ $('fresh').hidden=false;
+ $('fresh').querySelector('span').textContent=busy||!safe?'页面已更新，请保留未保存的内容后刷新':'页面版本已变化，请重新加载';
+ $('applyUpdate').textContent='加载新版';
+ if(!state.loadedDay)$('view').textContent='等待加载新版工作台';
+ return true
+}
 async function checkUpdates(){
- if(checking||document.hidden||!state.loadedDay||state.busy||$('dialog').open||!$('fresh').hidden)return;
+ if(checking||document.hidden||!state.loadedDay||state.busy||$('dialog').open)return;
  const initial=seq,refresh=refreshSeq;checking=true;
  try{
   const rows=await request('/accounts/data');
   if(seq!==initial||refresh!==refreshSeq||!Array.isArray(rows))return;
   if(state.all.some(previous=>!rows.some(row=>row.id===previous.id&&row.mall===previous.mall&&
     (previous.status!=='ready'||row.status==='ready'))))return changeAccount(true);
+  if(refreshDeskVersion()||!$('fresh').hidden)return;
   if(state.loadedDay===today()&&byShop.size===state.shops.length&&runVersion(state.all)===runVersion(rows))return;
   if(rows.some(s=>s.syncBusy))return;
   const editing=$('dialog').open||$('askPanel').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
@@ -1756,7 +1785,7 @@ async function checkUpdates(){
 document.addEventListener('visibilitychange',checkUpdates);
 window.addEventListener('pageshow',e=>{if(e.persisted)changeAccount(true)});
 setInterval(checkUpdates,120000);
-$('applyUpdate').onclick=()=>load();
+$('applyUpdate').onclick=()=>{if(!refreshDeskVersion(true))load()};
 function syncResult(label,v){
  if(!v || typeof v==='string')return line(label,v||'等待读取');
  if(!v.busy&&v.waiting)return `<section class="sync-result"><header><strong>${esc(label)}</strong><span>待平台发布</span></header><p>${esc(v.message)}</p></section>`;

@@ -85,6 +85,39 @@ class SettlementTests(unittest.TestCase):
                 self.assertEqual([rows[self.day][k] for k in keys],['2.27','2.40','0.13','','2.00','0.40','0.00'])
                 self.assertEqual([rows[self.f.b][k] for k in keys[-3:]],['','',''])
 
+    def test_payment_units_follow_verified_receipts_and_still_require_exact_goods(self):
+        f=self.f
+        def flow(sold):
+            with f.aux:
+                f.aux.execute("insert or replace into traffic values(1,?,'1',5,10,?,?)",
+                              (self.day,sold,ledger.stamp()))
+            row=self.view()
+            item=next(v for v in self.tables['traffic']['rows'] if v[:2]==[self.day,'1'])
+            return row,item
+
+        with f.aux,f.db:
+            f.aux.execute("update parts set qty=3 where sn='case-0-0'")
+            f.db.execute("update p_sale set qty=3 where sn='case-0-0'")
+        row,item=flow(4)
+        self.assertEqual(item[4:],[4,4,0,4,0,'支付日一致'])
+        self.assertNotIn('商品支付件数待核',row['audit'])
+        self.assertEqual((row['payment']['verified'],row['payment']['amountDelta'],
+                          row['payment']['receiptDelta']),(False,13,0))
+        self.assertTrue(row['profitConfirmed'])
+        changed,item=flow(3)
+        self.assertEqual(item[7:],[4,1,'支付日件数不符'])
+        self.assertIn('商品销量有差异',changed['audit'])
+        self.assertEqual(changed['profit'],row['profit'])
+        missing,item=flow(None)
+        self.assertEqual(item[7:],[4,None,'平台支付件数待补'])
+        self.assertIn('商品支付件数待核',missing['audit'])
+        with f.aux:
+            f.aux.execute("update bills set amount=amount-1 where bid='b0-0'")
+        broken,item=flow(4)
+        self.assertEqual(item[7:9],[None,None])
+        self.assertFalse(broken['available']['paymentProof'])
+        self.assertIsNone(broken['profit'])
+
     def test_recheck_all_components_before_certification(self):
         row=self.view()
         for k in ('orders','buyer','coupon','total','reported','goods','freight','discount','day','checked'):

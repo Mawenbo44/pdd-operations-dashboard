@@ -63,6 +63,66 @@ class DeskConsistency(unittest.TestCase):
         self.p.on('pageerror', lambda error: self.errors.append(str(error)))
         self.addCleanup(self.assertEqual, self.errors, [])
 
+    def versioned_page(self, *, stale=False):
+        version,html=web.desk_page()
+        older='0'*20
+        self.assertNotEqual(older,version)
+        requests=[]
+        # One long-lived tab keeps an older entry while the original shop sync
+        # timestamp and workspace stay exactly the same across deployment.
+        def entry(route):
+            requests.append(route.request.url)
+            old=stale or len(requests)==1
+            body=html.replace(version.encode(),older.encode()) if old else html
+            route.fulfill(body=body,content_type='text/html; charset=utf-8')
+        def accounts(route):
+            current=version if self.upgraded else older
+            route.fulfill(json=self.site.rows,headers={'X-Desk-Version':current})
+        self.upgraded=False
+        self.p.route('**/desk?*',entry)
+        self.p.route('**/accounts/data',accounts)
+        self.p.set_viewport_size({'width':390,'height':844})
+        self.site.open(f'page=home&shop={self.a}&from={self.day}&to={self.day}')
+        self.assertEqual(self.p.evaluate('deskVersion'),older)
+        self.upgraded=True
+        return requests
+
+    def test_visible_old_desk_reloads_before_mixing_new_data_even_with_same_run(self):
+        p=self.p
+        requests=self.versioned_page()
+        with p.expect_navigation():
+            p.evaluate('void checkUpdates()')
+        p.locator('#view .panel').first.wait_for()
+        self.assertEqual(requests,[requests[0]]*2)
+        self.assertEqual(p.evaluate('deskVersion'),web.desk_page()[0])
+        self.assertEqual(p.evaluate('[state.ids,state.lo,state.hi]'),[[self.a],self.day,self.day])
+        p.evaluate('checkUpdates()')
+        self.assertEqual(len(requests),2)
+
+    def test_manual_data_refresh_also_updates_page_and_bounds_stale_entry_retry(self):
+        p=self.p
+        requests=self.versioned_page(stale=True)
+        with p.expect_navigation():
+            p.locator('#reload').click()
+        p.get_by_text('加载新版',exact=True).wait_for()
+        self.assertEqual(len(requests),2)
+        self.assertEqual(p.locator('#view [data-metric]').count(),0)
+        self.assertIn('等待加载新版',p.locator('#view').inner_text())
+
+    def test_desk_update_keeps_work_in_progress_until_explicit_reload(self):
+        p=self.p
+        requests=self.versioned_page()
+        p.evaluate("document.querySelector('#askQuestion').value='未发送的问题'")
+        p.evaluate('checkUpdates()')
+        self.assertEqual(p.locator('#askQuestion').input_value(),'未发送的问题')
+        self.assertEqual(p.locator('#applyUpdate').inner_text(),'加载新版')
+        self.assertEqual(len(requests),1)
+        with p.expect_navigation():
+            p.locator('#applyUpdate').click()
+        p.locator('#view .panel').first.wait_for()
+        self.assertEqual(p.evaluate('deskVersion'),web.desk_page()[0])
+        self.assertEqual(len(requests),2)
+
     def test_assistant_pins_visible_scope_during_refresh(self):
         p, site = self.p, self.site
         second = site.rows.pop()

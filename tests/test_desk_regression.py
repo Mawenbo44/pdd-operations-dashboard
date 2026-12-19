@@ -310,9 +310,11 @@ class DeskBrowser(unittest.TestCase):
 
     def simulate(self,route):
         path=urlsplit(route.request.url).path
-        if path=='/desk':return route.fulfill(path=WORK/'desk.html')
+        if path=='/desk':
+            return route.fulfill(body=native_web.desk_page()[1],content_type='text/html; charset=utf-8')
         if path=='/me':return route.fulfill(json=dict(role=self.role,primary=True))
-        if path=='/accounts/data':return route.fulfill(json=self.rows)
+        if path=='/accounts/data':
+            return route.fulfill(json=self.rows,headers={'X-Desk-Version':native_web.desk_page()[0]})
         if path.endswith('/desk/items'):return route.fulfill(json=self.items)
         if path.endswith('/desk/cash'):return route.fulfill(json=self.cash)
         if path.endswith('/desk/summary'):
@@ -970,8 +972,39 @@ class DeskBrowser(unittest.TestCase):
             self.assertIn(text,details)
         self.assertTrue(p.evaluate('document.documentElement.scrollWidth<=innerWidth'))
         self.open(f'page=sales&shop={self.a}&from={a}&to={b}')
+        self.assertIn('1 天的日报和订单金额不同',info.inner_text())
         self.assertIn('明细高出 ¥0.15',info.inner_text())
         self.assertNotIn('¥0.28',info.inner_text())
+
+    def test_receipt_verified_days_in_long_mobile_overview_and_mixed_alert(self):
+        p=self.page
+        now=dt.datetime.now(ledger.TZ).date()
+        scope=[str(now-dt.timedelta(days=n)) for n in range(89,0,-1)]
+        self.days=[dict(day=d,gmv=240,reportedOrders=2,income=240,profitConfirmed=True,
+                        profit=200,audit='核心核验通过',gaps=[]) for d in scope]
+        for i in (1,24,49,78):
+            row=self.days[i]
+            receipts=dict(day=row['day'],orders=2,buyer=200,coupon=40,total=240,reported=227)
+            row.update(gmv=227,accounting=dict(paymentBasis='settlement'),available=dict(paymentProof=True),
+                payment=dict(verified=False,verification='settled',settlementVerified=True,settledReceipts=receipts,
+                    paidOrders=2,reportedOrders=2,amountDelta=13,orderDelta=0,paidAmount=240,reportedAmount=227,
+                    receiptDelta=0,reason='买家回款与平台券入账均相符'))
+        query=f'shop={self.a}&from={scope[0]}&to={scope[-1]}'
+        for width in (390,1366):
+            p.set_viewport_size({'width':width,'height':850})
+            self.open(query)
+            self.assertEqual(p.locator('#info').inner_text(),'')
+            self.assertIn('178.00',p.locator('[data-metric=profit]').first.inner_text())
+            self.open(query+'&page=sales')
+            self.assertIn('8 笔订单',p.locator('#info').inner_text())
+            self.assertIn('回款差额 ¥0.00',p.locator('#info').inner_text())
+        # Corrupt one piece of evidence without changing the other three days.
+        self.days[24]['payment']['settledReceipts']['coupon']-=1
+        self.open(query)
+        info=p.locator('#info').inner_text()
+        self.assertIn('1 天的日报和订单金额不同',info)
+        self.assertIn('明细高出 ¥0.13',info)
+        self.assertNotIn('¥0.52',info)
 
     def test_missing_order_message_distinguishes_dates_and_stores(self):
         now=dt.datetime.now(ledger.TZ).date()
@@ -1013,7 +1046,7 @@ class DeskBrowser(unittest.TestCase):
         p.locator('#showPayments').click()
         self.assertTrue(panel.is_hidden())
         self.open(f'page=sales&from={a}&to={b}')
-        self.assertIn('2 家店共涉及 2 天',p.locator('#info').inner_text())
+        self.assertIn('2 家店共涉及 1 天',p.locator('#info').inner_text())
         self.assertIn('明细高出 ¥0.24',p.locator('#info').inner_text())
         p.locator('#showPayments').click()
         self.assertIn('退款金额待核',panel.inner_text())

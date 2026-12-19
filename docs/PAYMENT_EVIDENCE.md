@@ -62,4 +62,6 @@
 3. 从同店已结账单取唯一流水号，逐单分别比对买家回款和券入账。检查方向、来源、业务描述、日期以及成交至最后入账日的连续闭日覆盖。不得把两笔金额、两条腿或两个店相抵。部分回款、日内快照和单纯同额的优惠券不能证明实收。
 4. 最终摘要再次验证同店同日的凭据和金额。`verified=false` 表示日报原额与支付明细未直接对平。`settlementVerified=true` 只表示实收有独立回款依据，原始差额 `amountDelta` 保留，`remainingDelta` 留空，订单实收减买家回款及券入账的 `receiptDelta` 必须为零。退款、推广、费用和成本仍各自核验。
 
-回归使用 `PYTHONPATH=tests python -B -X utf8 -m unittest test_settlement_evidence test_payment_history test_order_checks`。覆盖分项互换、同额错单、缺流水、跨日空档和旧记录回放。
+`collection_report.build` 按同店同日的日报、成交笔数、实收和支付凭据调用 `accounting_matches`。直接核实、营销优惠核实和逐单回款核实通过的日期均可进入商品件数比对。计算支付日件数还要求明细与成交台账逐单匹配，覆盖笔数及付款、成交分流合计一致。下架商品的未披露检查沿用这些日期和件数，保留原有的目录、时间和无活动约束。
+
+回归使用 `PYTHONPATH=tests python -B -X utf8 -m unittest test_settlement_evidence test_payment_history test_order_checks test_payment_traffic test_unpublished_traffic`。覆盖分项互换、同额错单、缺流水、跨日空档、一单多件、缺商品报表和旧记录回放。

@@ -88,11 +88,11 @@ def _explicit_blanks(items,complete,last):
                     for d in dates(first,last) for k in fields))
 
 
-def unpublished_products(db,mid,last,proof,paid_units,sales):
+def unpublished_products(db,mid,last,matched_days,paid_units,sales):
     """Keep unreported flow distinct from a published zero. Never infer a delisting date."""
     from business_ledger import observed_stamp
     span=dates(last-dt.timedelta(days=1),last)
-    if any(proof.get(d,{}).get('verified') is not True or d not in paid_units for d in span):
+    if any(d not in matched_days or d not in paid_units for d in span):
         return set()
     tables={r[0] for r in db.execute("select name from main.sqlite_master where type='table'")}
     if not {'product_checks','product_payment'}<=tables:return set()

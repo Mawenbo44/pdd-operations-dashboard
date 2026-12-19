@@ -40,7 +40,6 @@ def sale_totals(db,mid,parts,closed,*,conflicts=None):
 def payment_units(db,mid,parts,payments,sale_totals,days):
     """Return whole payment-day product counts, never a subtotal of mapped orders."""
     from profit_import import NO_DEAL_REFUND
-    days={d for d in days if d in sale_totals and payments.get(d,{}).get('verified') is True}
     if not days:return {}
     coverage={d:(n,m) for d,n,m in db.execute(
         'select day,paid_n,deal_n from payment_days where mid=?',(mid,))}
@@ -686,9 +685,18 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     day_ok.intersection_update(raw_ref)
     day_ok.update(d for d,v in proof.items() if v['complete'])
     result['availability']={}
-    paid_units=(payment_units(db,mid,parts,payments,result['saleTotals'],product_flow)
+    # Use the same current evidence for product counts and the daily audit.
+    # Receipt-backed orders deliberately keep the raw payment flag false.
+    daily_source={d:{} if d in premature and d<hi else raw_ref.get(d,{}) for d in span}
+    matched_days=set()
+    for d,day in daily_source.items():
+        payment=(payments or {}).get(d)
+        deals=result['saleTotals'].get(d)
+        if (payment and d in day_ok and deals and deals[0]==order_count[d]
+                and payment_matches(payment,count(day.get('payOrdrCnt')),yuan(day.get('payOrdrAmt')),*deals,d)):
+            matched_days.add(d)
+    paid_units=(payment_units(db,mid,parts,payments,result['saleTotals'],matched_days.intersection(product_flow))
                 if payments and {'payment_orders','payment_days'}<=tables else {})
-    raw=raw_ref
     for d in reversed(span):
         a=account.get(d)
         final=a and a['settled']
@@ -711,15 +719,13 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if d==hi:missing[d].append('当日未结')
         if d in conflicts_in_bills:missing[d].append('增量与资金流水不一致')
         ads.append([d,debit,a['cash'] if final else None,a['credit'] if final else None,promo,diff,note,listing,debit-listing if debit is not None and listing is not None else None])
-        day={} if d in premature and d<hi else raw.get(d,{})
+        day=daily_source[d]
         paid=count(day.get('payOrdrCnt'))
         rf=yuan(day.get('sucRfOrdrAmt1d'))
         rc=count(day.get('sucRfOrdrCnt1d'))
         values=[yuan(day.get('payOrdrAmt')),paid,count(day.get('payOrdrUsrCnt')),day.get('payUvRto'),rf,rc]
         payment=(payments or {}).get(d)
-        deals=result['saleTotals'].get(d)
-        explained=bool(payment and d in day_ok and deals and deals[0]==order_count[d]
-                       and payment_matches(payment,paid,values[0],*deals,d))
+        explained=d in matched_days
         flow=shopflow.get(d,(None,None))
         if (order_count[d] and flow[0]==0
                 and not (explained and paid==0 and payment['priorPaid']==order_count[d])):
@@ -828,7 +834,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     result['coverage']['trade']=sum(day in day_ok for day in span if day<hi)
     result['coverage']['traffic']=sum(d in good_traffic and None not in shopflow.get(d,(None,None)) for d in span)
     yesterday=today-dt.timedelta(days=1)
-    off=unpublished_products(db,mid,yesterday,result['paymentProof'],paid_units,saleqty)-adjustments_only
+    off=unpublished_products(db,mid,yesterday,matched_days,paid_units,saleqty)-adjustments_only
     result['unpublishedProducts']=sorted(off)
     for row,_ in product_flow.get(str(yesterday),()):
         if row[1] in off:row[-1]='当前已下架，平台未披露，空值保留'

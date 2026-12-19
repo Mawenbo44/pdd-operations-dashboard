@@ -10,6 +10,7 @@ import sys
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import Mock, patch
 
 from deploy.auto import health, source
@@ -17,7 +18,7 @@ from deploy.auto import health, source
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / 'work'
 with patch.object(sys, 'path', [str(WORK), *sys.path]):
-    from native_web import Gateway, summary_gate
+    from native_web import Gateway, desk_page, summary_gate
 
 NEW = {'/desk/' + name for name in ('typography.css', 'surface.css', 'orbit.css', 'orbit.js', 'motion.js', 'scene.js')}
 SCENE = '/desk/atmosphere.css'
@@ -36,7 +37,7 @@ class DeskLinks(HTMLParser):
             self.paths.append(attrs['href'])
 
 
-def request(path, *, workspace='a' * 32, role='viewer', method='GET', http_headers=None):
+def request(path, *, workspace='a' * 32, role='viewer', method='GET', http_headers=None, loopback=False):
     # Run both dispatch and send without opening a socket, store or account registry.
     gateway = Gateway.__new__(Gateway)
     gateway.command = method
@@ -47,6 +48,8 @@ def request(path, *, workspace='a' * 32, role='viewer', method='GET', http_heade
     if role is not None:
         gateway.headers['X-Pdd-Role'] = role
     gateway.headers.update(http_headers or {})
+    if loopback:
+        gateway.headers.clear()
     gateway.wfile = io.BytesIO()
     gateway.send_response = Mock()
     gateway.send_header = Mock()
@@ -66,7 +69,7 @@ class DeskAssets(unittest.TestCase):
         headers = dict(call.args for call in gateway.send_header.call_args_list)
         self.assertEqual(headers['Content-Type'], mime + '; charset=utf-8')
         self.assertEqual(headers['Content-Length'], str(len(body)))
-        if route.endswith(('.css','.js')):
+        if urlsplit(route).path.endswith(('.css','.js')):
             self.assertEqual(headers['Cache-Control'], 'private, no-cache')
             self.assertIn('ETag', headers)
         else:
@@ -106,6 +109,7 @@ class DeskAssets(unittest.TestCase):
         result.send_response.assert_called_once_with(200)
         values = dict(call.args for call in result.send_header.call_args_list)
         self.assertEqual(values['Cache-Control'],'no-store')
+        self.assertEqual(values['X-Desk-Version'],desk_page()[0])
         self.assertNotIn('ETag',values)
         self.assertEqual(json.loads(gzip.decompress(result.wfile.getvalue())), data)
 
@@ -116,35 +120,63 @@ class DeskAssets(unittest.TestCase):
 
     def test_entry_points_and_release_health_hashes(self):
         hashes = health.asset_hashes(ROOT)
+        for url, file, mime in (('/desk','desk.html','text/html'),('/desk/app.js','desk.js','application/javascript')):
+            self.assertEqual(hashlib.sha256(self.asset(url,mime,loopback=True)).digest(),hashes[file])
+        version=desk_page()[0]
+        self.assertRegex(version,r'^[0-9a-f]{20}$')
         for url in ('/', '/accounts', '/desk', '/desk?page=decisions'):
             with self.subTest(url=url):
                 html = self.asset(url, 'text/html')
-                self.assertEqual(hashlib.sha256(html).digest(), hashes['desk.html'])
+                self.assertEqual(html.count(('/desk/app.js?v='+version+'"').encode()),2)
+                original=re.sub(rb'\?v=[0-9a-f]{20}(?=")',b'',html)
+                self.assertEqual(hashlib.sha256(original).digest(), hashes['desk.html'])
         script = self.asset('/desk/app.js', 'application/javascript')
         self.assertEqual(hashlib.sha256(script).digest(), hashes['desk.js'])
+        with patch('account_manager.listing',return_value=[]):
+            for url in ('/accounts/data','/me'):
+                response=request(url)
+                self.assertEqual(dict(c.args for c in response.send_header.call_args_list)['X-Desk-Version'],version)
+        request('/desk/app.js?v='+version,loopback=True).send_error.assert_called_once_with(403)
+
+    def test_new_server_asset_changes_the_entry_and_not_unrelated_styles(self):
+        version,html=desk_page()
+        original=Path.read_bytes
+        def changed(path):
+            return original(path)+(b'\n/* change */' if path.name=='costs.js' else b'')
+        self.addCleanup(desk_page.cache_clear)
+        desk_page.cache_clear()
+        with patch.object(Path,'read_bytes',changed):
+            updated,body=desk_page()
+        self.assertNotEqual(updated,version)
+        def url(source,name):
+            return re.search(rb'/desk/'+re.escape(name)+rb'\?v=[0-9a-f]{20}',source)[0]
+        self.assertNotEqual(url(html,b'app.js'),url(body,b'app.js'))
+        self.assertNotEqual(url(html,b'costs.js'),url(body,b'costs.js'))
+        self.assertEqual(url(html,b'app.css'),url(body,b'app.css'))
 
     def test_linked_and_lazy_assets_are_served_and_included_in_releases(self):
         parser = DeskLinks()
         parser.feed(self.asset('/desk', 'text/html').decode('utf-8'))
-        self.assertEqual(NEW.difference(parser.paths), set())
-        self.assertIn('/desk/app.js', parser.paths)
-        self.assertIn('/desk/app.css', parser.paths)
-        self.assertNotIn(SCENE, parser.paths)
+        paths=[urlsplit(url).path for url in parser.paths]
+        self.assertEqual(NEW.difference(paths), set())
+        self.assertIn('/desk/app.js', paths)
+        self.assertIn('/desk/app.css', paths)
+        self.assertNotIn(SCENE, paths)
         aliases = {'app.js': 'desk.js', 'app.css': 'desk.css'}
         scripts = []
         for route in [*parser.paths, SCENE]:
             with self.subTest(route=route):
-                self.assertRegex(route, r'^/desk/[a-zA-Z0-9_-]+\.(js|css)$')
-                name = Path(route).name
+                if route!=SCENE:self.assertRegex(route,r'^/desk/[a-zA-Z0-9_-]+\.(js|css)\?v=[a-f0-9]{20}$')
+                name = Path(urlsplit(route).path).name
                 path = WORK / aliases.get(name, name)
                 self.assertTrue(source.allowed(path.relative_to(ROOT).as_posix()))
                 self.assertTrue(path.is_file())
                 self.assertFalse(path.is_symlink())
                 self.assertLessEqual(path.stat().st_size, source.MAX_FILE)
-                mime = 'text/css' if route.endswith('.css') else 'application/javascript'
+                mime = 'text/css' if name.endswith('.css') else 'application/javascript'
                 body = self.asset(route, mime)
                 self.assertEqual(hashlib.sha256(body).digest(), hashlib.sha256(path.read_bytes()).digest())
-                if route.endswith('.js'):
+                if name.endswith('.js'):
                     scripts.append(body)
                 else:
                     self.assertIsNone(re.search(rb'''(?i)@import\b|url\(\s*['"]?(?:https?:)?//''', body))
