@@ -61,7 +61,7 @@ def _bridge_matches(row,evidence):
         count,void=part['orders'],part['voidOrders']
         actual=part['buyer']+part['coupon']
         reversed_amount=part['voidBuyer']+part['voidCoupon']
-        if (count!=row[name] or void>count or bool(void)!=bool(part['voidBuyer'])
+        if (count!=row[name] or void>count
                 or bool(void)!=bool(reversed_amount) or bool(actual)!=(void<count)
                 or actual+reversed_amount!=row[name+'Amount']):return False
     same,prior,later=(bridge[k] for k in ('sameDay','priorPaid','laterDeals'))

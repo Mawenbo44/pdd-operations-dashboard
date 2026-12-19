@@ -11,8 +11,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import business_ledger as ledger
 import merchant_console
 import merchant_exports
+import payment_evidence
 import payment_reconciliation as payments
 import reconciliation_rules
+import settlement_evidence
 import test_payment_reconciliation as fixture
 
 
@@ -68,7 +70,7 @@ class SettlementTests(unittest.TestCase):
     def proof(self,cache=None):
         return payments.read_checked(self.f.root,1,self.f.aux,cache)[self.day]
 
-    def test_payment_and_sale_on_different_days_require_both_ledgers_and_all_credits(self):
+    def move_second_sale_to_next_day(self):
         f=self.f
         with f.db,f.aux:
             f.db.execute("update p_sale set day=? where sn='case-0-1'",(f.b,))
@@ -76,6 +78,48 @@ class SettlementTests(unittest.TestCase):
             f.aux.execute("update payment_orders set deal_at=? where sn='case-0-1'",(f.b+' 10:00:00',))
             f.aux.execute('update payment_days set deal_n=1')
             ledger.record(f.aux,1,'orders',{f.a:1,f.b:1})
+
+    def test_cross_day_order_uses_the_sale_export_batch(self):
+        f=self.f
+        self.move_second_sale_to_next_day()
+        t1,t2=(d+'T05:00:00+08:00' for d in (f.b,f.days[2]))
+        tables={r[0] for r in f.aux.execute("select name from sqlite_master where type='table'")}
+        details=('payment_orders','payment_terms','parts')
+        with f.aux:
+            for day,stamp in ((f.a,t1),(f.b,t2)):
+                f.aux.execute('update payment_days set checked=? where day=?',(stamp,day))
+                f.aux.execute("update source_days set stamp=? where day=? and source in ('payments','orders')",(stamp,day))
+            for table in details:
+                f.aux.execute("update "+table+" set checked=case sn when 'case-0-1' then ? else ? end",(t2,t1))
+        source=payment_evidence.read(f.root,1)
+        self.assertNotEqual(source[f.a]['checked'],source[f.b]['checked'])
+        def mixed():
+            return list(payment_evidence.mixed_export_rows(f.aux,1,f.a,f.b,tables))
+        def settled():
+            return settlement_evidence.settled_days(f.aux,1,{f.a:source[f.a]},None,ledger.stamp()[:10],
+                                                    folder=f.root,source=source,conflicts=set())
+        self.assertEqual(mixed(),[])
+        self.assertIn(f.a,settled())
+        self.assertTrue(payments.settled_matches(self.proof(),2,227,1,120,f.a))
+        # Even a unanimous but stale payment-day batch must not pass.
+        for stale in [(name,) for name in details]+[details]:
+            with self.subTest(stale=stale):
+                try:
+                    for table in stale:
+                        f.aux.execute("update "+table+" set checked=? where sn='case-0-1'",(t1,))
+                    self.assertEqual([tuple(r) for r in mixed()],[(f.b,'case-0-1')])
+                    self.assertNotIn(f.a,settled())
+                finally:f.aux.rollback()
+        for day in (f.a,f.b):
+            with self.subTest(missing=day):
+                f.aux.execute("update source_days set status='failed' where day=? and source='orders'",(day,))
+                try:self.assertNotIn(f.a,settled())
+                finally:f.aux.rollback()
+        self.assertTrue(payments.settled_matches(self.proof(),2,227,1,120,f.a))
+
+    def test_payment_and_sale_on_different_days_require_both_ledgers_and_all_credits(self):
+        f=self.f
+        self.move_second_sale_to_next_day()
         proof=self.proof()
         self.assertTrue(payments.settled_matches(proof,2,227,1,120,f.a),proof)
         self.assertFalse(payments.settled_matches(proof,2,227,2,240,f.a))
@@ -155,6 +199,23 @@ class SettlementTests(unittest.TestCase):
             f.aux.execute("""insert into bills values(1,'bad',?,'case-0-1',1,'交易收入','交易收入','交易收入-订单收入','{}')""",(f.b,))
             ledger.record(f.aux,1,'bills',{f.a:0,f.b:6})
         self.assertFalse(self.proof().get('settlementVerified'))
+
+    def test_full_coupon_reversal_requires_a_positive_total_not_buyer_cash(self):
+        proof=self.proof()
+        evidence=proof['settledReceipts']
+        # At the bridge boundary, one sale was collected and one independently
+        # verified pre-dispatch refund was funded entirely by platform coupons.
+        lines=[dict(sn='paid',buyer=100,coupon=20),dict(sn='void',buyer=0,coupon=120)]
+        same=settlement_evidence._partition(lines,{'void'})
+        evidence.update(buyer=100,coupon=20,reversed=120,bridge=dict(
+            sameDay=same,laterDeals=settlement_evidence._partition([],set()),
+            priorPaid=settlement_evidence._partition([],set())))
+        self.assertTrue(payments.settled_matches(proof,2,227,2,240,self.day))
+        # Keep the gross and the credited totals balanced. A reversal count
+        # without either a buyer or a coupon reversal must still fail.
+        same.update(voidCoupon=0,coupon=140)
+        evidence.update(reversed=0,coupon=140)
+        self.assertFalse(payments.settled_matches(proof,2,227,2,240,self.day))
 
     def test_two_credits_one_coupon_and_cross_day_postings(self):
         proof=self.proof()

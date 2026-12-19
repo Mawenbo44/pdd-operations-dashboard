@@ -199,7 +199,7 @@ def settled_days(db, mid, candidates, cache, today, *, folder, source, conflicts
         return (identifier(sn) and by_sn[sn]==1 and line['mid']==mid and line['day']==sold
                 and {paid,sold}<=eligible and line['paid_at']<=line['deal_at']
                 and line['status'] and line['state']==line['status']
-                and source[paid]['checked']==line['paid_checked']==line['terms_checked']==line['checked']
+                and source[sold]['checked']==line['paid_checked']==line['terms_checked']==line['checked']
                 and type(line['qty']) is int and line['qty']>0
                 and (line['paid'],line['platform'],line['received'])==(line['buyer'],line['coupon'],line['income'])
                 and _positive_ints(line['buyer'],line['coupon'],line['income'],line['total'],line['freight'],line['discount'])
