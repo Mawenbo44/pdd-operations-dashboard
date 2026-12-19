@@ -502,7 +502,8 @@ function profitReasons(pending){
   const stops=row?.accounting?.stops||[];
   const tags=new Set();
   for(const {domain,reason} of stops){
-   if(domain==='care'){
+   if(reason?.includes('发货状态或全额扣回'))tags.add('未发货退款');
+   else if(domain==='care'){
     if(reason?.includes('补寄'))tags.add('补寄日期或成本');
     if(reason?.includes('回收价值')||reason?.includes('退货'))tags.add('退货收支');
     if(!/补寄|回收价值|退货/.test(reason||''))tags.add('售后成本')
@@ -1297,9 +1298,31 @@ const messages={
  care:'按核算日归集。未核实的补寄暂按申请日提示。管理员点击退货或补寄记录可确认回收价值和额外成本，平台退款与退券已单独计算。',expenses:'流水按资金发生日列示，支出为负，收入为正。售后补偿已含运费补偿。其他经营净扣款含消费者体验提升计划及售后额外成本，已冲抵平台补贴汇入、申诉补回和回收价值。',
  top:'按成交日归集订单，关联同单已采到的成功退款扣账。毛利未扣推广及店铺公共费用，缺成本或扣款凭证时留空。跨商品整单单独列示，金额仅计一次。',variants:'多规格一起购买的订单单列，按整单计金额，不分摊到各 SKU。退款按原订单关联，未分摊店铺级推广支出。',orderMargin:'按成交日核算订单已知收入、成本和已关联退款。售后净成本含按单扣取的补偿和额外成本，减回收价值。申诉补回只在店铺利润按入账日冲抵。',profits:'其他扣款含消费者体验提升计划，扣成本前余额已冲抵平台补贴汇入、申诉补回和已确认的回收价值，尚未扣除商品成本。资料不全时经营利润保持待核算。',costGaps:'按成交日期检查当时有效的成本。没有成本记录的规格保留待核，不按零计算。',ads:'推广账户与分天报表分别列示。充值不计消耗，返款与冲正单列。',campaigns:'只列平台提供的推广计划明细。归因投产倍数使用计划成交额除以该计划消耗，明细汇总可能与账户总消耗不同。',returns:'按退款完成日统计，未完成的售后按申请日列示。「部分退款」只比较本笔售后金额与实付，同单累计是否退足见退款分类。商家实扣和退券分列。',causes:'按退款完成日分组，同单多次售后分别计笔。本金和退券分别核对，各项有未核记录时对应合计留空。',receipts:'按资金入账日查看回款，优惠券单独列示。回款已计入原成交日的订单实收，不重复计入营业额。',pending:'按成交日筛选待核回款订单。报表实收与已到账差额仅供核对，不代表平台官方待结算余额。',evidence:'只有明细相互印证的无成交或无成功退款日才补零。原始空值保留，无访客时转化率不适用。',daily:'核心核验检查已采数据，成本和利润请另看利润分析。点击某行查看详细原因。',tasks:'每日 05:00 依次同步各店，05:30 和 06:45 只复查有缺项的交易与流量，11:35 再核推广账户等延迟数据。下方展示最近一次任务状态。',cash:'按账单发生日统计。按订单号追踪到账、扣费与退券。管理员可点击用途待核的服务消费，依据凭证确认用途或撤销。'
 };
+function profitHolds({pending,verified,unit}){
+ // Use the same closed shop/date pairs as the profit card. Multiple reasons
+ // on a day and a core warning on a confirmed profit are different cases.
+ const needsData=({row})=>row?.audit!=='核心核验通过';
+ const shared=pending.filter(needsData),extra=pending.filter(x=>!needsData(x));
+ const separate=verified.filter(x=>x.row.audit&&needsData(x));
+ const count=rows=>rows.length+' '+unit;
+ let headline=pending.length?count(pending)+(unit==='天'?'':'的')+'利润待核算':'';
+ if(shared.length){
+  const label=shared.every(({row})=>row?.audit?.includes('退款'))?'退款':'基础数据';
+  headline+='，'+(extra.length?'其中 '+count(shared):shared.length>1?'均有':'')+label+'待核验';
+ }
+ if(extra.length){
+  const reasons=profitReasons(extra);
+  const label=reasons.length===1?reasons[0][0]:'多项核算资料';
+  headline+=shared.length?'，另 '+count(extra)+label+'待确认':'，涉及'+label;
+ }
+ if(headline)headline+='。';
+ if(separate.length)headline+=(pending.length?'另有 ':'')+count(separate)+'的明细待核验，不影响已确认利润。';
+ return headline
+}
 function dayBanner(a){
  const list=chosen(),bad=list.filter(s=>!byShop.has(s.id));
- const pending=slice().filter(x=>!x||x.audit!=='核心核验通过');
+ const scopeRows=slice();
+ const pending=scopeRows.filter(x=>!x||x.audit!=='核心核验通过');
  const cn=new Date(Date.now()+8*3600000),minutes=cn.getUTCHours()*60+cn.getUTCMinutes();
  const hasY=between(shift(today(),-1)),early=minutes<300&&hasY;
  const adPending=hasY&&minutes<695&&list.some(s=>{
@@ -1307,8 +1330,9 @@ function dayBanner(a){
   return status==='分天报表，待账户复核'||status?.includes('待 11:35 复核');
  });
  const syncing=list.filter(s=>byShop.get(s.id)?.sync?.busy).length;
- const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':pending.length?'当前范围有 '+pending.length+(list.length===1?' 天':' 条店铺日报')+'待核验，缺失的指标保留为空。':state.hi===today()?'今天尚未结账，数据将随采集更新。':'';
- const scopeRows=slice();
+ const overview=a.profitScope?profitHolds(a.profitScope):'';
+ const warning=a.profitScope?overview:pending.length?'当前范围有 '+pending.length+(list.length===1?' 天':' 条店铺日报')+'的基础数据待核验，缺失的指标保留为空。':'';
+ const alert=bad.length?'部分店铺暂时无法读取，已暂停合计。':syncing?syncing+' 家店铺正在同步。数据可能继续变化，完成后会自动检查更新。':early&&!ok(a.gmv)?'昨日日报通常在凌晨 03:00 后更新，05:00 开始采集。先展示已采到的订单实收。':adPending?'昨日推广消耗取自官方分天报表，11:35 将再次核对推广账户。':warning||(state.hi===today()?'今天尚未结账，数据将随采集更新。':'');
  const reportOnly=scopeRows.filter(d=>d?.orderSource==='交易日报');
  const split=scopeRows.filter(d=>d?.orderSource==='支付与成交分列').length;
  function datesFor(rows){
@@ -1324,12 +1348,17 @@ function dayBanner(a){
  const openPayments=diff&&(state.page==='sales'||!diff.verified&&state.page!=='profit');
  const message=openPayments?diff.message:tip;
  const gaps=state.page==='profit'&&state.tab==='profits'&&!bad.length&&!syncing&&!openPayments&&!adPending&&!reportOnly.length&&!split?a.profitScope.pending:[];
- if(gaps.length){
-  const {day,reasons}=gaps[0];
-  const headline=gaps.length===1?day.slice(5)+' 利润待核 · '+reasons[0]+(reasons.length>1?'，另有 '+(reasons.length-1)+' 项':''):
+ const overviewReview=!gaps.length&&overview&&message===overview&&a.profitScope.pending.length;
+ if(overviewReview||gaps.length){
+  const {day,reasons}=gaps[0]||{};
+  const headline=overviewReview?overview:gaps.length===1?day.slice(5)+' 利润待核 · '+reasons[0]+(reasons.length>1?'，另有 '+(reasons.length-1)+' 项':''):
    gaps.length+' '+a.profitScope.unit+'尚未计入利润，'+(a.profitScope.reasons.length===1?'涉及'+a.profitScope.reasons[0][0]+'。':'下方已按原因归类。');
   $('info').innerHTML=`<div class="banner">${icon('alert')}<span>${esc(headline)}</span><button class="text" id="seeProfitGaps">查看原因${icon('right')}</button></div>`;
-  $('seeProfitGaps').onclick=()=>$('profitReview')?.scrollIntoView({block:'start'})
+  $('seeProfitGaps').onclick=()=>{
+   const review=$('profitReview');
+   if(review)review.scrollIntoView({block:'start'});
+   else go('profit','profits')
+  }
  }else{
   $('info').innerHTML=message?`<div class="banner${openPayments&&diff.verified?' balanced':''}">${icon(openPayments&&diff.verified?'check':'alert')}<span>${esc(message)}</span>${openPayments?"<button class='text' id='showPayments' aria-controls='paymentDetails' aria-expanded='false'>查看核验依据</button>":drill('查看详情','health')}</div>`:''
  }

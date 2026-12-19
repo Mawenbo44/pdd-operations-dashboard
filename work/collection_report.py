@@ -383,6 +383,13 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if refund_facts:
             result['disputedOrders']=disputed
             result['refundFacts']=facts
+            # A later claim can outlive every voucher of the same order in
+            # the rolling window. Keep only its proof, never repost old cash.
+            prior={sn for sn,rows in order_only.items() if sn not in disputed and rows
+                   and all(b['day']<lo for b in rows)}
+            if prior:
+                result['priorCouponClaims']={r['ref']:(r['sn'],r['day'],r['amount']) for r in cases
+                    if r['sn'] in prior and r['status']=='退款成功' and lo<=(r['day'] or '')<=hi}
     if on_evidence is not None:
         # Keep the raw inputs in this read transaction, out of report responses.
         on_evidence(db,mid,span[:-1],parts,carts,cases,links,accrued,facts,all_bills,shares,choices)

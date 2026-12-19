@@ -1153,6 +1153,50 @@ class DeskBrowser(unittest.TestCase):
             self.assertIsNone(self.page.evaluate('day=>profitView({day,profit:123}).profit',date))
         self.assertEqual(self.page.evaluate('day=>profitView({day,profit:0,profitConfirmed:true}).profit',day),0)
 
+    def test_home_profit_pending_breakdown_includes_core_holds_once_and_excludes_today(self):
+        p=self.page
+        today=dt.datetime.now(ledger.TZ).date()
+        days=[str(today-dt.timedelta(days=n)) for n in range(89,-1,-1)]
+        self.days=[]
+        for i,day in enumerate(days):
+            gaps=[]
+            stops=[]
+            if i<11:
+                gaps.append('账单与售后待核')
+                stops.append(dict(domain='refund',reason=gaps[-1]))
+            if 7<=i<16:
+                gaps.append('回收价值与额外成本待核')
+                stops.append(dict(domain='care',reason=gaps[-1]))
+            self.days.append(dict(day=day,gmv=300,income=300,detailOrders=1,cost=100,
+                profit=None if gaps else 200,profitConfirmed=not gaps and i<89,estimated=i==89,
+                audit='退款扣账待核' if i<11 else '核心核验通过',gaps=gaps,accounting=dict(stops=stops)))
+        query=f'shop={self.a}&from={days[0]}&to={days[-2]}'
+        for width in (360,1366):
+            p.set_viewport_size(dict(width=width,height=850))
+            self.open(query)
+            self.assertIn('16 天利润待核算，其中 11 天退款待核验，另 5 天退货收支待确认',p.locator('#info').inner_text())
+            self.assertIn('已计入 73/89 天',p.locator('[data-metric=profit]').first.inner_text())
+            p.locator('#seeProfitGaps').click()
+            self.assertEqual(p.locator('#profitReview .profit-gap').count(),16)
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
+        self.open(f'from={days[0]}&to={days[-1]}')
+        self.assertIn('32 条店铺日报的利润待核算',p.locator('#info').inner_text())
+        self.assertIn('今天尚未结账',p.locator('#profitReview').inner_text())
+        self.open(f'page=compare&from={days[0]}&to={days[-2]}')
+        self.assertIn('32 条店铺日报的利润待核算',p.locator('#info').inner_text())
+        p.locator('#seeProfitGaps').click()
+        p.locator('#profitReview').wait_for()
+        self.assertIn('未计入利润 · 32 条店铺日报',p.locator('#profitReview').inner_text())
+        self.days[0].update(audit='核心核验通过',gaps=['发货状态或全额扣回待核'],
+            accounting=dict(stops=[dict(domain='deal',reason='发货状态或全额扣回待核')]))
+        self.open(f'shop={self.a}&from={days[0]}&to={days[0]}')
+        self.assertIn('1 天利润待核算，涉及未发货退款',p.locator('#info').inner_text())
+        self.days[0].update(audit='退款 SKU 待核',gaps=[],profit=200,profitConfirmed=True,
+                            accounting=dict(stops=[]))
+        self.open(f'shop={self.a}&from={days[0]}&to={days[0]}')
+        self.assertIn('不影响已确认利润',p.locator('#info').inner_text())
+        self.assertNotIn('利润待核算',p.locator('#info').inner_text())
+
     def test_confirmed_profit_subtotal_excludes_estimates_and_unverified_days(self):
         p=self.page
         p.set_viewport_size({'width':390,'height':850})

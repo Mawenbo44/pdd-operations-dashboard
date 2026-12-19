@@ -180,7 +180,17 @@ def _after_sales(folder, mid, days, cases, links, accrued, stages, parts):
                 record['debited'] += principal
             else:
                 record['invalid'].add('refund')
-            if case['kind'] == '未发货退款' and len(parts.get(sn, ())) == 1:
+            if case['kind'] == '未发货退款' and not parts.get(sn):
+                # Recheck an archived reversal against its separate principal
+                # and voucher postings. No current cost is waived on this path.
+                fact = stages.get(ref, {})
+                if not (claims[sn] == 1 and fact.get('stage') == '未发货' and fact.get('extent') == '全额'
+                        and fact.get('priorUnshipped') is True and not fact.get('shippedAt') and not fact.get('receivedAt')
+                        and fact.get('priorDay') and case['opened'] and fact['priorDay'] <= case['opened'] <= day
+                        and fact.get('priorQty') == case['qty'] and _nonnegative(principal) and principal > 0
+                        and _nonnegative(coupon) and (principal, coupon) == (fact.get('buyerPaid'),fact.get('platformDiscount'))):
+                    record['invalid'].add('refund')
+            elif case['kind'] == '未发货退款' and len(parts.get(sn, ())) == 1:
                 line = parts[sn][0]
                 fact = stages.get(ref, {})
                 if (claims[sn] == 1 and fact.get('stage') == '未发货' and fact.get('extent') == '全额'

@@ -555,7 +555,7 @@ def enrich(cache,folder,mid,*,sales_db=None,_care_only=False):
                 delta=r['amount']-matched[r['ref']][0]
                 if delta:
                     out['included_coupons'].setdefault(sn,Counter())[r['day'],r['amount'],delta]+=1
-        from aftercare import policy,reviews,disputed_refs,prior_unshipped
+        from aftercare import policy,reviews,disputed_refs,prior_unshipped,prior_applications
         # Daily refund coverage is indexed by application date. A later
         # completion and a matched debit cannot repair a failed application
         # export. Older, individually rechecked claims can predate the window.
@@ -619,19 +619,22 @@ def enrich(cache,folder,mid,*,sales_db=None,_care_only=False):
             if row['sn'] in candidates:lines[row['sn']].append(row)
         blocked={sn for group in out['sale_conflicts'].values() for sn in group}
         blocked.update(out['pending_refund_orders'])
+        # Never substitute a prior export for a sale still present in the live cursor.
+        blocked.update((candidates & old['sales'].keys()) - lines.keys())
         if candidates and sales_db is not None:
             from incremental_profit import confirmed_principal,refund_records
             # An additional or conflicting cached claim also invalidates the
             # single full-refund premise of the cost exemption.
             blocked.update(candidates-confirmed_principal(out,refund_records(out,sales_db)))
         stages=refund_stages.classify(db,mid,[r for r in cases if r['sn'] in candidates],lines,matched,
-                                      conflicts=blocked,source_db=sales_db)
+                                      conflicts=blocked,source_db=sales_db,archive_before=start if sales_db is not None else None)
         care_cases=list(db.execute("select * from cases where mid=? and status in ('退款成功','确认完成补寄')",(mid,)))
         disputes=disputed_refs(db,mid,care_cases,cache=old,sales_db=sales_db)
         import return_rules
         care=policy(care_cases,
                     parts,matched,reviews(folder,mid),complete,closed_orders,closed_applications,
                     stages=stages,disputed=disputes,prior=prior_unshipped(db,sales_db,mid,start,cases,parts),
+                    prior_apps=prior_applications(db,sales_db,mid,start,cases,old),
                     **return_rules.defaults(folder,mid))
         out['care']=care
         if _care_only:

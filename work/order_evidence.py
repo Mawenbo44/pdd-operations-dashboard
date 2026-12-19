@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
+import json
 from itertools import chain
 from business_ledger import connect,record,dates,stamp
 from profit_store import cash
@@ -123,6 +124,19 @@ def case_row(mid,key,r,now):
     return (mid,key,sn,opened,closed,amount,r.get('goodsNumber'),str(r.get('goodsSpec') or '').strip(),
             r.get('afterSalesReasonDesc'),r.get('afterSalesTypeName'),status,r.get('returnCouponAmount'),
             r.get('orderAmount'),now)
+
+
+def original_case(mid, stored, payload):
+    """A retained application is usable only when the original reproduces every stored field."""
+    try:
+        item = json.loads(payload)
+        ref = stored['ref']
+        if (isinstance(item,dict) and str(item.get('id') or '').strip()==ref
+                and case_row(mid,ref,item,stored['checked'])==tuple(stored)):
+            return item
+    except (KeyError,TypeError,ValueError,OverflowError,OSError,RecursionError):
+        pass
+    return None
 
 
 def prepare_cases(mid, items, start, end):

@@ -164,6 +164,20 @@ class AftersaleViews(unittest.TestCase):
         self.tables['ordercoupons']['rows']*=2
         self.assertIsNone(self.order()[19])
 
+    def test_prior_voucher_proof_cannot_cross_orders_refunds_dates_or_amounts(self):
+        from copy import deepcopy
+        self.trade[9]=500
+        for r in self.returns:
+            r[5],r[7],r[14],r[17]=r[6],None,'同单退券待分配',0
+        for key,sn,day,value in [('other','order',CLOSED,300),('a','other',CLOSED,300),
+                                 ('a','order',SALE,300),('a','order',CLOSED,301)]:
+            row=model(self.trade)
+            proof={key:(sn,day,value),'b':('order',CLOSED,200)}
+            self.assertEqual(console.refund_views([row],deepcopy(self.tables),prior_coupons=proof),1)
+            self.assertIsNone(row['profit'])
+            self.assertFalse(row['available']['debits'])
+            self.assertIn('退券扣账待核',row['gaps'])
+
     def test_subsidy_and_experience_fee_have_independent_cash_directions(self):
         flows={CLOSED:dict(bill_ready=True,subsidy=230,experience_fee=90,other_gross=90)}
         row=dict(income=1500,orders=1,profit=940,cost=200,spend=0,fee=0,other=-140,refund=500,gaps=[])

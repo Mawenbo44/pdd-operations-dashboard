@@ -152,7 +152,34 @@ def prior_unshipped(db, sales, mid, start, cases, parts):
     return eligible
 
 
-def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=(),prior=(),
+def prior_applications(db, sales, mid, start, cases, cache):
+    """A single proven application predating the window cannot certify or repair an entire day."""
+    from business_ledger import observed_stamp, stamp
+    from order_evidence import original_case
+    from profit_store import has_table
+    older=[r for r in cases if r['kind']=='未发货退款' and r['opened'] and r['opened']<start<=r['day']]
+    if not older or sales is None or not all(has_table(sales,t) for t in ('p_ref','profit_source')):
+        return set()
+    recorded={x[0] for x in db.execute("select day from source_days where mid=? and source='refunds'",(mid,))}
+    eligible=set()
+    now=stamp()
+    for r in older:
+        ref=r['ref']
+        checked=observed_stamp(r['checked'])
+        if r['opened'] in recorded or not checked or checked[:10]<r['day'] or checked>now:
+            continue
+        current=cache.get('refunds',{}).get(ref)
+        if current and (current[0],current[2])!=(r['opened'],r['sn']):
+            continue
+        raw=sales.execute("""select p.data from profit_source p join p_ref b on p.shop=b.mid and p.id=b.ref
+             where p.shop=? and p.kind='refunds' and p.id=? and b.sn=? and b.status='退款成功'
+             and b.day=? and b.cents=?""",(mid,ref,r['sn'],r['day'],r['amount'])).fetchone()
+        if raw and original_case(mid,r,raw[0]):
+            eligible.add(ref)
+    return eligible
+
+
+def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,disputed=(),prior=(),prior_apps=(),
            zero_returns=False,zero_reships=False):
     """Do not infer returned stock or reshipment expenses from a refund amount."""
     by_order=defaultdict(list)
@@ -179,16 +206,25 @@ def policy(cases,parts,matched,decisions,complete,orders,refunds,*,stages=None,d
             line=by_order[sn][0] if len(by_order[sn])==1 else None
             stage=(stages or {}).get(ref,{})
             verified=stage.get('stage')=='未发货' and stage.get('extent')=='全额'
-            if (line and sn and verified and ref not in disputed
-                    and line['status']=='未发货，退款成功' and claims[sn]==1
+            # The archive proves a refund on an older sale. It must never
+            # create revenue, grant order-day coverage or waive a live cost.
+            archived=(not by_order[sn] and stage.get('priorUnshipped') is True and stage.get('priorDay') and r['opened']
+                      and stage['priorDay'] not in orders and stage['priorDay']<=r['opened']
+                      and stage.get('priorQty')==r['qty'] and stage.get('buyerPaid')==debit
+                      and stage.get('platformDiscount')==coupon
+                      and ('order_amount' not in r.keys() or r['order_amount'] in (None,debit)))
+            retained=(line and line['status']=='未发货，退款成功'
                     and ('mid' not in r.keys() or ('mid' in line.keys() and line['mid']==r['mid']))
-                    and (line['day'] in orders or sn in prior) and r['opened'] in refunds and day in complete
-                    and line['day']<=r['opened']<=day
+                    and (line['day'] in orders or sn in prior) and r['opened'] and line['day']<=r['opened']
+                    and type(line['qty']) is int and line['qty']==r['qty'])
+            if (sn and verified and ref not in disputed and claims[sn]==1
+                    and (r['opened'] in refunds or ref in prior_apps) and day in complete and r['opened']<=day
+                    and type(r['qty']) is int and r['qty']>0
                     and type(debit) is int and debit>0 and type(coupon) is int and coupon>=0
-                    and r['coupon'] in (None,0,coupon) and line['received']==debit+coupon
+                    and r['coupon'] in (None,0,coupon)
                     and (r['amount']==debit or (r['coupon']==coupon and r['amount']==debit+coupon))
-                    and type(line['qty']) is int and line['qty']>0 and line['qty']==r['qty']):
-                if line['day'] in orders:
+                    and (archived or (retained and line['received']==debit+coupon))):
+                if retained and line['day'] in orders:
                     exempt[sn]=[line['day'],line['received'],line['qty']]
                     message='未发货且已全额扣回，不计商品成本'
                 else:

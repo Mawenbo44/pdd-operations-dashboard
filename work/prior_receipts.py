@@ -94,7 +94,13 @@ def fulfilments(db,mid,first):
     for r in _archived(db,mid,first,'archive_fulfilment'):
         sn=r['sn']
         if sn not in specs or specs[sn]['day']!=r['day'] or not sound(r,first,now):continue
-        if sn in stored and (sn not in credits or any(credits[sn][k]!=r[k] for k in ('day','paid','platform','received'))):continue
+        if sn in stored:
+            credit=credits.get(sn)
+            if not credit or any(credit[k]!=r[k] for k in ('day','paid','platform','received')):continue
+            # A newer file may reflect receipt after shipment, but it cannot
+            # turn a dispatched order into a pre-shipment cancellation.
+            if ('未发货，退款成功' in (credit['status'],r['status']) and
+                    credit['status']!=r['status']):continue
         if not valid_times(r['day'],r['deal_at'],r['shipped'],r['confirmed_at'],r['status'],r['checked']):continue
         result[sn]=dict(spec=specs[sn]['spec'],qty=specs[sn]['qty'],checked=r['checked'],
                         buyer=r['paid'],platform=r['platform'],income=r['received'],status=r['status'],

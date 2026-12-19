@@ -40,7 +40,7 @@ def _when(value):
     return _When(start, start + step)
 
 
-def _completion(mid, case, payload):
+def _completion(mid, case, payload, *, prior_deal=None):
     day = _when(case['day'])
     if not day or str(day.start.date()) != case['day'] or (case['opened'] and case['opened'] > case['day']):
         raise ValueError
@@ -60,7 +60,7 @@ def _completion(mid, case, payload):
     closed = _when(raw.get('closeTime')) or day
     opened = _when(raw.get('createdAt'))
     if (closed.start.date() != day.start.date() or
-            opened and (opened.start >= closed.end or
+            opened and (opened.start >= closed.end or prior_deal and opened.end <= prior_deal.start or
                         case['opened'] and str(opened.start.date()) != case['opened'])):
         raise ValueError
     return closed
@@ -227,20 +227,29 @@ def _extent(events, paid):
         i = j
 
 
-def _prior(db, mid, groups, parts, payments, before):
+def _prior(db, mid, groups, parts, payments, before, source_db=None):
     """Use the historical export only when no current book contains the order."""
-    if not before or not any(r[1]=='mainshop' for r in db.execute('pragma database_list')):
+    source = source_db if source_db is not None else db
+    schema = 'main' if source_db is not None else 'mainshop'
+    if not before or not any(r[1]==schema for r in source.execute('pragma database_list')):
         return {}
     candidates = [sn for sn in groups if sn and not parts.get(sn) and sn not in payments]
-    if not candidates or not {'mid','sn'} <= {r[1] for r in db.execute('pragma mainshop.table_info(p_sale)')}:
+    if not candidates or not {'mid','sn'} <= {r[1] for r in source.execute(f'pragma {schema}.table_info(p_sale)')}:
         return {}
     import prior_receipts
     prior = prior_receipts.fulfilments(db, mid, str(before))
     if not prior:
         return {}
-    sql = 'select sn from mainshop.p_sale where mid=? and sn'
-    retained = {r[0] for r in _batches(db, sql, mid, candidates)}
-    return {sn: prior[sn] for sn in candidates if sn in prior and sn not in retained and all(
+    sql = f'select sn from {schema}.p_sale where mid=? and sn'
+    retained = {r[0] for r in _batches(source, sql, mid, candidates)}
+    # A broken full export or a partial payment row is never a missing
+    # historical order. Check the raw rows, including ones omitted in projection.
+    for table in ('parts','payment_terms','order_recheck','order_recheck_history'):
+        if {'mid','sn'} <= {r[1] for r in db.execute(f'pragma main.table_info({table})')}:
+            retained.update(r[0] for r in _batches(db,f'select sn from main.{table} where mid=? and sn',mid,candidates))
+    recorded = {r[0] for r in db.execute("select day from source_days where mid=? and source='orders'",(mid,))}
+    return {sn: prior[sn] for sn in candidates if sn in prior and sn not in retained
+            and prior[sn]['deal_at'][:10] not in recorded and all(
         c['spec']==prior[sn]['spec'] and type(c['qty']) is int and 0<c['qty']<=prior[sn]['qty']
         for c in groups[sn])}
 
@@ -259,7 +268,7 @@ def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None, arch
     if not groups:
         return {}
     payments, sources = _load(db, mid, groups, source_db)
-    prior = _prior(db, mid, groups, parts, payments, archive_before)
+    prior = _prior(db, mid, groups, parts, payments, archive_before, source_db)
     result = {}
     for sn, claims in groups.items():
         lines = [r for r in parts.get(sn, ()) if r['mid'] == mid and r['sn'] == sn]
@@ -277,7 +286,7 @@ def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None, arch
             if blocked:
                 continue
             try:
-                closed = _completion(mid, case, sources.get(ref))
+                closed = _completion(mid, case, sources.get(ref), prior_deal=order.deal if sn in prior else None)
                 if order.deal and closed.end <= order.deal.start:
                     raise ValueError
             except (ValueError, TypeError, OverflowError, OSError, RecursionError):
@@ -289,6 +298,12 @@ def classify(db, mid, cases, parts, links, *, conflicts=(), source_db=None, arch
             row['stage'], row['stageReason'] = _stage(order, case, closed)
             if sn in prior:
                 row['stageReason'] = '期前订单报表 · ' + row['stageReason']
+                row['priorDay'] = prior[sn]['deal_at'][:10]
+                row['priorQty'] = prior[sn]['qty']
+                # The event can predate a later shipment. Only a terminal,
+                # post-refund unshipped snapshot can clear the accounting hold.
+                row['priorUnshipped'] = bool(order.unshipped and order.unshipped >= closed.end
+                                             and not order.shipped and not order.received)
             events.append((closed, _principal(case, links.get(ref)), row))
         if len(events) == len(claims):
             _extent(events, order.paid)

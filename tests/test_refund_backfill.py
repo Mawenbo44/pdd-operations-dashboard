@@ -40,6 +40,7 @@ class CrossWindow(unittest.TestCase):
         with closing(ledger.connect(self.folder)) as db, db:
             order_evidence.init(db)
             ledger.record(db, 5, 'refunds', {str(self.closed): 0})
+        self.patcher('profit_collect.resolve_mall_id',return_value=5)
         self.post = self.patcher('collect_details.post')
         self.identity = self.patcher('collect_details.resolve_mall_id', return_value=5)
 
@@ -50,6 +51,183 @@ class CrossWindow(unittest.TestCase):
 
     def run_collect(self):
         return backfill.collect(self.folder, None, 5, self.first, self.last)
+
+    def collect_with_history(self):
+        shop=dict(mall_id=5,cdp_port=9001,name='新店铺')
+        return backfill.collect(self.folder,None,5,self.first,self.last,bound_shop=shop)
+
+    def batch_rows(self):
+        for n in range(1,14):self.bill(n)
+        before=self.first-dt.timedelta(days=2)
+        return [self.row(n,createdAt=midnight(before)) for n in range(1,14)]
+
+    def test_batch_only_certifies_target_debits_and_never_fills_application_days(self):
+        rows=self.batch_rows()
+        # Same amount in the same list but no charge in the shop.
+        rows.append(dict(rows[0],id='extra',orderSn=order(99)))
+        rows.append(dict(rows[0],id='closed',afterSalesTitle='退款关闭',closeTime=None))
+        with patch('profit_collect.post',return_value={'total':len(rows),'list':rows}) as pages:
+            result=self.collect_with_history()
+            self.assertEqual((result['matched'],result['cases'],result['remaining']),(13,13,0))
+            self.assertEqual(self.collect_with_history()['remaining'],0)
+            pages.assert_called_once()
+            req=pages.call_args.args[3]
+            self.assertEqual(req['endCreatedTime'],midnight(self.first)-1)
+            self.assertGreaterEqual(req['startCreatedTime'],midnight(self.first-dt.timedelta(days=14)))
+        self.post.assert_not_called()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual(db.execute('select count(*) from cases').fetchone()[0],13)
+            self.assertFalse(db.execute('select 1 from refund_rechecks').fetchone())
+            self.assertEqual(set(ledger.verified_days(db,5,'refunds')),{str(self.closed)})
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertEqual(db.execute("select count(*) from p_loaded").fetchone()[0],1)
+            self.assertFalse(db.execute("select 1 from profit_source where data like '%internal_field%'").fetchone())
+
+    def test_batch_merges_only_authenticated_other_window_claims_and_recovers_missing_cash_once(self):
+        rows=self.batch_rows()
+        prev=self.first-dt.timedelta(days=1)
+        # An unrelated new charge on the same order is not a reason to drop the first claim.
+        self.bill(1,bid='later',value=-80,day=self.last)
+        later=self.row(1,id='later',createdAt=midnight(self.last),closeTime=midnight(self.last),refundAmount=80)
+        with closing(ledger.connect(self.folder)) as db:
+            order_evidence.cases(db,5,{'later':later},self.last,self.last)
+        with closing(sqlite3.connect(self.main)) as db,db:
+            db.execute("insert into p_ref values(5,'later',?,'退款成功',?,80,'')",(order(1),str(self.last)))
+            db.execute("create table if not exists profit_source(shop,kind,id,data,primary key(shop,kind,id))")
+            db.execute("insert into profit_source values(5,'refunds','later',?)",(json.dumps(later),))
+        rows.append(dict(rows[0],id='early',closeTime=midnight(prev),refundAmount=150))
+        def cash(folder,cdp,mid,port,a,b):
+            self.assertEqual((folder,mid,port,a,b),(self.folder,5,9001,prev,prev))
+            self.bill(1,bid='early',value=-150,day=prev)
+        with patch('profit_collect.post',return_value={'total':len(rows),'list':rows}),\
+             patch('business_ledger.collect_cash',side_effect=cash) as pull:
+            result=self.collect_with_history()
+            self.assertEqual((result['matched'],result['cases'],result['remaining']),(13,14,0))
+            self.assertEqual(self.collect_with_history()['remaining'],0)
+            pull.assert_called_once()
+        self.post.assert_not_called()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual([tuple(r) for r in db.execute('select day,amount from cases where sn=? order by day',
+                (order(1),))],[(str(prev),150),(str(self.closed),300),(str(self.last),80)])
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertEqual(db.execute("select data from profit_source where id='later'").fetchone()[0],json.dumps(later))
+
+    def _replay_prior_debit(self, *, intraday=False, voucher=False):
+        prev=self.first-dt.timedelta(days=1)
+        self.bill()
+        self.result(self.row(),self.row(id='early',closeTime=midnight(prev),refundAmount=150))
+        if voucher:
+            self.bill(bid='separate',value=-150,coupon=True)
+        if intraday:
+            self.bill(bid='early',value=-150,day=prev)
+            with closing(ledger.connect(self.folder)) as db,db:
+                ledger.record(db,5,'bills',{str(prev):1},observed_at=str(prev)+'T22:00:00+08:00')
+        def read(port,mid,start,end,*,detail):
+            self.assertEqual((port,mid,start,end),(9001,5,prev,prev))
+            detail['early']={}
+            return {'early':[str(prev),order(1),-150,'退款','退款','']}
+        with patch('incremental_collect.read_bills',side_effect=read) as pull:
+            self.assertEqual(self.collect_with_history(),dict(requested=1,matched=1,cases=2,remaining=0))
+            self.assertEqual(self.collect_with_history()['remaining'],0)
+            pull.assert_called_once()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertGreater(ledger.verified_days(db,5,'bills')[str(prev)][:10],str(prev))
+            self.assertEqual(db.execute("select sum(amount) from bills where kind='退款'").fetchone()[0],-450)
+            self.assertEqual(db.execute("select sum(amount) from cases").fetchone()[0],450)
+
+    def test_prior_intraday_statement_requires_closed_reread_even_if_total_matches(self):
+        self._replay_prior_debit(intraday=True)
+
+    def test_separate_voucher_cannot_mask_a_missing_earlier_principal_of_equal_value(self):
+        self._replay_prior_debit(voucher=True)
+
+    def test_prior_coupon_is_rechecked_separately_when_both_principals_already_arrived(self):
+        prev=self.first-dt.timedelta(days=1)
+        self.bill()
+        self.bill(bid='earlier',value=-150)
+        self.result(self.row(),self.row(id='early',closeTime=midnight(prev),refundAmount=150,returnCouponAmount=50))
+        def read(port,mid,start,end,*,detail):
+            self.assertEqual((start,end),(prev,prev))
+            detail['v']={}
+            return {'v':[str(prev),order(1),-50,'优惠券结算','退款退优惠券','']}
+        with patch('incremental_collect.read_bills',side_effect=read) as pull:
+            self.assertEqual(self.collect_with_history()['matched'],1)
+            pull.assert_called_once()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertEqual(tuple(db.execute("select amount,coupon from cases where ref='early'").fetchone()),(150,50))
+
+    def test_reopen_does_not_certify_a_partial_statement_or_overwrite_prior_cash(self):
+        prev=self.first-dt.timedelta(days=1)
+        self.bill()
+        self.bill(bid='early',value=-150,day=prev)
+        self.result(self.row(),self.row(id='early',closeTime=midnight(prev),refundAmount=150))
+        with closing(ledger.connect(self.folder)) as db,db:
+            ledger.record(db,5,'bills',{str(prev):1},observed_at=str(prev)+'T22:00:00+08:00')
+        with patch('incremental_collect.read_bills',return_value={}) as pull:
+            with self.assertRaisesRegex(ValueError,'账单少于历史核验笔数'):
+                self.collect_with_history()
+            self.assertEqual(self.collect_with_history()['remaining'],1)
+            pull.assert_called_once()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertNotIn(str(prev),ledger.verified_days(db,5,'bills'))
+            self.assertEqual(db.execute("select amount from bills where bid='early'").fetchone()[0],-150)
+            self.assertFalse(db.execute("select 1 from cases").fetchone())
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertFalse(db.execute("select 1 from p_ref").fetchone())
+
+    def test_bad_prior_pages_or_wrong_shop_do_not_certify_any_claim(self):
+        rows=self.batch_rows()
+        with patch('profit_collect.post',return_value={'total':14,'list':rows+[dict(rows[0],id='x',mallId=8)]}):
+            with self.assertRaises(ValueError):self.collect_with_history()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertFalse(db.execute('select 1 from cases').fetchone())
+        self.post.assert_not_called()
+
+    def test_empty_batch_and_individual_budget_are_both_bounded_across_retries(self):
+        self.batch_rows()
+        self.result()
+        with patch('profit_collect.post',return_value={'total':0,'list':[]}) as pages:
+            self.assertEqual(self.collect_with_history()['remaining'],13)
+            self.assertEqual(self.collect_with_history()['remaining'],13)
+            pages.assert_called_once()
+        self.assertEqual(self.post.call_count,12)
+
+    def test_current_sales_never_trigger_history_or_duplicate_an_order_day(self):
+        self.batch_rows()
+        self.result()
+        with closing(ledger.connect(self.folder)) as db,db:
+            db.executemany("insert into parts(mid,sn,line,day) values(5,?,1,?)",
+                           ((order(n),str(self.first)) for n in range(1,14)))
+        with patch('profit_collect.post') as pages:
+            self.assertEqual(self.collect_with_history()['requested'],12)
+            pages.assert_not_called()
+
+    def test_batch_rejects_a_missing_page_or_application_outside_requested_window(self):
+        rows=self.batch_rows()
+        with patch('profit_collect.post',side_effect=[dict(total=14,list=rows),dict(total=14,list=[])]) as pages:
+            with self.assertRaisesRegex(ValueError,'分页不完整'):self.collect_with_history()
+            self.assertEqual(pages.call_count,2)
+        with closing(ledger.connect(self.folder)) as db,db:
+            self.assertFalse(db.execute('select 1 from cases').fetchone())
+            db.execute("update source_state set stamp=? where source='refund_batch_request'",
+                       (str(self.last)+'T12:00:00+08:00',))
+        rows[-1]['createdAt']=midnight(self.first)
+        with patch('profit_collect.post',return_value=dict(total=13,list=rows)):
+            with self.assertRaisesRegex(ValueError,'申请日超出范围'):self.collect_with_history()
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertFalse(db.execute('select 1 from cases').fetchone())
+        self.post.assert_not_called()
+
+    def test_neither_future_nor_naive_cash_observation_is_an_authority(self):
+        self.bill()
+        for stamp in (str(self.last)+'T05:00:00','2999-05-05T05:00:00+08:00'):
+            with closing(ledger.connect(self.folder)) as db,db:
+                db.execute("update source_days set stamp=? where mid=5 and source='bills'",(stamp,))
+            self.assertEqual(backfill._save(self.folder,5,order(1),[self.row()]),0)
+        with closing(ledger.connect(self.folder,True)) as db:
+            self.assertFalse(db.execute('select 1 from cases').fetchone())
+        with closing(sqlite3.connect(self.main)) as db:
+            self.assertFalse(db.execute('select 1 from p_ref').fetchone())
 
     def bill(self, n=1, mid=5, *, bid=None, value=-300, day=None, coupon=False, shipping=False):
         posted = day or self.posted

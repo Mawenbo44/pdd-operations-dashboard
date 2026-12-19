@@ -103,7 +103,7 @@ def run(*, discounts_only=False, repair=False, daily=False):
             ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last,closed_only=daily)),
             ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,yesterday)),
             *recovery,
-            ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,yesterday)),
+            ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,yesterday,bound_shop=shop)),
             *balances,
             ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,yesterday if daily else last)),
             ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True,gaps_only=daily)),

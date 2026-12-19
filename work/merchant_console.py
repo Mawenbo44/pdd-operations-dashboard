@@ -391,7 +391,7 @@ def refund_table(table,offsets,snapshot):
     return dict(table,snapshot=snapshot,fields=[*table['fields'],'应收冲减¥'],rows=rows)
 
 
-def refund_views(days,tables,*,offsets=None):
+def refund_views(days,tables,*,offsets=None,prior_coupons=None):
     """Match by completion day. Count claims and distinct orders independently."""
     claims=defaultdict(list)
     coupons=order_coupons(tables)
@@ -399,7 +399,11 @@ def refund_views(days,tables,*,offsets=None):
     for entries in coupons.values():
         for entry in entries:posted[entry[0]]+=entry[2]
     def unallocated(case):
-        return case[2] in coupons and case[7] is None and '同单退券待分配' in (case[14] or '')
+        if case[7] is not None or '同单退券待分配' not in (case[14] or ''):return False
+        if case[2] in coupons:return True
+        return (type(case[5]) is int and type(case[6]) is int and case[5]==case[6]>0
+                and type(case[17]) is int and case[17]==0
+                and (prior_coupons or {}).get(case[1])==(case[2],case[16],case[6]))
     tables['returns']['fields'].extend(['售后金额减本金¥','差额说明'])
     for case in tables['returns']['rows']:
         delta=note=None
@@ -560,7 +564,7 @@ def build(folder,mid,label):
     disputed.update(sn for group in data['incremental'].get('saleConflicts',{}).values() for sn in group)
     disputed.update(report['disputedOrders'])
     offsets=confirmed_offsets(days,inc,tables['returns']['rows'],disputed)
-    missing_refunds=refund_views(days,tables,offsets=offsets)
+    missing_refunds=refund_views(days,tables,offsets=offsets,prior_coupons=report.get('priorCouponClaims'))
     tables['adproducts']=ad_tables(folder,mid,report,days,today=report['last'])
     ad_split={day['day']:[day.get('marketingSpend'),day.get('settlementCoupons')] for day in days}
     tables['ads']['fields'].extend(['总营销花费¥','其中结算券花费¥'])

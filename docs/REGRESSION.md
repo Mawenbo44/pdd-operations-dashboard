@@ -8,6 +8,8 @@
 | --- | --- | --- | --- |
 | 1 | C7、SY1 | 重登失败且已绑定的店铺纳入备份，恢复时主账身份唯一，旧完整包不被失败备份替代 | [同步与恢复](SYNC_RECOVERY.md)、`test_sync_recovery.py` |
 | 1 | C10、W6 | 异店行与分页在裁剪前拒绝，失效单店筛选不能扩为全店同步 | `test_ledger_import.py`、`test_refund_backfill.py`、`test_desk_regression.py` |
+| 2 | C1、C2、C11、C15 | 期初扣款积压、期前申请和多次扣款按同单核实，归档不能替代受损的本期订单。利润与基础核验重叠的日期只计一次 | [跨期退款](REFUND_BACKFILL.md)、`test_refund_backfill.py`、`test_archived_fulfilment.py`、`test_desk_regression.py` |
+| 2 | C1、C2 | 同单退券早于窗口，后续退款仍有核验依据。窗口内不重扣，原流水失效、售后或金额不符时拦截 | `test_refund_evidence.py`、`test_aftersale_views.py` |
 | 2 | C1、C2、C11、C15 | 售后校验、主账、证据、覆盖及历史回查保持一致，退券、金额或日期冲突留下依据，异常写入可以回滚重试 | [报表导入](LEDGER_IMPORT.md)、`test_ledger_import.py` |
 | 2 | C4、C9、C12、C13、C14 | 成交与付款分日核实。同单多行保留明细，无法分摊时暂停确认，正常日独立导入。历史冲突不能被缺字段文件消除 | `test_ledger_import.py`、`test_sync_recovery.py`、`test_order_windows.py` |
 | 2 | C3、C5、C6、C8、R3 | 付款证据阻止推断零支付，数值型 Excel 整数有效，单店超时与单品延迟不阻塞其余对象，任务结尾有状态 | `test_sync_recovery.py` |

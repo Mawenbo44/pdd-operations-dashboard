@@ -108,10 +108,11 @@ def _save(folder, mid, sn, items):
         new_refs=success.keys()-(confirmed.keys() & history)
         if not new_refs:
             return 0
-        closed = {day for day, in db.execute("""
-            select day from evidence.source_days s where s.mid=? and s.source='bills'
-            and s.status='complete' and substr(s.stamp,1,10)>s.day
-            and s.n=(select count(*) from evidence.bills b where b.mid=s.mid and b.day=s.day)""", (mid,))}
+        closed = {day for day,at in db.execute("""
+            select day,stamp from evidence.source_days s where s.mid=? and s.source='bills'
+            and s.status='complete'
+            and s.n=(select count(*) from evidence.bills b where b.mid=s.mid and b.day=s.day)""", (mid,))
+                  if (seen:=ledger.observed_stamp(at)) and day<seen[:10] and seen<=stamp}
         bills = list(db.execute("select * from evidence.bills where mid=? and sn=?", (mid, sn)))
         db.executemany("insert or replace into evidence.cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", additions)
         saved = list(db.execute("""select * from evidence.cases where mid=? and sn=?
@@ -205,7 +206,7 @@ def _follow(folder,mid,sn,expected,rows,cache):
     return len(items) if finished else 0
 
 
-def collect(folder, cdp, mid, first, last):
+def collect(folder, cdp, mid, first, last, *, bound_shop=None):
     """Run after the normal application-date list and bank statements, under the shop lock."""
     today = dt.datetime.now(ledger.TZ).date()
     # Normal runs pass today-89. An explicit retry after midnight may include
@@ -215,6 +216,8 @@ def collect(folder, cdp, mid, first, last):
     result = dict(requested=0, matched=0, cases=0, remaining=0)
     if first > last:
         return result
+    if bound_shop is not None and (int(bound_shop['mall_id'])!=mid or not bound_shop.get('cdp_port')):
+        raise ValueError('跨期售后绑定店铺不符')
     with closing(ledger.connect(folder)) as db:
         init(db)
         from incremental_profit import read_cache
@@ -226,6 +229,24 @@ def collect(folder, cdp, mid, first, last):
             if shop(origin)!=mid or any(has_table(origin,t) for t in ('cases','source_days','import_conflicts')):
                 raise ValueError('跨期售后店铺不符')
             older=_older_applications(origin,mid,today,cache)
+        def save(sn,rows):
+            n=_save(folder,mid,sn,rows)
+            if not n and bound_shop is not None:
+                from refund_batch import recover_cash
+                if recover_cash(folder,db,cdp,bound_shop,mid,first,today,sn,rows):
+                    n=_save(folder,mid,sn,rows)
+            return n
+        if bound_shop is not None and len(pending)>MAX_ORDERS:
+            from refund_batch import prior_groups
+            groups=prior_groups(folder,db,cdp,bound_shop,mid,
+                                {sn:d for sn,d in pending.items() if sn not in older},first,today,MAX_ORDERS)
+            for sn,rows in groups.items():
+                saved=save(sn,rows)
+                if saved:
+                    result['cases']+=saved
+                    result['matched']+=1
+            if groups:
+                pending=candidates(db,mid,first,last)
         result['remaining'] = len(pending.keys() | older.keys())
         if not result['remaining']:
             return result
@@ -242,7 +263,7 @@ def collect(folder, cdp, mid, first, last):
                            (mid, sn, ledger.stamp()))
             result['requested'] += 1
             rows = _lookup(cdp, mid, sn)
-            saved = (_save(folder,mid,sn,rows) if sn in pending
+            saved = (save(sn,rows) if sn in pending
                      else _follow(folder,mid,sn,older[sn],rows,cache))
             result['cases'] += saved
             if saved:

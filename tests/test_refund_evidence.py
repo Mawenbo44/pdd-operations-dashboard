@@ -15,6 +15,7 @@ import order_evidence
 import receivable_check
 import traffic
 import collection_report
+import merchant_console
 from refund_links import reconcile,order_vouchers,verified_order_ids
 
 
@@ -208,6 +209,39 @@ class DailyEvidence(unittest.TestCase):
         self.assertEqual(self.tables['pending']['rows'][0][10],700)
         self.assertIsNone(self.build(300,2)[11])
         self.assertFalse(self.available['debits'])
+
+    def test_window_keeps_proof_but_does_not_repost_an_earlier_order_coupon(self):
+        prior=str(dt.date.fromisoformat(self.day)-dt.timedelta(days=86))
+        self.build(220,1)
+        with self.db:
+            self.db.execute('update parts set day=? where mid=1',(prior,))
+            self.db.executemany("""insert into cases(mid,ref,sn,opened,day,amount,qty,spec,status,coupon)
+                values(1,?,'a',?,?,?,1,'蓝','退款成功',0)""",
+                [('first',prior,prior,110),('next',self.day,self.day,220)])
+            self.db.executemany("insert into bills values(1,?,?,'a',?,?,?,'','{}')",[
+                ('b1',prior,-110,'退款','退款'),('b2',self.day,-220,'退款','退款'),
+                ('v',prior,-55,'优惠券结算','退款退优惠券')])
+            ledger.record(self.db,1,'orders',{prior:1,self.day:0})
+            ledger.record(self.db,1,'refunds',{prior:1,self.day:1})
+            ledger.record(self.db,1,'bills',{prior:2,self.day:1})
+        def view():
+            report=collection_report.report(self.root,1,'test',refund_facts=True)
+            self.assertLess(prior,report['first'])
+            tables=report['tables']
+            self.assertEqual(tables['ordercoupons']['rows'],[])
+            self.assertEqual([r[1] for r in tables['returns']['rows']],['next'])
+            self.assertEqual([r[8] for r in tables['cash']['rows']],['b2'])
+            row=dict(day=self.day,profit=780,beforeCost=780,refund=220,detailRefundOrders=1,
+                     refundPending=0,debited=220,available=report['availability'][self.day],gaps=[])
+            missing=merchant_console.refund_views([row],tables,prior_coupons=report.get('priorCouponClaims'))
+            return row,missing
+        row,missing=view()
+        self.assertEqual((missing,row['profit'],row['orderCouponCash'],row['unallocatedCouponCases'],
+                          row['refundCoupon'],row['gaps']),(0,780,0,1,None,[]))
+        with self.db:
+            self.db.execute("delete from source_days where source='bills' and day=?",(prior,))
+        row,missing=view()
+        self.assertEqual((missing,row['unallocatedCouponCases'],row['available']['debits']),(1,0,False))
 
     def test_order_only_voucher_keeps_case_amounts_and_daily_totals_separate(self):
         with self.db:
