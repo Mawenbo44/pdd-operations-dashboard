@@ -26,6 +26,8 @@
 
 浏览器在加载汇总、切回前台和定时复查时检查版本。版本变化时保持店铺和日期，重载空闲的总览，防止旧脚本处理新摘要。正在填写内容或处于成本、商品编辑等页面时提示保存后加载新版。同一浏览记录一分钟内最多自动重载一次，避免缓存异常引起反复刷新。
 
+`/accounts/data` 的已就绪店铺可带 `reportVersion`，与同店 `summary.snapshot` 采用相同算法，反映账本和业务日变化，支持没有新同步任务的成本修订。该值不能用于授权。经营分析接口 `/desk/v1/decisions` 的每家店包含 `snapshot` 和 `home`。后者的 `version=1`、`current` 和 `prior` 分别指定格式、本期及相邻等长上期的发布资格。网页总览只采用与当前摘要同版本、覆盖全部选店且两期完整的建议。旧版响应没有发布信息时不能放行首页。
+
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /`、`GET /desk`、`GET /accounts` | 工作台 HTML |
@@ -51,6 +53,7 @@
 | GET 后缀 | 用途与结构 |
 | --- | --- |
 | `/desk/summary` | `label`、`first`、`today`、`days`、`coverage`、`stamps`、`warnings`、`sync`、`signals` 等。日期范围从响应读取。`snapshot` 是同店数据版本的非空字符串，仅作相等比较 |
+| `/desk/summary` 的 `home` | `version=1`。`ready` 列可用于经营总览的已结日期，`blocked` 按日期列处理类别与领域，如 `collect.refund`、`owner.cost`。两组互斥且覆盖全部已结日。只有选定的全部日期和店铺明确通过，且没有正在写入的任务，才生成新首页。详细核算结果见 `days` |
 | `/desk/summary` 的 `inspection` | 当前店铺从 `first` 到 `through` 的已结日检查。`expected` 等于 `verified`、`beforeCost`、`incomplete`、`replayConflicts` 四类天数之和。今天不计入。`missing` 按来源列缺口天数，`causes` 按处理类别列受影响天数，两组均可重叠，不可相加 |
 | `days[].accounting.replay` | `verified` 逐项相符，`beforeCost` 仅核到扣商品成本前，`incomplete` 依据未齐，`conflict` 复算不符，`open` 当日未结。与 `profitConfirmed` 配合判断，旧响应缺此字段不能直接推定通过。已结日未确认时，工作台摘要统一返回 `profit=null`，今日暂估仍单列。经营日报 CSV 末尾追加「明细复算」，不移动旧列 |
 | `/desk/summary` 的 `productTraffic` | `goods` 为已有流量行的实物商品数，包含当前已下架的实物。`adjustments` 为单列的补差价链接数。`unpublished` 为当前已下架且经核实昨日未披露的商品数。`published` 为披露访客及浏览量的行数。`waiting` 表示商品流量有待复查项。未披露的指标保留空值 |

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'work'))
 import account_manager
+import home_check
 import merchant_console as desk
 import operations_status
 
@@ -68,6 +69,78 @@ class SummaryPreparation(unittest.TestCase):
         self.assertIsNone(desk.cached_summary(self.one[0],1,'其他'))
         self.assertEqual(desk.fetch(*self.one,'private'),{})
         self.assertEqual(self.build.call_count,3)
+
+    def prepared_report(self,folder,mid,label):
+        info,tables,data=self.build_book(folder,mid,label)
+        day=info['days'][0]['day']
+        info['first']=day
+        info['inspection']['through']=day
+        missing=(folder/'aftercare.db').is_file()
+        info['home']=dict(version=1,ready=[] if missing else [day],
+                          blocked={day:['collect.refund','owner.care']} if missing else {})
+        return info,tables,data
+
+    def test_scoped_operator_check_never_outputs_private_fields_or_mixes_stores(self):
+        self.build.side_effect=self.prepared_report
+        key=self.one[0].name
+        (self.one[0]/'aftercare.db').touch()
+        for workspace,shop in [('',''),('primary',''),('primary','../'),('primary',self.two[0].name),
+                               ('b'*32,None),('other',None)]:
+            with self.assertRaises(ValueError):home_check.screen(self.base,workspace,shop)
+        self.assertEqual(self.build.call_count,0)
+        seen={p:p.stat().st_mtime_ns for p in self.base.rglob('*')}
+        item,=home_check.screen(self.base,'primary')
+        self.assertEqual(item,dict(ref=home_check.reference('primary',key),status='blocked',ready=0,
+            blocked=1,reasons={'collect.refund':1,'owner.care':1},login=False,first='2026-06-01',
+            through='2026-06-01',dates={'2026-06-01':['collect.refund','owner.care']}))
+        self.assertNotIn(key,repr(item))
+        self.assertNotIn('测试',repr(item))
+        self.assertEqual(self.build.call_count,1)
+        self.assertEqual(self.build.call_args.args,self.one)
+        self.assertEqual(seen,{p:p.stat().st_mtime_ns for p in self.base.rglob('*')})
+        self.assertEqual(home_check.screen(self.base,'a'*32)[0]['status'],'ready')
+
+    def test_screen_disallows_unstable_books_and_binding_changes(self):
+        folder=self.one[0]
+        def read():
+            return home_check.screen(self.base,'primary',folder.name)[0]
+        (folder/'sync-status.json').write_text('{"busy":true}')
+        self.assertEqual(read()['status'],'updating')
+        (folder/'sync-status.json').write_text('{}')
+        (folder/'collection.db-wal').symlink_to(self.two[0]/'collection.db')
+        self.assertEqual(read()['status'],'unavailable')
+        (folder/'collection.db-wal').unlink()
+        self.assertEqual(self.build.call_count,0)
+        def revised(*args):
+            info=self.prepared_report(*args)[0]
+            (folder/'incremental-v1.json').write_text('{}')
+            return info
+        with patch.object(desk,'fetch',side_effect=lambda *args:revised(*args[:3])):
+            self.assertEqual(read(),dict(ref=home_check.reference('primary',folder.name),status='updating'))
+        def revoked(*args):
+            info=self.prepared_report(*args[:3])[0]
+            with self.db:self.db.execute("update accounts set workspace='unavailable' where mall=1")
+            return info
+        with patch.object(desk,'fetch',side_effect=revoked),self.assertRaises(ValueError):
+            read()
+
+    def test_preload_emits_once_on_change_and_recovers_without_a_sync_run(self):
+        self.build.side_effect=self.prepared_report
+        folder=self.one[0]
+        (folder/'aftercare.db').touch()
+        with self.assertLogs(level='INFO') as logs:
+            self.run_scan()
+            self.clock.return_value+=desk.STABLE_SECONDS+1
+            self.run_scan()
+            (folder/'aftercare.db').unlink()
+            self.run_scan()
+        self.assertEqual(len(logs.output),2)
+        self.assertIn('1 天未发布',logs.output[0])
+        self.assertIn('collect.refund',logs.output[0])
+        self.assertIn('全部通过',logs.output[1])
+        self.assertNotIn(folder.name,repr(logs.output))
+        self.assertNotIn('测试',repr(logs.output))
+        self.assertEqual(desk.report_version(*self.one),desk.cached_summary(*self.one)['snapshot'])
 
     def test_cached_profit_requires_positive_confirmation_or_explicit_open_estimate(self):
         day,today='2026-06-01','2026-06-02'

@@ -298,8 +298,14 @@ void main() {
       await tap(find.byTooltip('选择店铺和日期'));
       await tap(find.text('全选'));
       await tap(find.text('查看 3 家店铺'));
-      expect(find.textContaining('退款日报尚未发布'), findsOneWidget);
+      expect(find.text('经营报表准备中'), findsOneWidget);
+      expect(find.textContaining('退款日报尚未发布'), findsNothing);
+      expect(find.textContaining('待核'), findsNothing);
       expect(find.text('¥8,426.50'), findsNothing);
+      await tap(find.text('查看报表进度'));
+      expect(find.textContaining('退款日报尚未发布'), findsOneWidget);
+      Navigator.of(t.element(find.text('报表进度'))).pop();
+      await t.pumpAndSettle();
       await tap(find.text('问答'));
       expect(find.text('演示示例'), findsNothing);
       await tap(find.byTooltip('退出演示'));

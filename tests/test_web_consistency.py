@@ -303,8 +303,7 @@ class DeskConsistency(unittest.TestCase):
         def overview(route):
             shop=urlsplit(route.request.url).path.split('/')[2]
             calls.append(shop)
-            route.fulfill(json=dict(days=[dict(self.row,gmv=301 if shop==self.a else 702)],
-                                    sync={},signals=[],unposted={}))
+            route.fulfill(json=regression.released_summary([dict(self.row,gmv=301 if shop==self.a else 702)]))
         p.route('**/desk/summary',overview)
         self.site.open('shop='+self.a)
         p.evaluate('checkUpdates()')
@@ -321,6 +320,7 @@ class DeskConsistency(unittest.TestCase):
     def test_early_shop_navigation_retains_scope_while_another_shop_is_waiting(self):
         p=self.p
         queue=[]
+        p.route('**/shop/'+self.a+'/desk/summary',lambda r:r.fulfill(json=regression.released_summary([self.row])))
         p.route('**/shop/'+self.b+'/desk/summary',lambda r:queue.append(r))
         with p.expect_request('**/shop/'+self.b+'/desk/summary'):
             p.goto('http://offline.invalid/desk',wait_until='domcontentloaded')
@@ -333,15 +333,190 @@ class DeskConsistency(unittest.TestCase):
         card=p.locator('[data-metric=profit]')
         self.assertIn('¥5.00',card.inner_text())
         self.assertEqual(p.evaluate('state.ids'),[self.a])
-        queue.pop().fulfill(json=dict(days=[dict(self.row,profit=9000)],sync={},signals=[],unposted={}))
+        queue.pop().fulfill(json=regression.released_summary([dict(self.row,profit=9000)]))
         p.wait_for_function('byShop.size===2')
         self.assertIn('¥5.00',card.inner_text())
         p.go_back()
         self.assertIn('¥95.00',card.inner_text())
 
+    def test_latest_common_day_is_dated_and_explicit_ranges_never_fall_back(self):
+        p,site=self.p,self.site
+        dates=[str(self.today-dt.timedelta(days=n)) for n in range(7,0,-1)]
+        rows=[dict(self.row,day=d,gmv=100+i,profit=i) for i,d in enumerate(dates)]
+        def report(route):
+            failed=dates[-1] if self.a in route.request.url else dates[-2]
+            route.fulfill(json=regression.released_summary(rows,blocked={failed:['collect.refund']}))
+        p.route('**/desk/summary',report)
+        for width in (320,390,430,1366):
+            p.set_viewport_size(dict(width=width,height=852))
+            site.open()
+            self.assertEqual(p.evaluate('[state.lo,state.hi]'),[dates[-3]]*2)
+            self.assertEqual(p.locator('#dateBtn').inner_text().strip(),dates[-3])
+            self.assertIn(dates[-3]+' 完整报表',p.locator('#info').inner_text())
+            self.assertIn('¥0.08',p.locator('[data-metric=profit]').inner_text())
+            self.assertFalse(p.locator('.store-columns').count())
+            self.assertNotRegex(p.locator('body').inner_text(),'待核|待补|小计')
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
+            site.open(f'from={dates[-3]}&to={dates[-1]}')
+            if width<=430:
+                self.assertTrue(p.locator('#shortcuts button').evaluate_all(
+                    'buttons=>buttons.every(b=>b.clientWidth>=50 && b.scrollWidth<=b.clientWidth)'))
+            self.assertEqual(p.evaluate('[state.lo,state.hi]'),[dates[-3],dates[-1]])
+            self.assertFalse(p.locator('#download,.orbit-hero,.dc-box').count())
+            self.assertNotIn('¥',p.locator('#view').inner_text())
+            p.locator('#lastComplete').click()
+            p.locator('.orbit-hero').wait_for()
+            self.assertEqual(p.evaluate('[state.lo,state.hi]'),[dates[-5],dates[-3]])
+            self.assertIn('¥0.18',p.locator('[data-metric=profit]').inner_text())
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
+
+    def test_home_cost_change_reviews_without_sync_and_viewers_cannot_edit(self):
+        p,site=self.p,self.site
+        site.rows[0].update(reportVersion='before')
+        calls=[]
+        def route(r):
+            changed=site.rows[0]['reportVersion']=='after'
+            calls.append(changed)
+            r.fulfill(json=regression.released_summary([self.row],
+                blocked={} if changed else {self.day:['owner.cost']}))
+        p.route('**/desk/summary',route)
+        site.role='viewer'
+        site.open('shop='+self.a)
+        self.assertFalse(p.locator('#enterCosts, #download, [data-metric]').count())
+        site.role='owner'
+        site.open('shop='+self.a)
+        self.assertTrue(p.locator('#enterCosts').is_visible())
+        self.assertNotRegex(p.locator('#view').inner_text(),'¥|待核|核对')
+        site.rows[0]['reportVersion']='after'
+        p.evaluate('checkUpdates()')
+        self.assertIn('¥5.00',p.locator('[data-metric=profit]').inner_text())
+        self.assertEqual(calls,[False,False,True])
+        self.assertEqual(p.locator('#chart .plot-day').count(),1)
+        self.assertFalse(p.locator('.store-columns,.dc-box').count())
+        self.assertNotRegex(p.locator('#view').inner_text(),'待补|待核')
+
+    def test_sync_holds_only_a_visible_complete_report_and_retires_it_on_conflict(self):
+        p,site=self.p,self.site
+        site.rows[0].update(syncBusy=False,mall='111')
+        current=regression.released_summary([self.row])
+        p.route('**/desk/summary',lambda r:r.fulfill(json=current))
+        site.open('shop='+self.a)
+        site.rows[0].update(syncBusy=True)
+        p.evaluate('checkUpdates()')
+        self.assertIn('上次生成的完整报表',p.locator('#syncNotice').inner_text())
+        self.assertIn('¥5.00',p.locator('[data-metric=profit]').inner_text())
+        current['home'].update(ready=[],blocked={self.day:['conflict.profit']})
+        site.rows[0].update(syncBusy=False)
+        p.evaluate('checkUpdates()')
+        self.assertEqual(p.locator('[data-metric], #syncNotice, .orbit-shop, #download').count(),0)
+        self.assertNotIn('¥5.00',p.locator('#view').inner_text())
+        current['home'].update(ready=[self.day],blocked={})
+        current['days'][0]['profit']=-123
+        p.locator('#refreshReport').click()
+        self.assertIn('−¥1.23',p.locator('[data-metric=profit]').inner_text())
+        self.assertNotIn('¥5.00',p.locator('#view').inner_text())
+        site.rows[0].update(syncBusy=True)
+        site.open('shop='+self.a)
+        self.assertFalse(p.locator('[data-metric], #syncNotice, #download').count())
+
+    def test_home_fails_closed_on_missing_seal_duplicate_day_estimates_and_unsafe_totals(self):
+        p,site=self.p,self.site
+        current=regression.released_summary([self.row])
+        p.route('**/desk/summary',lambda r:r.fulfill(json=current))
+        for payload in [dict(home=None),dict(snapshot=''),dict(sync=dict(busy=True)),
+                        dict(days=[self.row]*2),dict(today='2020-01-10'),
+                        dict(home=dict(version=1,ready=[self.day],blocked={self.day:['owner.cost']})),
+                        dict(days=[dict(current['days'][0],profit=2**52)]),
+                        dict(days=[dict(current['days'][0],estimated=True)]),
+                        dict(days=[dict(current['days'][0],accounting=dict(state='verified',replay='conflict'))])]:
+            current=regression.released_summary([self.row])
+            current.update(payload)
+            site.open()
+            self.assertFalse(p.locator('[data-metric],.dc-box,.store-columns,#download').count())
+            self.assertNotRegex(p.locator('#view').inner_text(),'待核|待补|¥')
+
+    def test_home_advice_needs_the_same_complete_shops_dates_and_ledger_as_the_hero(self):
+        p,site=self.p,self.site
+        dates=[str(self.today-dt.timedelta(days=n)) for n in range(14,0,-1)]
+        info=regression.released_summary([dict(self.row,day=d) for d in dates])
+        p.route('**/desk/summary',lambda r:r.fulfill(json=info))
+        seal=dict(version=1,current=True,prior=True)
+        card=dict(id=2,status='增长',name='支付变化',sample='近七天',fact='完整经营建议',action='查看交易')
+        first=dict(id=self.a,label='店铺a',snapshot='test',first=dates[7],last=dates[-1],
+                   priorFirst=dates[0],priorLast=dates[6],home=seal,cards=[card,
+                   dict(card,id=12,status='待核',fact='成本待补齐'),
+                   dict(card,id=17,status='关注',fact='内部检查结果')])
+        second=dict(first,id=self.b,label='店铺b',cards=[])
+        response=dict(version=1,shops=[first,second],missing=[],comparison=dict(id=1,status='稳定'))
+        p.route('**/desk/v1/decisions?*',lambda r:r.fulfill(json=response))
+        site.open()
+        self.assertIn('完整经营建议',p.locator('.dc-pick').inner_text())
+        self.assertNotRegex(p.locator('body').inner_text(),'待核|待补|内部检查')
+        def redraw():
+            p.evaluate("""async()=>{
+                cache.clear();
+                document.querySelectorAll('.dc-box').forEach(el=>el.remove());
+                await DecisionDesk.mount(seq);
+            }""")
+        for changed in (None,dict(snapshot='older'),dict(home=None),dict(home=dict(seal,current=False)),
+                        dict(home=dict(seal,prior=False)),dict(first=dates[8]),dict(priorLast=dates[5])):
+            with self.subTest(changed=changed):
+                response['shops']=[first] if changed is None else [first,dict(second,**changed)]
+                redraw()
+                self.assertEqual(p.locator('.dc-box').count(),0)
+                self.assertIn('¥10.00',p.locator('[data-metric=profit]').inner_text())
+        response['shops']=[first,second]
+        redraw()
+        self.assertIn('完整经营建议',p.locator('.dc-pick').inner_text())
+
+    def test_every_subset_and_date_range_checks_all_selected_shops_and_only_those_shops(self):
+        p,site=self.p,self.site
+        dates=[str(self.today-dt.timedelta(days=n)) for n in range(30,0,-1)]
+        gaps=[[],[3,16,28],[2,15,29],[0,1,3,14,28,29]]
+        site.rows.extend(dict(id=k*32,label='示例'+k,status='ready') for k in 'cd')
+        books={}
+        for i,shop in enumerate(site.rows):
+            rows=[dict(self.row,day=d,profit=i-1) for d in dates]
+            books[shop['id']]=regression.released_summary(rows,blocked={dates[j]:['collect.refund'] for j in gaps[i]})
+        p.route('**/desk/summary',lambda r:r.fulfill(json=books[urlsplit(r.request.url).path.split('/')[2]]))
+        site.open()
+        checks=p.evaluate("""([dates,gaps])=>{
+          let tested=0;
+          for(let mask=1;mask<16;mask++){
+            const selected=gaps.map((_,i)=>i).filter(i=>mask&(1<<i));
+            const shops=selected.map(i=>state.shops[i]);
+            const bad=new Set(selected.flatMap(i=>gaps[i]));
+            for(let a=0;a<dates.length;a++)for(let b=a;b<dates.length;b++){
+              const ready=![...bad].some(n=>a<=n&&n<=b);
+              if(homeReady(dates[a],dates[b],shops)!==ready)return {mask,a,b};
+              const profit=(b-a+1)*selected.reduce((v,i)=>v+i-1,0);
+              if(ready&&summary(shops,dates[a],dates[b]).profit!==profit)return {mask,a,b,profit};
+              tested++;
+            }
+          }
+          return tested;
+        }""",[dates,gaps])
+        self.assertEqual(checks,15*465)
+
+    def test_expired_date_bookmark_cannot_be_relabelled_as_yesterday(self):
+        p,site=self.p,self.site
+        current=regression.released_summary([self.row])
+        p.route('**/desk/summary',lambda r:r.fulfill(json=current))
+        expired=str(self.today-dt.timedelta(days=90))
+        for start in (expired,str(self.today),'2026-02-30','',self.day+'&from='+self.day):
+            site.open(f'shop={self.a}&from={start}&to={self.day}')
+            self.assertFalse(p.locator('[data-metric],.dc-box,#download').count())
+            self.assertIn('重新选择日期',p.locator('#view').inner_text())
+            self.assertEqual(p.locator('#shortcuts .active').count(),0)
+            self.assertTrue(p.locator('#askOpen').is_disabled())
+        p.locator('[data-span="昨天"]').click()
+        self.assertIn('¥5.00',p.locator('[data-metric=profit]').inner_text())
+        self.assertNotIn('缺失数据',p.locator('#range').inner_text())
+
     def test_highlighted_profit_is_readable_and_drills_into_the_same_shop(self):
         p=self.p
         self.site.days=[dict(self.row,gmv=892312390,profit=-123456789)]
+        p.route('**/desk/summary',lambda r:r.fulfill(json=regression.released_summary(self.site.days)))
         self.site.open('shop='+self.a)
         card=p.locator('.orbit-copy [data-metric=profit]')
         self.assertIn('−¥1,234,567.89',card.inner_text())

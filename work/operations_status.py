@@ -27,13 +27,32 @@ def guard_closed_profit(row,today):
     row.update(profit=None,beforeCost=None,profitConfirmed=False,profitPendingReason='、'.join(row['gaps']))
 
 
-def inspect_period(days, first, today):
-    """Read back every date, including days with no orders. Causes can overlap."""
+def _calendar(days,first,today):
     from business_ledger import dates
     end = dt.date.fromisoformat(today)
     expected = dates(dt.date.fromisoformat(first), end)
-    if sorted(d['day'] for d in days) != expected:
+    if not expected or sorted(d['day'] for d in days) != expected:
         raise ValueError('巡检日期缺失或重复，暂停展示该店汇总')
+    return expected
+
+
+def home_release(days,first,today):
+    """Explicitly release closed days, even on first import and after a cost-only change."""
+    from reconciliation_rules import home_issues
+    expected=_calendar(days,first,today)
+    index={row['day']:row for row in days}
+    ready,blocked=[],{}
+    for day in expected[:-1]:
+        issues=home_issues(index[day])
+        if issues:blocked[day]=issues
+        else:ready.append(day)
+    return dict(version=1,ready=ready,blocked=blocked)
+
+
+def inspect_period(days, first, today):
+    """Read back every date, including days with no orders. Causes can overlap."""
+    expected=_calendar(days,first,today)
+    end=dt.date.fromisoformat(today)
     causes = dict.fromkeys(('collect','platform','owner','conflict'),0)
     missing = dict.fromkeys(('trade','orders','refunds','debits','bills','ads','traffic'),0)
     counts = dict.fromkeys(('verified','beforeCost','incomplete','conflict'),0)

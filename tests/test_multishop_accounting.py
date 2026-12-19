@@ -102,6 +102,48 @@ class NewStores(unittest.TestCase):
                  order_days=dates,bill_days=dates,refund_days=dates,sales=sales,bills={},refunds={}))
         return root,target
 
+    def test_first_import_cost_commit_releases_complete_days_without_recollecting(self):
+        import traffic,cost_book,sqlite3
+        root,expected=self.populate(1,n=12)
+        first,last=min(expected),max(expected)
+        def report():
+            return merchant_console.fetch(root,1,'合成店铺','summary')
+        # Profit can be certified while the traffic used on the overview is still absent.
+        original=report()
+        self.assertEqual(original['inspection']['verified'],30)
+        self.assertFalse(original['home']['ready'])
+        self.assertEqual(original['home']['blocked'][first],['collect.traffic'])
+        with closing(sqlite3.connect(root/'pdd.db')) as db,db:
+            db.execute("delete from p_cost where mid=1 and sku='a'")
+        with closing(ledger.connect(root)) as db:
+            traffic.init(db)
+            with db:
+                db.executemany("insert into traffic values(1,?,'',100,130,null,?)",
+                               [(day,ledger.stamp()) for day in expected])
+                ledger.record(db,1,'traffic',dict.fromkeys(expected,1))
+        missing=report()
+        self.assertIn('owner.cost',missing['home']['blocked'][first])
+        self.assertTrue(0<len(missing['home']['ready'])<len(expected))
+        book=cost_book.handle(root,1)
+        change=dict(op='set',action='preview',revision=book['revision'],
+                    rows=[dict(sku='a',day=first,price='0.80')])
+        preview=cost_book.handle(root,1,change)
+        self.assertEqual(report()['home'],missing['home'])
+        cost_book.handle(root,1,dict(change,action='commit',ticket=preview['ticket']))
+        restored=report()
+        self.assertEqual(restored['home']['ready'],sorted(expected))
+        self.assertNotEqual(restored['snapshot'],missing['snapshot'])
+        self.assertEqual(restored['sync'],missing['sync'])
+        for row in restored['days']:
+            if row['day'] not in expected:continue
+            e=expected[row['day']]
+            self.assertEqual(row['profit'],e['income']-e['cost']-e['spend']-e['fee'])
+        decisions=merchant_console.fetch(root,1,'合成店铺','decisions',window=(first,last))
+        self.assertEqual(decisions['snapshot'],restored['snapshot'])
+        self.assertEqual(decisions['home'],dict(version=1,current=True,prior=False))
+        self.assertEqual(decisions['totals']['current']['profit'],
+                         sum(row['profit'] for row in restored['days'] if row['day'] in expected))
+
     def test_six_first_syncs_same_names_independent_expected_profit(self):
         for mid in range(1,7):
             with self.subTest(mid=mid):

@@ -264,15 +264,17 @@ window.DecisionDesk=(()=>{
  async function mount(ticket){
   const page=state.page,main=page==='decisions',home=page==='home';
   if(!main&&!home&&!sections[page])return;
+  const hi=page==='costs'?shift(today(),-1):state.hi;
+  const lo=(home&&hi===state.lo&&hi===shift(today(),-1)||page==='costs')?shift(hi,-6):state.lo;
+  if(home&&!homeReady(shift(lo,-days(lo,hi).length),hi))return;
   const el=document.createElement('section');
   el.className='panel dc-box'+(main?' dc-center':home?'':' dc-inline');
-  el.innerHTML='<span class="dc-tip">正在核对经营指标…</span>';
+  if(home)el.hidden=true;
+  else el.innerHTML='<span class="dc-tip">正在核对经营指标…</span>';
   const v=$('view'),anchor=v.querySelector(':scope > :is(.kpis,.orbit-hero)');
   if(main)v.replaceChildren(el);
   else if(anchor)anchor.after(el);
   else v.prepend(el);
-  const hi=page==='costs'?shift(today(),-1):state.hi;
-  const lo=(home&&hi===state.lo&&hi===shift(today(),-1)||page==='costs')?shift(hi,-6):state.lo;
   const q=new URLSearchParams({from:lo,to:hi});
   for(const s of chosen())q.append('shop',s.id);
   const path='/desk/v1/decisions?'+q;
@@ -281,13 +283,22 @@ window.DecisionDesk=(()=>{
    const data=await cache.get(path);
    if(ticket!==seq||!el.isConnected)return;
    if(data.missing.length)cache.delete(path);
+   if(home&&(data.version!==1||data.missing.length||data.shops.length!==chosen().length||
+     chosen().some(s=>!data.shops.some(d=>d.id===s.id&&d.snapshot===byShop.get(s.id)?.snapshot&&
+       d.first===lo&&d.last===hi&&d.priorFirst===shift(lo,-days(lo,hi).length)&&d.priorLast===shift(lo,-1)&&
+       d.home?.version===1&&d.home.current===true&&d.home.prior===true)))){
+    cache.delete(path);el.remove();return
+   }
    const cards=[{...data.comparison,label:'所选店铺'},...data.shops.flatMap(s=>
     [...s.cards,...(s.insights||[])].map(c=>({...c,shop:s.id,label:s.label,stamp:s.stamp,
       canPlan:!!s.book&&state.role!=='viewer'&&c.status!=='样本不足'&&c.priority!==100})))].sort(rank);
-   const show=main||home?cards:cards.filter(c=>sections[page].includes(c.id));
+   const show=home?cards.filter(c=>c.id!==17&&['增长','关注','稳定'].includes(c.status)&&
+    ![c.fact,c.action,c.sample,c.evidence].some(t=>/待核|待补|缺成本/.test(t))):main?cards:cards.filter(c=>sections[page].includes(c.id));
+   if(home&&!priority(show).length){el.remove();return}
    if(main)center(el,data,show);
    else {
     el.innerHTML=compact(show,lo,hi,home);
+    el.hidden=false;
     if(!home&&show.length>1)el.insertAdjacentHTML('beforeend',`<details class="dc-more"><summary>本页全部判断（${show.length}）</summary>${byScene(show).map(g=>groupHtml(g,show)).join('')}</details>`)
    }
    if(data.missing.length)el.insertAdjacentHTML('afterbegin',`<div class="dc-warning">${esc(data.missing.map(x=>x.label).join('、'))} 未读取，以下仅展示可用店铺，未做全店合计。</div>`);
@@ -296,6 +307,7 @@ window.DecisionDesk=(()=>{
    record(el,data,show)
   }catch(e){
    if(ticket!==seq)return;
+   if(home){el.remove();return}
    el.innerHTML='<div class="dc-warning">经营分析暂不可用，原始报表仍可单独查看。<button class="text">重试</button></div>';
    el.querySelector('button').onclick=()=>load()
   }

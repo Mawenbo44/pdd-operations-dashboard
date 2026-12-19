@@ -137,12 +137,11 @@ window.OrbitScene = (() => {
   function storeColumns(shop, index) {
     const dates = days(shift(state.hi,-6),state.hi);
     const values = dates.map(d => byShop.get(shop.id)?.map.get(d)?.gmv);
-    const known = values.filter(ok);
-    if(!known.length) return '';
-    const low = Math.min(0,...known), high = Math.max(0,...known);
+    if(!values.every(ok)) return '';
+    const low = Math.min(0,...values), high = Math.max(0,...values);
     const scale = 38/(high-low || 1), baseline = 41+low*scale;
     const id = 'storeFill'+index;
-    const labels = dates.map((day,i)=>day+' '+(ok(values[i])?money(values[i]):'待补齐'));
+    const labels = dates.map((day,i)=>day+' '+money(values[i]));
     const columns = values.map((value,i)=>{
       // Keep each date in its own slot. Only a confirmed zero gets a baseline tick.
       if(!ok(value))return '';
@@ -160,23 +159,25 @@ window.OrbitScene = (() => {
   }
   function ranking() {
     const previous = shift(state.lo,-period().length);
+    const comparable=homeReady(previous,shift(state.lo,-1));
+    const trend=homeReady(shift(state.hi,-6),state.hi);
     const list = chosen().map(shop => ({
       shop, value:summary([shop]).gmv,
-      prior:summary([shop],previous,shift(state.lo,-1)).gmv
+      prior:comparable?summary([shop],previous,shift(state.lo,-1)).gmv:null
     }));
     const complete = list.every(s=>ok(s.value));
     if(complete)list.sort((a,b)=>b.value-a.value);
     const html = list.map(({shop,value,prior},i)=>{
       const delta = state.hi<today() && ok(value) && prior>0 ? (value-prior)/prior : null;
       const change = ok(delta) ? (delta>0?'+':'')+fmt(delta,'percent') :
-         !ok(value)?'支付数据待补齐':state.hi>=today()?'当日未结':prior===0?'上期为零':'上期待补齐';
+         prior===0?'上期为零':'';
       return `<button type="button" class="orbit-shop ${delta<0?'decline':''}" data-focus="${esc(shop.id)}" title="${esc(shop.label)} · ${list.length===1?'查看交易日报':'只看这家店'}">
         <span class="store-name"><i>${esc(Array.from(shop.label||'店')[0])}</i><span>${esc(shop.label)}</span>${icon('right')}</span>
-        <span class="store-total"><span><b>${money(value)}</b><small>${change}</small></span>${storeColumns(shop,i)}</span>
+        <span class="store-total"><span><b>${money(value)}</b><small>${change}</small></span>${trend?storeColumns(shop,i):''}</span>
       </button>`;
     }).join('');
     const more = list.length>1?'<button id="nextShops" type="button" title="下一组店铺" aria-label="下一组店铺">'+icon('right')+'</button>':'';
-    return `<section class="orbit-dock"><div class="dock-header"><h2>${complete&&list.length>1?'店铺支付排名':'店铺支付金额'}</h2><small>较上期 · 近 7 天走势</small>
+    return `<section class="orbit-dock"><div class="dock-header"><h2>${complete&&list.length>1?'店铺支付排名':'店铺支付金额'}</h2><small>${[comparable?'较上期':'',trend?'近 7 天走势':''].filter(Boolean).join(' · ')}</small>
        <span class="spacer"></span>${list.length===1?'<button id="scopePicker">切换店铺</button>':''}${more}</div>
        <div class="orbit-shops">${html}</div></section>`;
   }

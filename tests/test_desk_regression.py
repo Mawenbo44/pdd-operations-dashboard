@@ -27,6 +27,28 @@ import profit_store
 import test_reconciliation_guards as guards
 
 
+def released_summary(rows,*,blocked=None):
+    """Synthetic response from a completed server certification for browser tests."""
+    blocked=blocked or {}
+    today=str(dt.datetime.now(ledger.TZ).date())
+    ready=[]
+    data=[]
+    for r in rows:
+        day=r['day']
+        if day in blocked or day>=today:
+            data.append(r)
+            continue
+        ready.append(day)
+        row=dict(cash=0,cashback=0,uv=4,pv=9,buyers=1,success=0,fee=0,other=0,cost=0,refund=0,
+                 detailOrders=1,reportedOrders=1,spend=0,profitConfirmed=True,audit='核心核验通过',gaps=[])
+        row.update(r)
+        row['accounting']=dict({'paymentBasis':'direct','state':'verified','replay':'verified','stops':[]},
+                               **r.get('accounting',{}))
+        data.append(row)
+    return dict(today=today,days=data,sync={},signals=[],unposted={},coverage={},snapshot='test',
+                home=dict(version=1,ready=ready,blocked=blocked))
+
+
 class DeskLedger(unittest.TestCase):
     def quick(self):
         tmp=tempfile.TemporaryDirectory()
@@ -709,7 +731,7 @@ class DeskBrowser(unittest.TestCase):
                           uv=20, pv=50, reportedOrders=3, cash=0, profit=v, profitConfirmed=i!=4)
                      for i, (day, v) in enumerate(zip(dates, (200, -100, 0, None, 999)))]
         self.days[1]['income'] = None
-        self.open(f'page=home&shop={self.a}&from={dates[0]}&to={dates[-1]}')
+        self.open(f'page=sales&shop={self.a}&from={dates[0]}&to={dates[-1]}')
         slots, tip = p.locator('#chart .plot-day'), p.locator('#tip')
         self.assertEqual(p.locator('#trend').input_value(), 'gmv,success')
         p.select_option('#trend', 'income,spend')
@@ -943,7 +965,7 @@ class DeskBrowser(unittest.TestCase):
         r=[day,'r1','order-1','blue',1,340,300,40,None,'退款','退款成功','包装破损',2,None,None,day,day]
         self.items=dict(snapshot='test',items=dict(rows=[]),catalog=dict(rows=[]),
                         returns=dict(rows=[r,[day,'r2',*r[2:5],300,300,0,*r[8:]]]))
-        self.open('shop='+self.a)
+        self.open('page=profit&shop='+self.a)
         p.locator('#profitReview').get_by_text('查看成本').click()
         p.wait_for_url('**tab=costGaps**')
         self.assertIn('shop='+self.a,p.url)
@@ -1039,6 +1061,7 @@ class DeskBrowser(unittest.TestCase):
                     paidOrders=2,reportedOrders=2,amountDelta=13,orderDelta=0,paidAmount=240,reportedAmount=227,
                     receiptDelta=0,reason='买家回款与平台券入账均相符'))
         query=f'shop={self.a}&from={scope[0]}&to={scope[-1]}'
+        p.route('**/desk/summary',lambda route:route.fulfill(json=released_summary(self.days)))
         for width in (390,1366):
             p.set_viewport_size({'width':width,'height':850})
             self.open(query)
@@ -1050,6 +1073,8 @@ class DeskBrowser(unittest.TestCase):
         # Corrupt one piece of evidence without changing the other three days.
         self.days[24]['payment']['settledReceipts']['coupon']-=1
         self.open(query)
+        self.assertFalse(p.locator('#view [data-metric]').count())
+        self.open(query+'&page=sales')
         info=p.locator('#info').inner_text()
         self.assertIn('1 天的日报和订单金额不同',info)
         self.assertIn('明细高出 ¥0.13',info)
@@ -1059,7 +1084,7 @@ class DeskBrowser(unittest.TestCase):
         now=dt.datetime.now(ledger.TZ).date()
         dates=[str(now-dt.timedelta(days=n)) for n in (5,4,3)]
         self.days=[dict(day=d,orderSource='交易日报',gaps=['缺订单报表']) for d in dates]
-        query=f'page=home&from={dates[0]}&to={dates[-1]}'
+        query=f'page=sales&from={dates[0]}&to={dates[-1]}'
         info=self.page.locator('#info')
         self.open(query+'&shop='+self.a)
         self.assertIn(f'{dates[0]} 至 {dates[-1]} 共 3 天',info.inner_text())
@@ -1112,7 +1137,7 @@ class DeskBrowser(unittest.TestCase):
             dict(day=days[2],detailOrders=4,income=1400,cost=None,spend=100,refund=0,fee=0,other=0,
                  profit=None,profitConfirmed=False,gaps=['SKU 成本或件数待核'],missingCostOrders=4)]
         p=self.page
-        url=f'shop={self.a}&from={days[0]}&to={days[-1]}'
+        url=f'page=profit&shop={self.a}&from={days[0]}&to={days[-1]}'
         for width in (1366,390):
             p.set_viewport_size({'width':width,'height':850})
             self.open(url)
@@ -1137,7 +1162,7 @@ class DeskBrowser(unittest.TestCase):
         self.assertEqual(card.locator('strong').inner_text(),'¥4.00')
         self.assertNotIn('净收支',review.inner_text())
         self.assertNotIn('待补成本',card.inner_text())
-        self.open(f'shop={self.a}&from={days[0]}&to={days[1]}')
+        self.open(f'page=profit&shop={self.a}&from={days[0]}&to={days[1]}')
         self.assertIn('−¥4.00',card.inner_text())
         self.assertNotIn('待补成本',card.inner_text())
 
@@ -1153,7 +1178,7 @@ class DeskBrowser(unittest.TestCase):
             self.assertIsNone(self.page.evaluate('day=>profitView({day,profit:123}).profit',date))
         self.assertEqual(self.page.evaluate('day=>profitView({day,profit:0,profitConfirmed:true}).profit',day),0)
 
-    def test_home_profit_pending_breakdown_includes_core_holds_once_and_excludes_today(self):
+    def test_home_withholds_partial_totals_and_profit_keeps_overlapping_reasons(self):
         p=self.page
         today=dt.datetime.now(ledger.TZ).date()
         days=[str(today-dt.timedelta(days=n)) for n in range(89,-1,-1)]
@@ -1171,16 +1196,25 @@ class DeskBrowser(unittest.TestCase):
                 profit=None if gaps else 200,profitConfirmed=not gaps and i<89,estimated=i==89,
                 audit='退款扣账待核' if i<11 else '核心核验通过',gaps=gaps,accounting=dict(stops=stops)))
         query=f'shop={self.a}&from={days[0]}&to={days[-2]}'
+        blocked={day:['collect.refund'] if i<11 else ['owner.care'] for i,day in enumerate(days[:16])}
+        p.route('**/desk/summary',lambda route:route.fulfill(json=released_summary(self.days,blocked=blocked)))
         for width in (360,1366):
             p.set_viewport_size(dict(width=width,height=850))
             self.open(query)
+            self.assertIn('经营报表准备中',p.locator('#view').inner_text())
+            self.assertNotRegex(p.locator('body').inner_text(),'待核|待补齐|已确认利润小计|¥|查看差额')
+            self.assertEqual(p.locator('#view [data-metric],#profitReview,#download,.dc-box,.orbit-hero').count(),0)
+            self.assertEqual(p.evaluate('[state.lo,state.hi]'),[days[0],days[-2]])
+            self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
+            self.open(query+'&page=compare')
             self.assertIn('16 天利润待核算，其中 11 天退款待核验，另 5 天退货收支待确认',p.locator('#info').inner_text())
             self.assertIn('已计入 73/89 天',p.locator('[data-metric=profit]').first.inner_text())
             p.locator('#seeProfitGaps').click()
             self.assertEqual(p.locator('#profitReview .profit-gap').count(),16)
             self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
-        self.open(f'from={days[0]}&to={days[-1]}')
+        self.open(f'page=compare&from={days[0]}&to={days[-1]}')
         self.assertIn('32 条店铺日报的利润待核算',p.locator('#info').inner_text())
+        p.locator('#seeProfitGaps').click()
         self.assertIn('今天尚未结账',p.locator('#profitReview').inner_text())
         self.open(f'page=compare&from={days[0]}&to={days[-2]}')
         self.assertIn('32 条店铺日报的利润待核算',p.locator('#info').inner_text())
@@ -1189,11 +1223,11 @@ class DeskBrowser(unittest.TestCase):
         self.assertIn('未计入利润 · 32 条店铺日报',p.locator('#profitReview').inner_text())
         self.days[0].update(audit='核心核验通过',gaps=['发货状态或全额扣回待核'],
             accounting=dict(stops=[dict(domain='deal',reason='发货状态或全额扣回待核')]))
-        self.open(f'shop={self.a}&from={days[0]}&to={days[0]}')
+        self.open(f'page=compare&shop={self.a}&from={days[0]}&to={days[0]}')
         self.assertIn('1 天利润待核算，涉及未发货退款',p.locator('#info').inner_text())
         self.days[0].update(audit='退款 SKU 待核',gaps=[],profit=200,profitConfirmed=True,
                             accounting=dict(stops=[]))
-        self.open(f'shop={self.a}&from={days[0]}&to={days[0]}')
+        self.open(f'page=compare&shop={self.a}&from={days[0]}&to={days[0]}')
         self.assertIn('不影响已确认利润',p.locator('#info').inner_text())
         self.assertNotIn('利润待核算',p.locator('#info').inner_text())
 
@@ -1285,8 +1319,11 @@ class DeskBrowser(unittest.TestCase):
         self.days=[dict(day=today,profit=123,profitConfirmed=False,gaps=[],estimated=True),
                    dict(day=yesterday,profit=500,profitConfirmed=False,profitPendingReason='推广待核',gaps=[])]
         self.open('shop='+self.a)
-        self.assertIn('待核算',p.locator('#body').inner_text())
-        p.locator('[data-metric="profit"]').click()
+        self.assertFalse(p.locator('#body,[data-metric]').count())
+        p.locator('#shortcuts [data-span="今天"]').click()
+        p.get_by_text('今天的交易还在进行中',exact=True).wait_for()
+        self.assertNotRegex(p.locator('#view').inner_text(),'待核|预估|¥')
+        self.open('page=profit&shop='+self.a)
         p.get_by_text('推广待核',exact=True).first.wait_for()
         self.assertNotIn('¥5.00',p.locator('#body').inner_text())
         p.locator('#shortcuts [data-span="今天"]').click()

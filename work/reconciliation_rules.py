@@ -122,6 +122,40 @@ def _check(row):
     return None
 
 
+def home_issues(row):
+    """Return only bounded reason codes. A verified profit alone is not a complete overview."""
+    audit=row.get('accounting') or {}
+    available=row.get('available') or {}
+    problems={s['kind']+'.'+s['domain'] for s in audit.get('stops',())
+              if s.get('kind') in _KINDS and s.get('domain') in _DOMAINS}
+    sources={'trade':'payment','orders':'deal','paymentProof':'payment','dealEvidence':'deal',
+             'refunds':'refund','debits':'refund','bills':'cash','ads':'ads','traffic':'traffic'}
+    for source,domain in sources.items():
+        if available.get(source) is not True and not any(p.endswith('.'+domain) for p in problems):
+            problems.add('collect.'+domain)
+    if audit.get('replay')=='conflict':problems.add('conflict.profit')
+    if problems:return sorted(problems)
+    if (audit.get('state')!='verified' or audit.get('replay')!='verified' or audit.get('stops')!=[]
+            or audit.get('paymentBasis') not in ('direct','discount','settlement')
+            or row.get('profitConfirmed') is not True or row.get('gaps')!=[] or _coverage(row)
+            or type(row.get('missingCostOrders')) is not int or row['missingCostOrders']!=0
+            or row.get('profitPendingReason')):
+        return ['conflict.profit']
+    if row.get('audit')!='核心核验通过':return ['conflict.source']
+    payment=row.get('payment') or {}
+    if audit['paymentBasis']!=_payment_basis(payment):return ['conflict.payment']
+    for domain,keys in [('payment',('gmv','orders','reportedOrders','buyers')),
+                        ('deal',('detailOrders',)),('traffic',('uv','pv')),
+                        ('refund',('success','reportedRefundOrders','detailRefundOrders'))]:
+        if any(type(row.get(k)) is not int or row[k]<0 for k in keys):return ['conflict.'+domain]
+    if (row['success']!=row.get('reportedRefund') or row['reportedRefundOrders']!=row['detailRefundOrders']):
+        return ['conflict.refund']
+    if any(type(row.get(k)) is not int for k in ('cash','cashback','other')):return ['conflict.cash']
+    if type(row.get('profit')) is not int:return ['conflict.profit']
+    failure=_check(row)
+    return ['conflict.'+failure[0]] if failure else []
+
+
 def _reference(row,stops):
     """Display just the substantiated facts of a blocked day. Never estimate a missing leg."""
     def money(fen):
@@ -203,6 +237,10 @@ def _stops(row,reason):
     return [dict(domain=d,kind=k,reason='。'.join(v)) for (d,k),v in grouped.items()]
 
 
+def _payment_basis(payment):
+    return 'settlement' if payment.get('settlementVerified') else 'discount' if payment.get('marketingDiscount') else 'direct'
+
+
 def certify(row,today):
     """Seal the display, decision and export views on the same immutable inputs."""
     reason=profit_pending_reason(row,today)
@@ -228,7 +266,7 @@ def certify(row,today):
             and not row.get('incomeEstimated') and row.get('orders')==row.get('reportedOrders')
             and all(type(row.get(k)) is int for k in ('gmv','reportedOrders','detailOrders','income'))
             and _paid(row,p)):
-        basis='settlement' if p.get('settlementVerified') else 'discount' if p.get('marketingDiscount') else 'direct'
+        basis=_payment_basis(p)
     elif reason is None and not a.get('paymentProof'):
         basis='legacy'
     state='verified' if reason is None else 'open' if row['day']>=today else 'blocked'

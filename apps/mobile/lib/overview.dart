@@ -15,11 +15,47 @@ class Overview extends StatelessWidget {
       required this.onAll,
       required this.onRefresh});
 
-  String shopTime(ShopReport shop) => beijingTime(shop.stamp) ?? '时点待核';
-
   @override
   Widget build(BuildContext context) {
-    final picks = report.priorities;
+    if (!report.homeReady) {
+      return RefreshIndicator(
+          onRefresh: onRefresh,
+          child: ListView(
+              padding: const EdgeInsets.all(18),
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                Container(
+                    decoration: panel,
+                    padding: const EdgeInsets.all(20),
+                    child: Column(children: [
+                      const Icon(Icons.date_range, size: 36),
+                      const SizedBox(height: 12),
+                      Text('经营报表准备中', style: type(19, weight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      Text('${report.scope.range} · 所选店铺的数据完整后，这里会显示经营结果。',
+                          style: type(14, color: muted)),
+                      TextButton(onPressed: onRefresh, child: const Text('刷新报表')),
+                      if (report.missing.isNotEmpty)
+                        TextButton(
+                            onPressed: () => showModalBottomSheet<void>(
+                                context: context,
+                                builder: (_) => SafeArea(
+                                    child: ListView(
+                                        shrinkWrap: true,
+                                        padding: const EdgeInsets.all(20),
+                                        children: [
+                                      Text('报表进度', style: type(18, weight: FontWeight.bold)),
+                                      for (final gap in report.missing)
+                                        Padding(
+                                            padding: const EdgeInsets.only(top: 12),
+                                            child: Text('${gap.label} · ${gap.reason}',
+                                                style: type(14, color: muted))),
+                                    ]))),
+                            child: const Text('查看报表进度')),
+                    ]))
+              ]));
+    }
+    final picks = report.homePicks;
     final count = report.all.map((c) => c.id).toSet().length;
     final asOf = beijingTime(report.asOf);
     return RefreshIndicator(
@@ -29,15 +65,7 @@ class Overview extends StatelessWidget {
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
               _Summary(report),
-              for (final gap in report.missing)
-                Container(
-                    margin: const EdgeInsets.only(top: 12),
-                    padding: const EdgeInsets.all(14),
-                    decoration: const BoxDecoration(
-                        color: Color(0xffffedda), borderRadius: cardRadius),
-                    child: Text('${gap.label} · ${gap.reason}',
-                        style: type(14, color: amber))),
-              if (report.scope.ids.length > 1)
+              if (report.homeComparable && report.scope.ids.length > 1)
                 Padding(
                     padding: const EdgeInsets.only(top: 12),
                     child: Material(
@@ -65,9 +93,6 @@ class Overview extends StatelessWidget {
                                       const SizedBox(height: 6),
                                       for (final shop in report.shops)
                                         _ShopChange(shop, report.shops),
-                                      if (report.missing.isNotEmpty)
-                                        Text(report.comparison.fact,
-                                            style: type(13, color: amber)),
                                     ]))))),
               const SizedBox(height: 10),
               Row(children: [
@@ -80,10 +105,7 @@ class Overview extends StatelessWidget {
                 Container(
                     decoration: panel,
                     padding: const EdgeInsets.all(20),
-                    child: Text(
-                        report.missing.isNotEmpty
-                            ? '报表尚未齐全，暂缓判断。'
-                            : '暂无优先事项，可查看全部指标的核验情况。',
+                    child: Text('暂无优先事项，可查看全部经营指标。',
                         style: type(14, color: muted))),
               if (report.shops.isNotEmpty)
                 Padding(
@@ -91,13 +113,14 @@ class Overview extends StatelessWidget {
                     child: Text('各店数据时点 · 北京时间',
                         style: type(13, color: muted, weight: FontWeight.bold))),
               for (final shop in report.shops)
-                Text('${shop.label} · ${shopTime(shop)}',
+                Text('${shop.label} · ${beijingTime(shop.stamp) ?? '未提供同步时间'}',
                     style: type(12, color: muted)),
+              if (asOf != null)
                 Center(
                     child: Padding(
                         padding: const EdgeInsets.only(top: 14),
                         child: Text(
-                            asOf == null ? '报表生成时点待核' : '报表生成于 ${asOf.substring(5)} · 北京时间',
+                            '报表生成于 ${asOf.substring(5)} · 北京时间',
                             style: type(12, color: muted)))),
             ]));
   }
@@ -171,7 +194,7 @@ class _Summary extends StatelessWidget {
       ]));
   @override
   Widget build(BuildContext context) {
-    final delta = report.profitDelta;
+    final delta = report.homeComparable ? report.profitDelta : null;
     return Container(
         clipBehavior: Clip.antiAlias,
         decoration: const BoxDecoration(
@@ -206,10 +229,8 @@ class _Summary extends StatelessWidget {
                                 color: Colors.white, weight: FontWeight.w700))),
                     const SizedBox(height: 5),
                     Wrap(spacing: 12, runSpacing: 4, children: [
-                      Text(
-                          delta == null
-                              ? '暂停比较'
-                              : '较上期  ${money(delta, delta: true)}',
+                      if (delta != null) Text(
+                          '较上期  ${money(delta, delta: true)}',
                           style:
                               type(13, color: lime, weight: FontWeight.bold)),
                       Text(

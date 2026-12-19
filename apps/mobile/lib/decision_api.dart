@@ -164,6 +164,7 @@ class Finding {
 
 class ShopReport {
   final String id, label, priorFirst, priorLast;
+  final bool homeReady, priorReady;
   final String? stamp;
   final List<Finding> cards;
   final Json? book;
@@ -173,6 +174,8 @@ class ShopReport {
   };
   ShopReport(Json row, Scope scope)
     : id = row['id'],
+      homeReady = row['home'] is Json && row['home']['version'] == 1 && row['home']['current'] == true,
+      priorReady = row['home'] is Json && row['home']['version'] == 1 && row['home']['prior'] == true,
       label = row['label'],
       stamp = row['stamp'],
       priorFirst = row['priorFirst'],
@@ -248,6 +251,28 @@ class Report {
     return a == null || b == null ? null : a - b;
   }
 
+  // Stay within the Web client's exact integer range even when two shops
+  // have very large profits with opposite signs.
+  bool _published({required bool prior}) {
+    if (missing.isNotEmpty || shops.isEmpty) return false;
+    const limit = 9007199254740991;
+    final totals = <String, int>{};
+    for (final s in shops) {
+      if (!(prior ? s.priorReady : s.homeReady)) return false;
+      for (final e in (prior ? s.prior : s.current).entries) {
+        final v = e.value;
+        if (v == null || v < -limit || v > limit) return false;
+        final subtotal = (totals[e.key] ?? 0) + v.abs();
+        if (subtotal > limit) return false;
+        totals[e.key] = subtotal;
+      }
+    }
+    return true;
+  }
+
+  bool get homeReady => _published(prior: false);
+  bool get homeComparable => homeReady && _published(prior: true);
+
   List<Finding> get all => [comparison, for (final s in shops) ...s.cards];
   // Preserve the Web workbench's stable ordering, including equal-impact shops.
   // tool/check_web.dart compares these picks with work/decisions.js.
@@ -278,12 +303,19 @@ class Report {
 
   List<Finding> get ranked => _ordered(home: false);
 
-  List<Finding> get priorities {
+  List<Finding> get priorities => _priorities(overview: false);
+  List<Finding> get homePicks =>
+      homeComparable ? _priorities(overview: true) : const [];
+
+  List<Finding> _priorities({required bool overview}) {
     final seen = <Object>{};
     return _ordered(home: true)
         .where((c) {
           if (c.status == '稳定' || c.status == '样本不足' || c.priority >= 100)
             return false;
+          if (overview && (c.id == 17 || c.status == '待核' ||
+              RegExp('待核|待补|缺成本').hasMatch(
+                  '${c.fact}${c.action}${c.sample}${c.evidence}'))) return false;
           if (c.status == '待核') {
             if ([4, 12, 13].contains(c.id)) return seen.add('cost');
             if ([9, 10].contains(c.id)) return seen.add('ads');

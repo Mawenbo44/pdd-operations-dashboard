@@ -97,6 +97,14 @@ class ImmersiveWeb(unittest.TestCase):
         query = f'page={page}&from={self.sold}&to={self.posted}'
         self.site.open(query if both else query + '&shop=' + self.a)
 
+    def completed_reports(self):
+        # The navigation fixture lacks ad/traffic sources. For the released
+        # view, provide three complete synthetic days including a zero day.
+        rows=[dict(day=d,gmv=value,income=value,profit=value-100 if value else 0,
+                   cost=100 if value else 0,reportedOrders=int(bool(value)),detailOrders=int(bool(value)))
+              for d,value in zip((self.sold,self.success,self.posted),(940,0,0))]
+        self.p.route('**/desk/summary',lambda r:r.fulfill(json=regression.released_summary(rows)))
+
     def fits(self):
         # Inner report scrolling is allowed, horizontal document scrolling is not.
         size = self.p.evaluate('() => [document.documentElement.scrollWidth, innerWidth]')
@@ -112,7 +120,8 @@ class ImmersiveWeb(unittest.TestCase):
         p.locator(f'#nav [data-go="{page}"][aria-current=page]').wait_for(state='attached')
         if tab:
             p.locator(f'#view .tabs .active[data-tab="{tab}"]').wait_for()
-        target = {'decisions': '.dc-card', 'operator': '#opPicker', 'costs': '#cbPager, #cbUpload'}
+        target = {'decisions': '.dc-card', 'operator': '#opPicker', 'costs': '#cbPager, #cbUpload',
+                  'home':'#body, .release-panel'}
         p.locator(target.get(page, '#body')).first.wait_for(state='attached')
         self.assertNotRegex(p.locator('#view').inner_text(),
                             '明细未加载完整|暂时无法打开工作台|经营分析暂不可用|NaN|undefined|Infinity')
@@ -188,27 +197,21 @@ class ImmersiveWeb(unittest.TestCase):
                        reportedOrders=0 if second else 2, gmv=0 if second else 12345678899, success=0,
                        profit=12345 if second else -2222, profitConfirmed=not second,
                        profitPendingReason='待补商品成本', spend=0)
-            route.fulfill(json=dict(days=[row], sync={}, signals=[], unposted={}, coverage={}))
+            route.fulfill(json=regression.released_summary([row],blocked={self.sold:['owner.cost']} if second else {}))
 
         p.route('**/shop/*/desk/summary', summary)
         self.site.open(f'from={self.sold}&to={self.sold}')
-        self.site.report_row(label)
-        rows = {r['店铺']: r for r in self.site.export_rows()}
-        self.assertEqual((rows[label]['支付金额（元）'], rows[label]['订单实收（元）'],
-                          rows[label]['经营利润（元）']), ('123456788.99', '123456789.01', '-22.22'))
-        self.assertEqual(rows[other]['经营利润（元）'], '')
-        self.assertEqual(rows[other]['订单实收（元）'], '0.00')
-        card=p.locator('[data-metric=profit]').first.inner_text()
-        self.assertIn('待核算',card)
-        self.assertIn('已确认利润小计',card)
-        self.assertIn('−¥22.22',card)
-        self.assertIn('1/2 条店铺日报',card)
+        self.assertEqual(p.locator('[data-metric], #download, .orbit-shop').count(),0)
+        self.assertIn(other,p.locator('.release-panel').inner_text())
+        self.assertNotRegex(p.locator('#view').inner_text(),'待核|小计|¥')
         self.fits()
         p.locator('#shop').click()
         p.locator(f'#shopmenu input[value="{self.b}"]').uncheck()
         p.locator('#shopsDone').click()
         self.assertIn('−¥22.22', p.locator('[data-metric=profit]').first.inner_text())
-        self.assertEqual(self.site.export_rows(), [rows[label]])
+        row,=self.site.export_rows()
+        self.assertEqual((row['店铺'],row['支付金额（元）'],row['订单实收（元）'],row['经营利润（元）']),
+                         (label,'123456788.99','123456789.01','-22.22'))
         self.fits()
         self.navigate('sales')
         self.ready('sales', 'dailySales')
@@ -367,15 +370,15 @@ class ImmersiveWeb(unittest.TestCase):
     def test_orbit_incomplete_shop_cannot_be_ranked_or_reported_as_zero(self):
         p = self.p
         self.site.role = 'viewer'
+        self.completed_reports()
         p.emulate_media(reduced_motion='reduce')
         p.route('**/shop/'+self.b+'/desk/summary',
                 lambda route: route.fulfill(status=403, json={}), times=1)
         self.open(both=True)
         hero = p.locator('.orbit-hero')
-        self.assertIn('已暂停合计', p.locator('#info').inner_text())
-        self.assertNotIn('店铺支付排名', hero.inner_text())
-        self.assertIn('支付数据待补齐', hero.locator(f'[data-focus="{self.b}"]').inner_text())
-        self.assertIn('待补齐', hero.locator('[data-metric=income]').inner_text())
+        self.assertIn('暂时无法读取报表',p.locator('.release-panel').inner_text())
+        self.assertFalse(hero.count())
+        self.assertNotRegex(p.locator('#view').inner_text(),'店铺支付排名|待补齐|¥')
         self.assertFalse(p.locator('#sync').is_visible())
         p.locator('#reload').click()
         hero.locator('[data-metric=gmv]').wait_for()
@@ -431,6 +434,7 @@ class ImmersiveWeb(unittest.TestCase):
                     self.assertIn(self.success, p.locator('#tip').inner_text())
 
     def test_orbit_motion_setting_and_shortcuts_preserve_shop_and_dates(self):
+        self.completed_reports()
         p = self.p
         p.emulate_media(reduced_motion='no-preference')
         sky = p.locator('.orbit-sky')

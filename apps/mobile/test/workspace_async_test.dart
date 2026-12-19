@@ -211,6 +211,27 @@ void main() {
     });
   }
 
+  testWidgets('首页等待全部店铺放行，重读后才展示利润', (t) async {
+    var ready = false;
+    await enter(t, (r) async {
+      final data = await demoTransport(r);
+      if (r.uri.path.endsWith('/decisions')) {
+        data['shops'][1]['home']['current'] = ready;
+      }
+      return data;
+    }, count: 2);
+    expect(find.text('经营报表准备中'), findsOneWidget);
+    expect(find.textContaining('待核'), findsNothing);
+    expect(find.textContaining('¥'), findsNothing);
+    expect(find.text('店铺贡献'), findsNothing);
+    ready = true;
+    await t.tap(find.text('刷新报表'));
+    await t.pumpAndSettle();
+    expect(find.text('经营报表准备中'), findsNothing);
+    expect(find.textContaining('+¥830.00'), findsOneWidget);
+    expect(find.textContaining('待核'), findsNothing);
+  });
+
   testWidgets('错期暂停比较，重新读取后按店标注北京时间', (t) async {
     var firstRead = true;
     await enter(t, (r) async {
@@ -231,7 +252,7 @@ void main() {
     await t.drag(find.byType(ListView), const Offset(0, -1000));
     await t.pumpAndSettle();
     expect(find.text('禾田食品旗舰店 · 2026-01-02 02:30'), findsOneWidget);
-    expect(find.text('青禾烘焙店 · 时点待核'), findsOneWidget);
+    expect(find.text('青禾烘焙店 · 未提供同步时间'), findsOneWidget);
   });
 
   testWidgets('三店中点名两店时按回答范围重取对比依据', (t) async {

@@ -1,37 +1,23 @@
 """Prepare verified summaries in the existing gateway. No platform calls or database writes."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import json
 import logging
 from pathlib import Path
-import re
 import sqlite3
 import threading
 import time
 
 import merchant_console as desk
+import home_check
 
 POLL_SECONDS = 10
 
 
 def _shops(base):
-    registry = base/'registry.db'
-    if not registry.is_file() or registry.is_symlink():
-        return
-    with closing(sqlite3.connect(registry.resolve().as_uri()+'?mode=ro', uri=True, timeout=2)) as db:
-        rows = db.execute("""select id,workspace,mall,label from accounts
-            where status='ready' order by rowid""").fetchall()
-    for key, workspace, mall, label in rows:
-        if (not re.fullmatch('[a-f0-9]{32}',key or '') or not re.fullmatch('primary|[a-f0-9]{32}',workspace or '')
-                or not re.fullmatch('[1-9][0-9]{0,18}',str(mall)) or not isinstance(label,str)):
-            continue
-        folder=base/key
-        if folder.is_symlink() or not folder.is_dir():
-            continue
-        if any((folder/name).is_symlink() for name in ('pdd.db','collection.db','aftercare.db',
-                'sync-status.json','incremental-v1.json','incremental-status.json','health.json')):
-            continue
-        if all((folder/name).is_file() for name in ('pdd.db','collection.db')):
-            yield folder,int(mall),label,workspace
+    if not (base/'registry.db').is_file():return
+    for row in home_check.registrations(base):
+        bound=home_check.binding(base,row)
+        if bound:yield bound
 
 
 class Patrol:
@@ -39,6 +25,20 @@ class Patrol:
     def __init__(self, base):
         self.base=Path(base).resolve()
         self.next_read={}
+        self.issues={}
+
+    def observe(self,key):
+        folder,mid,label,workspace=key
+        info=desk.cached_summary(folder,mid,label)
+        if not info or not info.get('home'):return
+        status=home_check.summarize(info)
+        ref=home_check.reference(workspace,folder.name)
+        if status['blocked'] and self.issues.get(key)!=info['home']['blocked']:
+            self.issues[key]=info['home']['blocked']
+            logging.warning('首页报表 %s 有 %d 天未发布，原因按天计可重叠 %s',
+                            ref,status['blocked'],status['reasons'])
+        elif not status['blocked'] and self.issues.pop(key,None):
+            logging.info('首页报表 %s 当前窗口 %d 天全部通过',ref,status['ready'])
 
     def scan(self, stop):
         eligible=set()
@@ -59,14 +59,17 @@ class Patrol:
                 elapsed=time.monotonic()-started
                 if elapsed>=POLL_SECONDS:
                     logging.warning('店铺汇总预热用时 %.2f 秒，%s',elapsed,'已就绪' if until is not None else '未采用')
-                if until is not None:self.next_read[key]=(sig,until)
+                if until is not None:
+                    self.next_read[key]=(sig,until)
+                    self.observe(key)
             except Exception:
                 # A damaged book must neither expose its contents in logs nor
                 # starve other stores. A new generation can be tried immediately.
                 self.next_read[key]=(sig,time.monotonic()+60)
-                logging.warning('店铺汇总准备未完成，将单独重试')
+                logging.warning('店铺汇总 %s 准备未完成，将单独重试',home_check.reference(workspace,folder.name))
         for key in self.next_read.keys()-eligible:
             del self.next_read[key]
+            self.issues.pop(key,None)
 
     def run(self, stop):
         while not stop.is_set():

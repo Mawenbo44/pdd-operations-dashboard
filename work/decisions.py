@@ -535,7 +535,13 @@ def analyze(info,tables,items,stock,window=None,*,offsets=None,supplements=()):
         live=db.get(hi,{})
         progress=dict(orders=live.get('reportedOrders'),detailOrders=live.get('detailOrders'),
                       income=live.get('income'),spend=live.get('spend'),profit=live.get('profit'))
+    release=info.get('home') or {}
+    eligible=set(release.get('ready',()))-set(release.get('blocked',()))
+    def published(key,period):
+        return (release.get('version')==1 and not sync.get('busy') and all(d in eligible and d<info['today'] for d in period)
+                and all(type(stats[key][metric]) is int for metric in ('income','gmv','profit')))
     return dict(version=1,first=lo,last=hi,priorFirst=previous[0],priorLast=previous[-1],totals=stats,progress=progress,
+                home=dict(version=1,current=published('current',current),prior=published('prior',previous)),
                 stamp=sync.get('finished') or info.get('stamp'),cards=[cards[i] for i in sorted(cards)])
 
 

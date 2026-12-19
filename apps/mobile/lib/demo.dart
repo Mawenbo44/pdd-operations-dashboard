@@ -143,6 +143,7 @@ Json _shop(Shop s, Scope scope) {
     'last': scope.last,
     'priorFirst': scope.priorFirst,
     'priorLast': scope.priorLast,
+    'home': {'version': 1, 'current': true, 'prior': true},
     'totals': {'current': totals(current), 'prior': totals(prior)},
     'cards': cards
   };

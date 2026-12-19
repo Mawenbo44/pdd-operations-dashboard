@@ -619,6 +619,7 @@ def build(folder,mid,label):
                  missingRefunds=missing_refunds,
                  missingSku=sum(x[18]=='待核' for x in tables['returns']['rows']))
     summary['inspection']=operations_status.inspect_period(days,report['first'],report['last'])
+    summary['home']=operations_status.home_release(days,report['first'],report['last'])
     tables['sources']=operations_status.source_health(folder,mid,summary,
         adjustments=report.get('adjustmentProducts',()),unpublished=report.get('unpublishedProducts',()))
     summary['signals']=operations_status.signals(summary,tables,offsets=offsets)
@@ -895,6 +896,12 @@ def _snapshot(key,sig):
     return sha256(repr((key,sig)).encode()).hexdigest()
 
 
+def report_version(folder,mid,label):
+    """Fingerprint only. A cost edit can change a report without a new sync job."""
+    folder=Path(folder).resolve()
+    return _snapshot((str(folder),int(mid),label),fingerprint(folder))
+
+
 def _summary_view(info,snapshot):
     # Keep diagnostic totals in the calculation only. A client which reads
     # the raw value must never mistake an unconfirmed closed day for profit.
@@ -979,7 +986,7 @@ def fetch(folder,mid,label,section,window=None,*,question=''):
                     **extra,'returns':returns,**{k:tables[k] for k in ('traffic','goods','products','adproducts')},
                     'snapshot':snapshot}
         if section=='stock':return stock
-        if section=='decisions':return analysis
+        if section=='decisions':return dict(analysis,snapshot=_snapshot(key,sig))
         if section=='export':
             from merchant_archive import package
             returns=refund_table(tables['returns'],data.get('verifiedOffsets',{}),None)

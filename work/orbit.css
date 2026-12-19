@@ -31,6 +31,14 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
 .landing #info .banner,.landing #fresh{padding:8px var(--pad);border-radius:0}
 .landing #info .banner{color:#ffe0b0;background:#292531;border:0;margin:0}
 .landing #info .banner button{color:#ffca83}
+.landing #view>.release-panel{display:grid;justify-items:center;text-align:center;gap:16px;padding:clamp(38px,8vw,100px) 20px;background:radial-gradient(ellipse at top,#15364a,transparent 78%),#091929}
+.release-panel>.i{width:36px;height:36px;color:var(--mint)}
+.release-panel h2{font-size:clamp(21px,3vw,30px);margin:0}
+.release-panel p{max-width:31em;margin:0 0 8px;line-height:1.75;color:var(--muted);overflow-wrap:anywhere}
+.release-actions,.release-strip{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px}
+.release-actions button{white-space:normal;min-height:42px;height:auto;line-height:1.45}
+.release-strip{padding:10px var(--pad);justify-content:space-between;background:#0f2b3d;color:#ccecf4;font-size:14px}
+.release-strip .release-actions button{min-height:34px}
 .orbit-hero{
  --dock:clamp(172px,21svh,240px);
  isolation:isolate;position:relative;margin-inline:calc(-1 * var(--pad));padding-inline:var(--pad);
@@ -241,10 +249,12 @@ body.landing{--night:#050e1c;--mint:#79f6dc;--muted:#b3c5d7;--fine:#c7dfff33;--c
  .landing #header #replayIntro{display:none}
  .landing #header #shop{max-width:calc(100vw - 261px)}
 }
-@media(max-width:389px){
+@media(max-width:430px){
  .landing #toolbar #shortcuts{width:100%;flex:auto}
  .landing #toolbar .picker{flex:1}
  .landing #toolbar #dateBtn{max-width:none}
+}
+@media(max-width:389px){
  .orbit-actions button{font-size:13px}
  .store-name .i{display:none}
 }

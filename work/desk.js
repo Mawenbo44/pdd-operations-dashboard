@@ -147,8 +147,11 @@ function params(){
  }
  if(q.get('tab')==='cash'&&q.get('bid'))state.match=['对账编号',q.get('bid')];
  const valid=x=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&shift(x,0)===x;
- if(!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today()){lo=d;hi=d}
  const page=Object.hasOwn(pages,q.get('page'))?q.get('page'):'home',tab=q.get('tab');
+ const outside=!valid(lo)||!valid(hi)||lo>hi||lo<shift(today(),-89)||hi>today();
+ // An expiring bookmark must not silently switch the customer to yesterday.
+ state.invalidPeriod=page==='home'&&(outside||['from','to'].some(k=>q.has(k)&&(!q.get(k)||q.getAll(k).length!==1)));
+ if(outside){lo=d;hi=d}
  const {requested,noAccess,list}=selection(state.shops,q);
  Object.assign(state,{page,tab:Object.hasOwn(tabs[page]||{},tab)?tab:Object.keys(tabs[page]||{})[0]||'',lo,hi,ids:list.map(s=>s.id),requested,noAccess,view:q.get('q')||''})
 }
@@ -218,13 +221,14 @@ function navigation(){
  const sel=chosen();
  $('shop').innerHTML=icon('store')+'<span>'+esc(state.noAccess?'请重选店铺':sel.length===1?sel[0].label:sel.length===state.shops.length?(state.all.length===sel.length?'全部店铺':'已就绪店铺')+'（'+sel.length+'）':'已选 '+sel.length+' 家店铺')+'</span>';
  $('shopmenu').innerHTML=`<div class="row"><b>选择店铺</b><button class="text" id="chooseAll">全选</button></div>`+state.shops.map(s=>`<label><input type="checkbox" value="${s.id}" ${state.ids.includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')+`<div class="row">${state.role==='owner'?'<a href="/accounts/manage">管理店铺</a>':'<span></span>'}<button id="shopsDone" class="primary">应用</button></div>`;
- $('dateBtn').innerHTML=icon('calendar')+esc(state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi);
- const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
+ $('dateBtn').innerHTML=icon('calendar')+esc(state.invalidPeriod?'选择日期':state.lo===state.hi?state.lo:state.lo+' 至 '+state.hi);
+ const choices=Object.entries(dateSpans()).map(([label,[a,b]])=>`<button type="button" data-span="${label}" class="${!state.invalidPeriod&&a===state.lo&&b===state.hi?'active':''}">${label}</button>`);
  $('shortcuts').innerHTML=choices.slice(0,4).join('');$('moreDates').innerHTML=choices.slice(4).join('');
  for(const id of ['lo','hi'])Object.assign($(id),{min:shift(today(),-89),max:today(),value:state[id]});
  showAsOf(sel)
 }
 function showAsOf(sel){
+ if(state.invalidPeriod){$('asof').textContent=sel.length+' 家店铺';return}
  const stamps=sel.map(s=>byShop.get(s.id)?.sync?.finished||byShop.get(s.id)?.stamp).filter(Boolean).sort();
  $('asof').textContent=`${sel.length} 家店铺  /  ${state.lo===state.hi?'单日数据':period().length+' 天汇总'}`+(stamps.length?'  /  最近同步 '+stamps.at(-1).slice(5,16).replace('T',' '):'');
 }
@@ -239,7 +243,7 @@ function metrics(keys,cur,prev){
   const partial=missing&&ok(scope.subtotal)&&!scope.onlyReversed;
   const [name,ic,type,page,unit]=measures[k],v=partial?scope.subtotal:cur[k],prior=partial?null:prev[k],fg=palette[i%palette.length];
   const label=partial?'已确认利润小计':missing&&scope.total>1?'区间经营利润':name;
-  let change='上期暂无数据',direction='';
+  let change=state.page==='home'?'':'上期暂无数据',direction='';
   if(partial)change=`已计入 ${scope.verified.length}/${scope.total} ${scope.unit} · ${scope.pending.length} ${scope.unit}待核算`;
   else if(missing&&scope.costDays)change=scope.missingOrders?fmt(scope.missingOrders)+' 单缺成本 · 查看详情':scope.costDays+' '+scope.unit+'缺成本';
   else if(missing&&scope.onlyReversed)change='仅有退款或费用的日期已核';
@@ -372,7 +376,7 @@ function drawColumns(chart,labels,series,type,compare){
   }
   dates();
   const overflow=chart.scrollWidth>chart.clientWidth;
-  $('range').textContent=start+' 至 '+end+'　缺失数据留空'+(state.lo===state.hi?'，单日筛选展示截至当日的近期趋势':'')+(overflow?'。可左右滑动查看全部日期':'');
+  $('range').textContent=start+' 至 '+end+(state.page==='home'?'':'　缺失数据留空')+(state.lo===state.hi?'，单日筛选展示截至当日的近期趋势':'')+(overflow?'。可左右滑动查看全部日期':'');
   position()
  }
  function point(e){
@@ -399,12 +403,15 @@ function mountTrend(){
  const c=$('chart');if(!c)return;
  const end=state.hi;
  const startDate=span=>state.hi===state.lo?[shift(end,1-span),shift(today(),-89)].sort().at(-1):state.lo;
- const labels=days(startDate(14),end);
+ let labels=days(startDate(14),end);
+ if(state.page==='home')labels=labels.slice(1+labels.findLastIndex(d=>!homeReady(d,d)));
  const totalValues=labels.map(d=>summary(chosen(),d,d));
  const multi=state.page==='compare',stores=chosen(),sets=stores.slice(0,5).map(s=>[s.label,[s]]);
  if(stores.length>5)sets.push(['其余 '+(stores.length-5)+' 家',stores.slice(5)]);
  const storeValues=multi?labels.map(d=>sets.map(([,shops])=>summary(shops,d,d))):null;
  const sel=$('trend');
+ if(state.page==='home'&&totalValues.some(d=>!Number.isSafeInteger(d.adNet)))
+  sel.querySelector('[value="adNet,spend"]')?.remove();
  if(state.page==='ads')sel.value='adNet,spend';
  if(state.page==='traffic')sel.value='uv,pv';
  if(state.page==='profit')sel.value='profit';
@@ -826,7 +833,7 @@ const col=(t,kind)=>({t:t.replace(/¥$/,'（元）'),kind:kind||(moneyName(t)?'m
 const columns=s=>s.split(' ').map(t=>t.endsWith('%')?col(t.slice(0,-1),'percent'):t.endsWith('倍')?col(t,'roi'):col(t));
 const display=(v,k)=>v==null||v===''?'—':typeof v==='number'&&k!=='text'?fmt(v,k):String(v);
 function shopRows(){
- return chosen().map(s=>{const v=summary([s]);return {shop:s.id,cells:[s.label,v.gmv,v.income,v.orders,v.detailOrders,v.spend,v.success,v.profit,v.incomplete||!ok(v.profit)?'待核算':v.estimated?'预估':'已核算']}})
+ return chosen().map(s=>{const v=summary([s]);return {shop:s.id,cells:[s.label,v.gmv,v.income,v.orders,v.detailOrders,v.spend,v.success,v.profit]}})
 }
 const tableUI=(title,search=true,filters='')=>panel(title,`${filters}<div class="grid"><table><thead id="heads"></thead><tbody id="body"></tbody></table></div><div class="pager" id="pager"></div>`,`<div class="tools">${search?'<input type="search" id="query" placeholder="搜索当前明细" aria-label="搜索当前明细">':''}<button id="download">${icon('export')} 导出</button></div>`);
 function purposeForm(item){
@@ -1424,16 +1431,115 @@ function comparison(a,prev){
   go('sales','dailySales',scope)
  })
 }
-function home(a,prev){
- const salesKey=ok(a.gmv)?'gmv':'income';
- const cards=metrics([salesKey,'profit','orders','spend','success'],a,prev);
+// The server certifies each closed day. An absent result never grants access
+// to a partial period, even while replacing an earlier generation of reports.
+const homeFields=['gmv','profit','reportedOrders','spend','success','income','detailOrders',
+ 'cost','refund','fee','other','cash','cashback','buyers','uv','pv'];
+function releasedDays(report){
+ const h=report.home;
+ if(h?.version!==1||!Array.isArray(h.ready)||!h.blocked||!report.snapshot||
+    report.map.size!==report.days.length||report.sync?.busy)return new Set();
+ const ready=new Set(h.ready);
+ if(ready.size!==h.ready.length)return new Set();
+ for(const day of ready){
+  const r=report.map.get(day);
+  if(!r||day>=report.today||Object.hasOwn(h.blocked,day)||r.profitConfirmed!==true||
+     r.estimated||r.incomeEstimated||r.audit!=='核心核验通过'||r.gaps?.length!==0||
+     r.accounting?.state!=='verified'||r.accounting.replay!=='verified'||r.accounting.stops?.length!==0||
+     !['direct','discount','settlement'].includes(r.accounting.paymentBasis)||
+     (r.accounting.paymentBasis==='settlement'&&!receiptsMatched(r))||
+     homeFields.some(k=>!Number.isSafeInteger(r[k])))ready.delete(day)
+ }
+ return ready
+}
+function homeReady(lo,hi,list=chosen()){
+ if(state.invalidPeriod||!serverDay||hi>=serverDay||lo>hi||!list.length)return false;
+ const dates=days(lo,hi),totals=homeFields.map(()=>0);
+ return dates.length>0&&list.every(s=>{
+  const report=byShop.get(s.id);
+  if(s.syncBusy||report?.today!==serverDay)return false;
+  return dates.every(d=>{
+   if(!report.released.has(d))return false;
+   const row=report.map.get(d);
+   // Refuse a total outside the range of exact JS integers, including
+   // intermediate shop subtotals which might later cancel one another.
+   return homeFields.every((k,i)=>Number.isSafeInteger(totals[i]+=Math.abs(row[k])))
+  })
+ })
+}
+function latestReport(span){
+ // Only a contiguous interval shared by all selected shops can be offered.
+ const first=shift(today(),-89);
+ let count=0;
+ for(let d=state.hi;d>=first;d=shift(d,-1)){
+  count=homeReady(d,d)?count+1:0;
+  if(count>=span&&homeReady(d,shift(d,span-1)))return {lo:d,hi:shift(d,span-1)}
+ }
+}
+function homeNotice(){
+ const shops=chosen(),selected=period();
+ const hasCode=(s,code)=>selected.some(d=>byShop.get(s.id)?.home?.blocked?.[d]?.includes(code));
+ const cost=shops.find(s=>hasCode(s,'owner.cost')||hasCode(s,'owner.orderCost'));
+ const auth=shops.some(s=>byShop.get(s.id)?.needsLogin);
+ const owner=state.role==='owner',busy=shops.some(s=>s.syncBusy||byShop.get(s.id)?.sync?.busy);
+ let title='经营报表准备中',text='所选日期的交易和收支全部确认后，这里会自动显示完整报表。',action='';
+ if(shops.some(s=>!byShop.has(s.id))){
+  title='暂时无法读取报表';text='请稍后刷新。所有选中店铺的数据到齐后才会展示合计。'
+ }else if(busy){
+  title='正在更新经营报表';text='同步结束后，系统会检查整段数据并更新报表。'
+ }else if(auth){
+  title='店铺需要重新授权';text=owner?'授权后可继续获取平台报表。':'请联系店铺管理员恢复授权。';
+  if(owner)action='<a class="btn primary" href="/accounts/manage">重新授权</a>'
+ }else if(cost){
+  title='还需要商品成本';
+  text=owner?cost.label+' 的商品成本尚未填全，保存成本后系统会重新计算利润。':'店铺管理员录入商品成本后，系统会重新计算利润。';
+  if(owner)action='<button class="primary" id="enterCosts">填写成本</button>'
+ }else if(state.hi===today()){
+  title='今天的交易还在进行中';text='平台发布日终数据后，系统会生成完整报表。现在可以查看实时订单。';
+  action='<button class="primary" data-go="sales" data-tab="items">查看实时订单</button>'
+ }
+ return {title,text,action,cost,orderCost:cost&&hasCode(cost,'owner.orderCost')}
+}
+function prepareHome(){
+ $('info').replaceChildren();
+ tableData=null;
+ if(homeReady(state.lo,state.hi))return true;
+ const notice=homeNotice(),q=new URLSearchParams(location.search);
+ const latest=latestReport(period().length)||latestReport(1);
+ // On an undated landing page the date selector, links and table all move
+ // together. Explicit customer selections are never changed automatically.
+ const fallback=latest&&!q.has('from')&&!q.has('to')&&state.lo===state.hi&&state.hi===shift(today(),-1);
+ if(fallback){
+  state.lo=state.hi=latest.hi;
+  navigation()
+ }
+ const range=latest&&(latest.lo===latest.hi?latest.hi:latest.lo+' 至 '+
+  (latest.lo.slice(0,4)===latest.hi.slice(0,4)?latest.hi.slice(5):latest.hi));
+ const previous=latest&&!fallback?'<button id="lastComplete">查看 '+range+' 完整报表</button>':'';
+ const actions='<div class="release-actions">'+notice.action+previous+'<button id="refreshReport">'+icon('sync')+'刷新报表</button></div>';
+ if(fallback){
+  $('info').innerHTML='<div class="release-strip" role="status"><span>昨日报表尚未生成，当前展示 '+latest.hi+' 完整报表。</span>'+actions+'</div>'
+ }else{
+  $('view').innerHTML='<section class="panel release-panel" role="status">'+icon('calendar')+
+   '<h2>'+esc(notice.title)+'</h2><p>'+esc(notice.text)+'</p>'+actions+'</section>'
+ }
+ if($('enterCosts'))$('enterCosts').onclick=()=>go('costs',notice.orderCost?'orders':'missing',{ids:[notice.cost.id]});
+ if($('lastComplete'))$('lastComplete').onclick=()=>go('home','',latest);
+ $('refreshReport').onclick=()=>load();
+ return !!fallback
+}
+function home(){
+ if(!prepareHome())return;
+ const from=shift(state.lo,-period().length),to=shift(state.lo,-1);
+ const a=summary(),prev=homeReady(from,to)?summary(chosen(),from,to):{};
+ const cards=metrics(['gmv','profit','orders','spend','success'],a,prev);
  $('view').innerHTML=(window.OrbitScene?.hero(cards)||cards)+
    `<div class="split">${trendPanel()}${secondary(a)}</div>`+
-   profitReview(a.profitScope)+tableUI('店铺经营明细',false)+
-   `<div class="dual">${panel('资金变动',line('货款到账（按入账日）',money(a.cash))+line('平台净费用',money(a.fee))+line('申诉补回（已冲抵扣款）',money(a.cashback)),drill('查回款','funds'))}${panel('交易质量',line('访客数（逐日合计）',fmt(a.uv))+line('支付转化率',fmt(a.convert,'percent'))+line('推广费用占比',fmt(a.share,'percent')),drill('查流量','traffic'))}</div>`;
+   tableUI('店铺经营明细',false)+
+   `<div class="dual">${panel('资金变动',line('货款到账（按入账日）',money(a.cash))+line('平台净费用',money(a.fee))+line('申诉补回（已冲抵扣款）',money(a.cashback)),drill('查回款','funds'))}${panel('交易质量',line('访客数（逐日合计）',fmt(a.uv))+line('支付转化率',a.uv?fmt(a.convert,'percent'):'无访客')+line('推广费用占比',a.income?fmt(a.share,'percent'):'无实收'),drill('查流量','traffic'))}</div>`;
  window.OrbitScene?.mount();
  mountTrend();
- const fields=columns('店铺 支付金额¥ 订单实收¥ 支付单数 成交单数 推广消耗¥ 成功退款¥ 经营利润¥ 核算进度');
+ const fields=columns('店铺 支付金额¥ 订单实收¥ 支付单数 成交单数 推广消耗¥ 成功退款¥ 经营利润¥');
  renderTable(fields,shopRows(),item=>go('sales','dailySales',{ids:[item.shop]}))
 }
 function healthTop(){
@@ -1639,6 +1745,7 @@ async function readShop(batch,id){
    observeDay(a.today);
    a.days=a.days.map(profitView);
    a.map=new Map(a.days.map(row=>[row.day,row]));
+   a.released=releasedDays(a);
    batch.data.set(id,a)
   }
  }catch{/* Missing shops are shown explicitly and never contribute zero. */}
@@ -1659,9 +1766,9 @@ function loadingShops(list,nonce){
   if(nonce!==seq)return;
   title.textContent=`正在读取经营数据（${++completed}/${list.length}）…`;
   if(!quick||!byShop.has(id))return;
-  const s=list.find(x=>x.id===id),gmv=summary([s]).gmv;
+  const s=list.find(x=>x.id===id);
   const button=document.createElement('button');
-  button.innerHTML=`<span>${esc(s.label)}</span><b>${ok(gmv)?'支付金额 '+money(gmv):'已读取'}</b>先看这家 ${icon('right')}`;
+  button.innerHTML=`<span>${esc(s.label)}</span><b>已读取</b>先看这家 ${icon('right')}`;
   button.onclick=()=>go('home','',{ids:[id]});
   links.append(button)
  }
@@ -1670,6 +1777,7 @@ async function render(){
  const ticket=seq+1;
  await renderPage();
  if(ticket!==seq||newerDesk||!chosen().length||state.noAccess||!window.DecisionDesk||state.page==='operator'||state.tab==='reconciliation'||analysisTabs.has(state.tab))return;
+ if(state.page==='home'&&!homeReady(state.lo,state.hi))return;
  if(state.page!=='costs'||(chosen().length===1&&state.role==='owner'))window.DecisionDesk.mount(ticket)
 }
 async function renderPage(){
@@ -1690,6 +1798,12 @@ async function renderPage(){
   $('info').replaceChildren();
   const first=!state.noAccess&&!state.primary&&state.role==='owner'&&!state.all.length;
   v.innerHTML=panel(first?'独立商家工作空间':'店铺管理',empty(state.noAccess?'当前店铺不可用':'尚未绑定可用店铺',state.noAccess?'原选择中有不可用的店铺，请在顶部重新选择后再操作。':first?'你的独立空间目前有 0 家店铺。绑定自己的第一家店铺后，经营数据将在这里显示。':state.role==='owner'?'添加店铺并在官方页面完成登录，即可开始采集。':'请联系管理员检查店铺绑定与登录状态。')+(state.role==='owner'?'<a class="btn primary" href="/accounts/manage">'+(first?'绑定第一家店铺':'管理店铺')+'</a>':''));
+  return
+ }
+ if(state.invalidPeriod){
+  $('info').replaceChildren();tableData=null;$('askOpen').disabled=true;
+  v.innerHTML='<section class="panel release-panel" role="status">'+icon('calendar')+
+    '<h2>请重新选择日期</h2><p>链接中的日期无效或已超出范围。请在最近 90 天内选择报表日期。</p></section>';
   return
  }
  const list=chosen();
@@ -1717,11 +1831,11 @@ async function renderPage(){
   if(nonce===seq&&window.showCosts)await window.showCosts(nonce);
   return
  }
+ if(page==='home')return home();
  const a=summary(),prev=summary(chosen(),shift(state.lo,-period().length),shift(state.lo,-1));
- if(['home','compare','profit'].includes(page))a.profitScope=profitScope();
+ if(['compare','profit'].includes(page))a.profitScope=profitScope();
  dayBanner(a);
  if(page==='decisions'){v.innerHTML='<div class="loading">正在核对各店业务数据…</div>';return}
- if(page==='home')return home(a,prev);
  if(page==='compare')return comparison(a,prev);
  const keys={sales:['gmv','income','orders','detailOrders','aov'],products:['income','orders','success','cost'],traffic:['uv','pv','buyers','convert'],ads:['spend','adRevenue','adNet','netROI','ctr'],funds:['cash','fee','other','cashback'],returns:['success','refundOrders','debited','refund'],profit:['income','beforeCost','cost','profit']}[page];
  const reviewLink=['funds','returns','profit'].includes(page)?'<button data-go="health" data-tab="reconciliation">差异明细</button>':'';
@@ -1795,6 +1909,17 @@ function help(){
   ['空白与零值','横线代表暂无可核数据。多店中有任意一天数据缺失的指标不展示不完整合计，真实的零保留为零。']
  ].map(([title,txt])=>`<h3>${title}</h3><p>${txt}</p>`).join(''))
 }
+function keepDuringSync(rows){
+ // Keep only the already visible, dated, complete selection. No disk or
+ // browser storage, stale fallback on error, or reuse across a binding change.
+ if(state.page!=='home'||!state.loadedDay||!homeReady(state.lo,state.hi)||
+    !$('view').querySelector('[data-metric="profit"]'))return false;
+ const same=selection(rows.filter(s=>s.status==='ready'),new URLSearchParams(location.search));
+ if(same.noAccess||same.list.length!==chosen().length||!same.list.some(s=>s.syncBusy)||
+    !same.list.every(s=>chosen().some(old=>old.id===s.id&&old.mall===s.mall&&old.label===s.label)))return false;
+ if(!$('syncNotice'))$('info').insertAdjacentHTML('beforeend','<div class="release-strip" role="status" id="syncNotice">正在同步，当前显示上次生成的完整报表。</div>');
+ return true
+}
 async function load(){
  window.DeskMotion?.cancel();
  // A navigation changes the view, not the in-flight data generation.
@@ -1807,7 +1932,7 @@ async function load(){
   const shops=rows.filter(s=>s.status==='ready'),loadedDay=today();
   if(state.loadedDay&&(state.role!==me.role||state.primary!==me.primary||
     state.shops.some(old=>!shops.some(s=>s.id===old.id&&s.mall===old.mall))))return changeAccount(true);
-  if(refreshDeskVersion())return;
+  if(refreshDeskVersion()||keepDuringSync(rows))return;
   // Expose the selector immediately on entry. During a refresh keep the last
   // complete view navigable until the replacement for this scope is ready.
   const next=reportBatch();
@@ -1838,7 +1963,7 @@ function changeAccount(keepScope=false){
 }
 window.addEventListener('storage',e=>{if(e.key==='desk-account-changed')changeAccount()});
 try{new BroadcastChannel('desk-account-changed').onmessage=()=>changeAccount()}catch{}
-const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy]));
+const runVersion=rows=>JSON.stringify(rows.map(s=>[s.id,s.label,s.status,s.lastRun,s.syncBusy,s.reportVersion]));
 // Loading newer figures into older reconciliation code can turn a verified
 // receipt back into an alarm. Never discard edits or repeat a failed reload.
 function refreshDeskVersion(manual=false){
@@ -1869,8 +1994,8 @@ async function checkUpdates(){
   if(state.all.some(previous=>!rows.some(row=>row.id===previous.id&&row.mall===previous.mall&&
     (previous.status!=='ready'||row.status==='ready'))))return changeAccount(true);
   if(refreshDeskVersion()||!$('fresh').hidden)return;
-  if(state.loadedDay===today()&&chosen().every(s=>byShop.has(s.id))&&runVersion(state.all)===runVersion(rows))return;
-  if(rows.some(s=>s.syncBusy))return;
+  if(!$('syncNotice')&&state.loadedDay===today()&&chosen().every(s=>byShop.has(s.id))&&runVersion(state.all)===runVersion(rows))return;
+  if(keepDuringSync(rows)||rows.some(s=>s.syncBusy&&state.ids.includes(s.id)))return;
   const editing=$('dialog').open||$('askPanel').open||!$('datemenu').hidden||!$('shopmenu').hidden||!$('shade').hidden||
    state.busy||document.activeElement?.closest('input,select,button,textarea')||window.scrollY>60||$('query')?.value;
   if(editing||!['home','tasks','health','decisions'].includes(state.page)||document.querySelector('.dc-card[open]')){$('fresh').hidden=false;return}
@@ -1903,7 +2028,7 @@ function canSync(shops=chosen()){
 async function syncDialog(){
  const shops=chosen();
  if(!canSync(shops))return;
- dialog('同步店铺数据',`<p>已选 ${shops.length} 家店铺。快速更新近期订单与交易，补采缺口会检查订单报表、资金、推广和流量，全量对账会重新核对官方报表。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">每天 05:00 全量采集，05:30 和 06:45 复查交易与流量缺项，11:35 补采。正在同步的店铺会跳过。</p>`);
+ dialog('同步店铺数据',`<p>已选 ${shops.length} 家店铺。快速更新近期订单与交易，补采缺口会检查订单报表、资金、推广和流量，全量对账会重新核对官方报表。</p><div id="jobs">${shops.map(s=>line(s.label,'等待读取')).join('')}</div><div class="row" id="jobcontrols"><button data-job="/sync">快速更新</button><button data-job="/sync/repair">补采缺口</button><button data-job="/sync/full" class="primary">全量对账</button></div><p class="small">首次绑定采集历史数据，每天 05:00 采集昨天并补查历史缺口，05:30 和 06:45 复查交易与流量，11:35 补采。正在同步的店铺会跳过。</p>`);
  const jobs=$('jobs'),controls=$('jobcontrols');
  const status=new Map();
  const paint=()=>{jobs.innerHTML=shops.map(s=>syncResult(s.label,status.get(s.id))).join('')};

@@ -438,6 +438,9 @@ class Gateway(BaseHTTPRequestHandler):
                             row['lastRun']=state.get('finished')
                             row['syncBusy']=bool(state.get('busy'))
                     except (ValueError,OSError):pass
+                    if row['mall'] and not folder.is_symlink():
+                        try:row['reportVersion']=merchant_console.report_version(folder,row['mall'],row['label'])
+                        except (ValueError,OSError,TypeError):pass
                     try:
                         with closing(business_ledger.connect(accounts.BASE/row['id'],True)) as db:
                             row['alert']=' '.join(v[0] for v in db.execute(

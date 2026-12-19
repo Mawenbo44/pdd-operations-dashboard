@@ -212,14 +212,42 @@ void main() {
     final partial = Scope(ids, scope.first, scope.last);
     final report = Report(partial, demoReport(partial));
     expect(report.missing.single.id, ids.last);
+    expect(report.homeReady, isFalse);
     expect(report.total('income'), isNull);
     expect(report.profitDelta, isNull);
     final single = Scope([ids.first], scope.first, scope.last);
     final data = demoReport(single);
     data['shops'][0]['totals']['current']['profit'] = null;
+    expect(Report(single, data).homeReady, isFalse);
     expect(Report(single, data).total('profit'), isNull);
     data['shops'][0]['totals']['current']['profit'] = 0;
     expect(Report(single, data).total('profit'), 0);
+    expect(Report(single, data).homeReady, isTrue);
+    data['shops'][0]['home']['prior'] = false;
+    expect(Report(single, data).homeComparable, isFalse);
+    data['shops'][0].remove('home');
+    expect(Report(single, data).homeReady, isFalse);
+  });
+  test('首页不会用相抵后的超限金额，也不会让内部检查挤掉完整经营建议', () {
+    final data = demoReport(scope);
+    final shops = data['shops'];
+    for (final shop in shops) {
+      for (final c in shop['cards']) {
+        c['status'] = c['id'] == 17 ? '关注' : [4, 9, 12].contains(c['id']) ? '待核' : '稳定';
+      }
+    }
+    data['comparison']['status'] = '稳定';
+    shops[0]['insights'] = [
+      {...shops[0]['cards'][0] as Json, 'id': 18, 'status': '增长',
+       'fact': '销售增长', 'action': '查看商品', 'sample': '', 'evidence': ''},
+    ];
+    expect(Report(scope, data).homePicks.map((f) => f.id), [18]);
+    shops[1]['home']['prior'] = false;
+    expect(Report(scope, data).homePicks, isEmpty);
+    expect(Report(scope, data).homeReady, isTrue);
+    shops[0]['totals']['current']['profit'] = 4503599627370496;
+    shops[1]['totals']['current']['profit'] = -4503599627370496;
+    expect(Report(scope, data).homeReady, isFalse);
   });
   test('拒绝未知店铺、错期、重复数据和跨店回答引用', () async {
     final api = DecisionApi((_) => fail('不应发送请求'), [ids.first]);

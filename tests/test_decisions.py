@@ -45,6 +45,26 @@ class DecisionTests(unittest.TestCase):
     def cards(self):
         return {c['id']:c for c in self.run_report()['cards']}
 
+    def test_mobile_overview_uses_same_released_dates_as_the_web_summary(self):
+        window=('2026-01-08','2026-01-14')
+        def published():
+            home=self.run_report(window)['home']
+            return home['current'],home['prior']
+        self.assertEqual(published(),(False,False))
+        dates=[r['day'] for r in self.data['days']]
+        self.data['home']=dict(version=1,ready=dates,blocked={})
+        self.assertEqual(published(),(True,True))
+        dates.remove('2026-01-02')
+        self.assertEqual(published(),(True,False))
+        self.data['home']['blocked']['2026-01-11']=['conflict.refund']
+        self.assertEqual(published(),(False,False))
+        self.data['home']['blocked'].clear()
+        self.data['sync']['busy']=True
+        self.assertEqual(published(),(False,False))
+        self.data['sync'].clear()
+        self.data['days'][-1]['profitConfirmed']=False
+        self.assertEqual(published(),(False,False))
+
     def test_main_reason_uses_its_own_sku_and_checkable_action(self):
         claims=self.tabs['returns']['rows'][-7:]
         for i,row in enumerate(claims):
