@@ -407,7 +407,7 @@ class Gateway(BaseHTTPRequestHandler):
                     except assistant_access.Stale:return self.send_error(409)
                     except accounts.MaintenanceBusy:return self.send_error(503)
                     except ValueError:
-                        return self.send(400,json.dumps({'error':'请核对外部模型授权与每月请求上限'}),'application/json')
+                        return self.send(400,json.dumps({'error':'请核对在线问答设置和每月请求上限'}),'application/json')
                     return self.send(200,json.dumps(access()[0]),'application/json')
                 result=shop_assistant.respond(accounts.BASE,workspace,body,merchant_console.fetch,authorize=access()[1])
                 if role=='owner':result['modelStatus']=access()[0]

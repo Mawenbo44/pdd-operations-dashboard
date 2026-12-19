@@ -10,6 +10,7 @@ import shop_assistant as ai
 
 class ShopAssistant(TestCase):
     def setUp(self):
+        self.enterContext(patch.object(ai,'_calls',ai.defaultdict(ai.deque)))
         self.shop='a'*32
         self.data=dict(dec.analyze(*sample()),id=self.shop,label='测试店铺')
         report=dict(shops=[self.data],comparison=dec.compare([self.data],[]),missing=[])
@@ -24,23 +25,26 @@ class ShopAssistant(TestCase):
         return ai.respond(Path('.'),'example',dict(shops=[self.shop],question=q,mode=mode,**kw),None,
                           authorize=lambda *_:True)
 
-    def test_no_grant_means_local_even_with_a_configured_provider(self):
+    def test_no_grant_is_a_notice_not_a_business_answer(self):
         os.environ['DEEPSEEK_API_KEY']='synthetic'
         with patch.object(ai,'call_provider',return_value='不应调用') as provider:
             result=ai.respond(Path('.'),'example',dict(shops=[self.shop],question='昨天利润',mode='standard'),None)
         provider.assert_not_called()
-        self.assertEqual(result['provider'],'local')
+        self.assertEqual((result['provider'],result['kind']),('local','notice'))
+        self.assertNotIn('¥',result['answer'])
 
-    def test_missing_configuration_local_only(self):
+    def test_missing_configuration_blocks_generation_but_keeps_evidence_links(self):
         with patch.object(ai,'call_provider',side_effect=AssertionError):
             for q in ('昨天赚了多少钱？','近7天哪些店铺值得关注？','推广为什么有消耗却没成交？','哪些商品需要补货？','退款实际扣了多少？','今天的利润是多少？'):
                 r=self.ask(q)
                 self.assertEqual(r['provider'],'local')
                 self.assertTrue(r['sources'])
+                self.assertEqual(r['kind'],'notice')
                 self.assertTrue(r['answer'])
+                self.assertNotRegex(json.dumps(r,ensure_ascii=False),r'(?i)¥|deepseek|gpt|openai|本地分析')
             r=self.ask('为什么利润下降')
             self.assertEqual(r['mode'],'deep')
-            self.assertIn('¥4,900.00',r['answer'])
+            self.assertIn('暂不可用',r['answer'])
             self.assertEqual(r['sources'][0]['scene'],13)
             self.assertEqual(self.ask('营业额多少')['mode'],'standard')
             self.assertIn('尚未结账',self.ask('今日赚多少')['reason'])
@@ -57,7 +61,7 @@ class ShopAssistant(TestCase):
                 self.assertEqual(r['sources'][0]['shop'],self.shop)
         self.assertEqual(self.ask('比较销售额和利润','standard')['mode'],'standard')
 
-    def test_wrong_units_from_provider_revert_to_verified_local_evidence(self):
+    def test_wrong_units_from_provider_block_the_answer(self):
         card=next(c for c in self.data['cards'] if c['id']==13)
         card['fact']='本期利润-200元，本期销量200件，本期实收200元。'
         reply='本期利润200件[1]。'
@@ -71,8 +75,8 @@ class ShopAssistant(TestCase):
         self.assertNotIn(reply,answer['answer'])
 
     def test_response_protocol_without_network(self):
-        for mode,body in [('standard',b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'),
-                          ('deep',b'{"model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"test"}]}]}')]:
+        for mode in ('standard','deep'):
+            body=b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'
             with patch.dict(os.environ,{ai.MODELS[mode][2]:'test'}),patch.object(ai.http.client,'HTTPSConnection') as connect:
                 reply=connect.return_value.getresponse.return_value
                 reply.status=200
@@ -174,7 +178,7 @@ class ShopAssistant(TestCase):
             caps=ai.capabilities()
             self.assertTrue(caps['standard'] and caps['deep'])
             self.assertEqual((caps['deepProvider'],caps['deepModel'],caps['deepEffort']),
-                             ('deepseek','deepseek-flash','high'))
+                             ('deepseek','','high'))
             self.assertNotIn('synthetic-key',str(caps))
             response=connect.return_value.getresponse.return_value
             response.status=200
@@ -184,7 +188,9 @@ class ShopAssistant(TestCase):
                 result=self.ask('为什么利润下降',mode)
                 sent=json.loads(connect.return_value.request.call_args.args[2])
                 self.assertEqual(connect.call_args.args[0],'api.deepseek.com')
-                self.assertEqual((result['provider'],result['model']),('deepseek','deepseek-flash'))
+                self.assertEqual(sent['model'],'deepseek-flash')
+                self.assertEqual(result['model'],'')
+                self.assertEqual((result['provider'],result['kind']),('deepseek','answer'))
                 self.assertNotIn('private-placeholder',str(result))
                 self.assertNotIn('synthetic-key',str(result))
                 if mode=='standard':
@@ -194,69 +200,74 @@ class ShopAssistant(TestCase):
                     self.assertEqual((sent['thinking']['type'],sent['reasoning_effort']),('enabled','high'))
                     self.assertEqual(result['mode'],'deep')
 
-    def test_deep_route_never_silently_switches_providers(self):
-        for selected,available in (('openai','DEEPSEEK_API_KEY'),('deepseek','OPENAI_API_KEY'),
-                                   ('unsupported','OPENAI_API_KEY'),('unsupported','DEEPSEEK_API_KEY')):
-            with patch.dict(os.environ,{'PDD_DEEP_PROVIDER':selected,available:'synthetic'}), \
-                    patch.object(ai,'call_provider',side_effect=AssertionError('wrong provider')):
-                self.assertFalse(ai.capabilities()['deep'])
-                self.assertEqual(self.ask('利润下降','deep')['provider'],'local')
-        with patch.dict(os.environ,{'PDD_DEEP_PROVIDER':'deepseek','OPENAI_API_KEY':'fake','DEEPSEEK_API_KEY':'fake'}), \
-                patch.object(ai.http.client,'HTTPSConnection') as connect:
+    def test_legacy_routing_cannot_select_a_different_provider(self):
+        os.environ.update(OPENAI_API_KEY='old',PDD_DEEP_PROVIDER='openai',PDD_DEEP_ON_CONNECT_ERROR='deepseek')
+        with patch.object(ai.http.client,'HTTPSConnection') as connect:
+            for mode in ('standard','deep','auto'):
+                self.assertEqual(self.ask('利润原因',mode)['kind'],'notice')
+            connect.assert_not_called()
+            os.environ['DEEPSEEK_API_KEY']='synthetic'
+            connect.return_value.connect.side_effect=TimeoutError()
+            for mode in ('standard','deep','auto'):
+                outcome=self.ask('利润原因',mode)
+                self.assertEqual(outcome['kind'],'notice')
+                self.assertNotRegex(outcome['answer'],r'¥|4,900|本地')
+            self.assertEqual([c.args[0] for c in connect.call_args_list],['api.deepseek.com']*3)
+            connect.return_value.request.assert_not_called()
+
+    def test_client_cannot_select_a_route_and_dispatch_rechecks_the_granted_model(self):
+        os.environ['DEEPSEEK_API_KEY']='test'
+        request=dict(shops=[self.shop],question='昨天利润',mode='deep')
+        def change_model(provider,model):
+            self.assertEqual((provider,model),ai.ROUTE[:2])
+            ai.MODELS['deep']=(provider,'unexpected',ai.ROUTE[2])
+            return True
+        with patch.dict(ai.MODELS),patch.object(ai.http.client,'HTTPSConnection') as connect:
+            for field in ('provider','model','backup'):
+                with self.assertRaises(ValueError):
+                    ai.respond(Path('.'),self.id(),dict(request,**{field:'other'}),None,authorize=lambda *_:True)
+            result=ai.respond(Path('.'),self.id(),request,None,authorize=change_model)
+            self.assertEqual(result['kind'],'notice')
+            connect.assert_not_called()
+
+    def test_reply_text_is_not_combined_with_local_warnings_or_labels(self):
+        self.data['hold']=True
+        os.environ['DEEPSEEK_API_KEY']='test'
+        with patch.object(ai,'call_provider',return_value='核对暂停原因。'):
+            out=self.ask('为什么利润下降')
+        self.assertEqual(out['kind'],'answer')
+        self.assertEqual(out['answer'],'核对暂停原因。')
+        self.assertIn('暂缓增长实验',out['warning'])
+        self.assertEqual(out['legend'],'店铺1 = 测试店铺')
+
+    def test_incomplete_or_branded_text_is_not_presented_as_a_reply(self):
+        os.environ['DEEPSEEK_API_KEY']='test'
+        with patch.object(ai.http.client,'HTTPSConnection') as connect:
             response=connect.return_value.getresponse.return_value
             response.status=200
-            response.read.return_value=b'{"model":"deepseek-flash","choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'
-            result=self.ask('为什么利润下降','deep')
-            self.assertEqual(result['provider'],'local')
-            self.assertNotIn('partial',result['answer'])
-            self.assertEqual(connect.call_count,1)
-            self.assertEqual(connect.call_args.args[0],'api.deepseek.com')
+            for finish,text in [('length','残缺答案'),('stop','我是 DeepSeek。'),('stop','我是Ｄｅｅｐ Ｓｅｅｋ。'),
+                                ('stop','我是深度求索。'),('stop','来自 GPT。'),('stop','OpenAI 提供。')]:
+                response.read.return_value=json.dumps(dict(model='deepseek-flash',choices=[
+                    dict(finish_reason=finish,message=dict(content=text))])).encode()
+                out=self.ask('利润原因','deep')
+                self.assertEqual(out['kind'],'notice')
+                self.assertNotIn(text,out['answer'])
+                self.assertNotRegex(out['answer']+out['reason'],r'(?i)¥|deepseek|gpt|openai|本地分析')
 
-    def test_granted_route_cannot_switch_provider_before_dispatch(self):
-        os.environ.update(OPENAI_API_KEY='test',DEEPSEEK_API_KEY='test')
-        def reserve(provider,model):
-            self.assertEqual((provider,model),ai.MODELS['deep'][:2])
-            os.environ['PDD_DEEP_PROVIDER']='deepseek'
-            return True
-        with patch.object(ai.http.client,'HTTPSConnection') as connect:
-            result=ai.respond(Path('.'),self.id(),dict(shops=[self.shop],question='为什么利润下降',mode='deep'),
-                              None,authorize=reserve)
-            connect.assert_not_called()
-            self.assertEqual(result['provider'],'local')
-
-    def test_an_unapproved_backup_cannot_use_the_initial_grant(self):
-        os.environ.update(OPENAI_API_KEY='test',DEEPSEEK_API_KEY='test',PDD_DEEP_ON_CONNECT_ERROR='deepseek')
+    def test_followup_is_always_authorized_for_the_same_model(self):
+        os.environ.update(OPENAI_API_KEY='old',PDD_DEEP_PROVIDER='openai',DEEPSEEK_API_KEY='test')
+        self.data['research']={'实收变化':(4,'经核对的收入')}
         tried=[]
-        def reserve(provider,model):
-            tried.append(provider)
-            return provider=='openai'
-        with patch.object(ai,'call_provider',side_effect=ai.BeforeRequestError()) as provider:
+        def authorize(provider,model):
+            tried.append((provider,model))
+            return len(tried)==1
+        with patch.object(ai,'call_provider',side_effect=['查证|实收变化','不应发送']) as provider:
             result=ai.respond(Path('.'),self.id(),dict(shops=[self.shop],question='为什么利润下降',mode='deep'),
-                              None,authorize=reserve)
-        self.assertEqual(tried,['openai','deepseek'])
+                              None,authorize=authorize)
+        self.assertEqual(tried,[('deepseek','deepseek-flash')]*2)
         self.assertEqual(provider.call_count,1)
-        self.assertEqual(result['provider'],'local')
-
-    def test_preconnect_outage_only_when_explicitly_authorized(self):
-        from unittest.mock import MagicMock
-        config=dict(OPENAI_API_KEY='test',DEEPSEEK_API_KEY='test',PDD_DEEP_ON_CONNECT_ERROR='deepseek')
-        gpt,ds=MagicMock(),MagicMock()
-        gpt.connect.side_effect=TimeoutError()
-        ds.getresponse.return_value.status=200
-        ds.getresponse.return_value.read.return_value=b'{"model":"deepseek-flash","choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}'
-        with patch.dict(os.environ,config),patch.object(ai.http.client,'HTTPSConnection',side_effect=[gpt,ds]):
-            result=self.ask('为什么利润下降')
-            gpt.request.assert_not_called()
-            self.assertEqual((result['mode'],result['provider']),('deep','deepseek'))
-            self.assertIn('GPT 未连通',result['reason'])
-            self.assertEqual(json.loads(ds.request.call_args.args[2])['thinking']['type'],'enabled')
-        for bad in (b'{"status":"completed","model":"unexpected"}',b'{"status":"incomplete","model":"gpt-6.3-astra"}'):
-            with patch.dict(os.environ,config),patch.object(ai.http.client,'HTTPSConnection') as connect:
-                response=connect.return_value.getresponse.return_value
-                response.status=200
-                response.read.return_value=bad
-                self.assertEqual(self.ask('利润下降','deep')['provider'],'local')
-                self.assertEqual(connect.call_count,1)
+        self.assertEqual(result['kind'],'notice')
+        self.assertNotIn('查证|',result['answer'])
 
     def test_evidence_preserves_units_but_allows_decimal_formatting(self):
         facts=[dict(a='退款 ¥8,260.00，增加 ¥1,260.00，7 笔，转化率 1.20%')]
@@ -264,6 +275,6 @@ class ShopAssistant(TestCase):
         for answer in ('8260.01元','8260单','7元','12%','1.2个百分点','8260万元'):
             self.assertFalse(ai.supported(answer,facts,1),answer)
 
-    def test_overload_falls_back(self):
-        with patch.dict(os.environ,{'OPENAI_API_KEY':'test'}),patch.object(ai,'permit',return_value=False):
+    def test_overload_withholds_the_answer(self):
+        with patch.dict(os.environ,{'DEEPSEEK_API_KEY':'test'}),patch.object(ai,'permit',return_value=False):
             self.assertEqual(self.ask('利润原因','deep')['provider'],'local')

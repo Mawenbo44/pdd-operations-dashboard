@@ -106,7 +106,7 @@ void main() {
       );
       await tester.testTextInput.receiveAction(TextInputAction.send);
       await keyboard(false);
-      expect(find.text('本地分析'), findsOneWidget);
+      expect(find.text('演示示例'), findsOneWidget);
       await tap(find.byTooltip('退出演示'));
       expect(find.text('登录经营工作台'), findsOneWidget);
       expect(tester.widget<TextField>(fields.first).controller!.text, isEmpty);

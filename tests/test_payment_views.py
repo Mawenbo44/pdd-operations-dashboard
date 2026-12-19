@@ -151,9 +151,13 @@ class PaymentViews(unittest.TestCase):
         shop_data=dict(report,label=label,id='a'*32)
         body=dict(shops=[shop_data['id']],question='未成团退款有多少单？',mode='standard')
         with patch.object(decisions,'dashboard',return_value={'shops':[shop_data],'missing':[]}), \
-             patch.object(ai,'capabilities',return_value={'standard':False}), \
-             patch.object(ai,'call_provider',side_effect=AssertionError('不访问模型')):
-            result=ai.respond(shop.root,'scope',body,None)
+             patch.object(ai,'capabilities',return_value={'standard':True}), \
+             patch.object(ai,'call_provider',return_value='店铺1未成交退款 4 单[1]。') as provider:
+            result=ai.respond(shop.root,'scope',body,None,authorize=lambda *_:True)
+        sent=str(provider.call_args.args[2])
+        self.assertIn('未成交退款 4 单',sent)
+        self.assertNotIn('退款已核扣账',sent)
+        self.assertEqual(result['kind'],'answer')
         self.assertIn('未成交退款 4 单',result['answer'])
         self.assertNotIn('退款已核扣账',result['answer'])
         self.assertEqual(result['sources'][0]['detailScene'],19)

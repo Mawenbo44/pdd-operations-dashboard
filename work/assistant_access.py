@@ -8,8 +8,7 @@ import sqlite3
 
 from account_manager import writing
 from business_ledger import TZ
-
-PROVIDERS=('deepseek','openai')
+from shop_assistant import ROUTE
 
 
 class Stale(ValueError):
@@ -39,8 +38,10 @@ def _state(db,workspace,stamp):
             or bool(cap)!=bool(deepseek or openai)):
         raise ValueError('授权记录无效')
     used=db.execute('select count(*) from attempts where workspace=? and month=?',(workspace,stamp[:7])).fetchone()[0]
-    return dict(revision=revision,monthlyLimit=cap,used=used,
-                providers=[name for name,on in zip(PROVIDERS,(deepseek,openai)) if on])
+    # A legacy grant for another provider must never authorize this service.
+    # Count all earlier attempts towards the original workspace budget.
+    return dict(revision=revision,monthlyLimit=cap if deepseek else 0,used=used,
+                enabled=bool(deepseek),providers=[ROUTE[0]] if deepseek else [])
 
 
 def _now():
@@ -49,10 +50,15 @@ def _now():
 
 def update(base,workspace,role,body):
     if role!='owner':raise PermissionError()
-    if set(body)!={'action','providers','monthlyLimit','revision'} or body['action']!='access':raise ValueError()
-    names,limit,revision=body['providers'],body['monthlyLimit'],body['revision']
-    if (not isinstance(names,list) or any(n not in PROVIDERS for n in names) or len(names)!=len(set(names))
-            or type(limit) is not int or not 0<=limit<=1_000_000 or bool(names)!=bool(limit)
+    fields={'action','monthlyLimit','revision'}
+    if set(body)==fields|{'enabled'}:
+        enabled=body['enabled']
+    elif set(body)==fields|{'providers'} and body['providers'] in ([],[ROUTE[0]]):
+        enabled=bool(body['providers'])  # Existing v1 clients.
+    else:raise ValueError()
+    limit,revision=body['monthlyLimit'],body['revision']
+    if (body['action']!='access' or type(enabled) is not bool
+            or type(limit) is not int or not 0<=limit<=1_000_000 or enabled!=bool(limit)
             or type(revision) is not int or revision<0):raise ValueError()
     with writing(),closing(_db(base,workspace,create=True)) as db,db:
         db.execute('begin immediate')
@@ -64,12 +70,12 @@ def update(base,workspace,role,body):
         stamp=_now()
         if _state(db,workspace,stamp)['revision']!=revision:raise Stale()
         db.execute('insert into grants values(?,?,?,?,?,?)',
-                   (workspace,revision+1,stamp,'deepseek' in names,'openai' in names,limit))
+                   (workspace,revision+1,stamp,enabled,0,limit))
 
 
 def access(base,workspace,role,capabilities):
     """Filter advertised providers and authorize each dispatch against the same grant."""
-    state=dict(revision=0,monthlyLimit=0,used=0,providers=[])
+    state=dict(revision=0,monthlyLimit=0,used=0,enabled=False,providers=[])
     ready=True
     if role in ('owner','operator'):
         try:
@@ -85,11 +91,11 @@ def access(base,workspace,role,capabilities):
     for mode in ('standard','deep'):
         result[mode]=bool(result.get(mode) and result.get(mode+'Provider') in active)
     if not result['deep']:result['deepEffort']=None
-    if not (result['deep'] and result['standard']):result['deepFallback']=None
+    result['deepFallback']=None
     if role=='owner' and ready:result['access']=dict(state,providers=list(state['providers']))
 
     def reserve(provider,model):
-        if provider not in active or role not in ('owner','operator'):return False
+        if (provider,model)!=ROUTE[:2] or provider not in active or role not in ('owner','operator'):return False
         try:
             with writing():
                 connection=_db(base,workspace,write=True)

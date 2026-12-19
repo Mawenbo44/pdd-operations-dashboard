@@ -127,14 +127,14 @@ class DeskConsistency(unittest.TestCase):
         self.assertEqual(p.evaluate('deskVersion'),web.desk_page()[0])
         self.assertEqual(len(requests),2)
 
-    def test_owner_can_set_and_revoke_provider_access_without_sending_a_question(self):
+    def test_owner_can_set_and_revoke_online_access_without_sending_a_question(self):
         p=self.p
         p.set_viewport_size({'width':375,'height':780})
         changes=[]
         def policy(route):
             if route.request.method=='POST':changes.append(route.request.post_data_json)
-            current=changes[-1] if changes else dict(providers=[],monthlyLimit=0)
-            return route.fulfill(json=dict(standard=bool(current['providers']),deep=False,
+            current=changes[-1] if changes else dict(enabled=False,monthlyLimit=0)
+            return route.fulfill(json=dict(standard=current['enabled'],deep=current['enabled'],deepProvider='deepseek',
                 access={**current,'used':0,'revision':len(changes)}))
         p.route('**/desk/v1/assistant',policy)
         self.site.open()
@@ -142,20 +142,49 @@ class DeskConsistency(unittest.TestCase):
         pane=p.locator('#askAccess')
         pane.locator('summary').click()
         p.locator('#askApply').click()
-        self.assertIn('请选择',p.locator('#askAccessNote').inner_text())
+        self.assertIn('请填写',p.locator('#askAccessNote').inner_text())
         self.assertEqual(changes,[])
-        pane.locator('[value=deepseek]').check()
+        self.assertEqual(pane.locator('input[type=checkbox]').count(),0)
         p.locator('#askCap').fill('17')
         p.locator('#askApply').click()
-        pane.get_by_text('授权已保存。').wait_for()
+        pane.get_by_text('设置已保存。').wait_for()
         self.assertIn('0/17',pane.locator('summary').inner_text())
-        self.assertIn('DeepSeek',p.locator('#askStatus').inner_text())
+        self.assertIn('已开启',p.locator('#askStatus').inner_text())
+        self.assertNotRegex(p.locator('#askPanel').inner_text(),r'(?i)deepseek|gpt|openai|本地分析')
         self.assertTrue(pane.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
-        p.locator('#askLocal').click()
-        pane.get_by_text('已停用',exact=False).wait_for()
-        self.assertIn('本地分析',p.locator('#askStatus').inner_text())
-        self.assertEqual(changes,[dict(action='access',providers=['deepseek'],revision=0,monthlyLimit=17),
-                                  dict(action='access',providers=[],revision=1,monthlyLimit=0)])
+        p.locator('#askDisable').click()
+        pane.get_by_text('已停用在线问答。',exact=True).wait_for()
+        self.assertIn('未开启',p.locator('#askStatus').inner_text())
+        self.assertEqual(changes,[dict(action='access',enabled=True,revision=0,monthlyLimit=17),
+                                  dict(action='access',enabled=False,revision=1,monthlyLimit=0)])
+
+    def test_assistant_renders_modes_and_notices_without_raw_route_metadata(self):
+        p=self.p
+        sent=[]
+        def assistant(route):
+            if route.request.method=='GET':
+                return route.fulfill(json=dict(standard=True,deep=True,deepProvider='deepseek',deepModel='deepseek-flash'))
+            sent.append(route.request.post_data_json)
+            notice=len(sent)==2
+            return route.fulfill(json=dict(kind='notice' if notice else 'answer',mode='deep',
+                provider='local' if notice else 'deepseek',model='deepseek-flash',
+                first=self.day,last=self.day,reason='GPT 连接失败',sources=[],
+                warning='暂停增长实验',legend='店铺1 = <测试店>',
+                answer='请稍后重试。' if notice else '合成经营回答'))
+        p.route('**/desk/v1/assistant',assistant)
+        self.site.open()
+        p.locator('#askOpen').click()
+        p.locator('#askOptions [data-mode=deep]').click()
+        for q,label in [('为什么利润下降','合成经营回答'),('再看看退款','请稍后重试。'),('再看看推广','合成经营回答')]:
+            p.locator('#askQuestion').fill(q)
+            p.locator('#askSend').click()
+            p.locator('.ask-reply').last.get_by_text(label,exact=True).wait_for()
+            self.assertNotRegex(p.locator('#askPanel').inner_text(),r'(?i)deepseek|gpt|openai|本地分析')
+        self.assertEqual(p.locator('.ask-meta b').all_text_contents(),['深度思考','提示','深度思考'])
+        self.assertEqual(p.locator('.ask-reply strong').all_text_contents(),['暂停增长实验']*2)
+        self.assertEqual(p.get_by_text('店铺1 = <测试店>',exact=True).count(),2)
+        self.assertEqual([r['mode'] for r in sent],['deep']*3)
+        self.assertEqual(sent[-1]['previous'],sent[0]['question'])
 
     def test_assistant_pins_visible_scope_during_refresh(self):
         p, site = self.p, self.site
@@ -166,7 +195,7 @@ class DeskConsistency(unittest.TestCase):
             if route.request.method == 'GET':
                 return route.fulfill(json=dict(standard=False, deep=False))
             sent.append(route.request.post_data_json)
-            return route.fulfill(json=dict(provider='local', mode='standard', first=self.day, last=self.day,
+            return route.fulfill(json=dict(provider='local', kind='notice', mode='standard', first=self.day, last=self.day,
                                            sources=[dict(title='补充依据', supplemental=True,
                                                          shop=self.a, target='sales.dailySales')], answer='合成回答'))
 

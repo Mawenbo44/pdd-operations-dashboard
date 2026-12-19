@@ -18,7 +18,7 @@
 - 登录和注册按规范化账号每分钟合计最多 10 次，密码计算最多同时 2 个，含等待最多 6 个，过载返回 429。Nginx 独立限制登录、团队和退出入口。
 - 请求体须有唯一有效的字节长度，允许同步与退出使用空体。服务不接受传输编码和短读，超限为 413，读取超时为 408。三个服务每进程最多同时处理 32 个请求，连接空闲超时 15 秒，收到停止信号后最多等在途 HTTP 请求 30 秒。后台采集仍使用原有任务锁。
 - 成本表限制 700 KB、少于 100 个 ZIP 条目，XML 合计最多 12 MB、20 万节点、64 层。只读取普通存储或 Deflate 工作表。缺失单元格坐标时按上一列顺推，重复或错行坐标会拒绝导入。
-- 助手保持 70 秒总预算。超时后返回本地分析并尝试中止已建立的请求，后台工作退出后释放槽位。系统 DNS 解析和尚未取得套接字的连接仍受底层时限影响。
+- 助手保持 70 秒总预算。超时后仅提示重试并尝试中止已建立的请求，后台工作退出后释放槽位。系统 DNS 解析和尚未取得套接字的连接仍受底层时限影响。
 
 ## 成员与店铺
 
@@ -175,7 +175,7 @@
 | --- | --- |
 | `GET /desk/v1/decisions?shop={id}&shop={id2}&from=YYYY-MM-DD&to=YYYY-MM-DD` | 重复 `shop` 选择多家店。日期同时传入或同时省略。默认昨天及此前六日，选期须在含今天的 90 天内 |
 | `GET /shop/{id}/desk/stock` | 最新库存、规格、在售、单买与拼团标价。`fields` 和 `rows` 格式。商品近 30 天销量不能按规格重复累加 |
-| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep` 以及各自的 Provider、Model，另有 `deepEffort`、`deepFallback`。可用性已按店主授权、角色和剩余额度过滤。实际回复以 `provider`、`model` 和 `reason` 为准 |
+| `GET /desk/v1/assistant` | `version`、`standard` 和 `deep`。可用性按服务配置、店主授权、角色和剩余额度过滤。保留 v1 的 Provider、Model、`deepEffort` 和 `deepFallback` 字段，型号为空串，备用线路为空值。客户端只展示模式和可用状态 |
 | `POST /desk/v1/assistant` | 同源 JSON，携带 `X-Dashboard: sync`。请求体最多 16,384 字节，问题及可选的上一轮问题各不超过 500 字 |
 
 决策响应的 `selected` 和 `covered` 是请求店数和已读取店数。`missing` 列不可读的店铺与原因，非空时暂停跨店汇总。`asOf` 表示此次生成时间。`comparison` 为场景 1，`shops` 含每店 `id`、`label`、`first`、`last`、`priorFirst`、`priorLast`、`stamp`、`totals`、`progress` 和 `cards`。`totals.current`、`totals.prior` 是两期核验结果，金额单位分，未知值为 `null`。单独查询今日可含暂估 `progress`。
@@ -184,9 +184,9 @@
 
 每条判断提供 `id`、`name`、`status`、`fact`、`action`、`basis`、`evidence`、`sample`、`check`、`target`、`query` 与 `impact`。`target` 为工作台页面和标签，`query` 为可选明细筛选。`impact` 只表示该条已知的金额或差额，不能跨条目求和。场景 ID 与[路线图](ROADMAP.md)中 17 行的顺序一致。
 
-**外部模型授权**。默认本地分析。店主可从同一 GET 返回的 `access` 读取授权版本 `revision`、`providers`、月度请求上限 `monthlyLimit` 和本月已用 `used`。没有可靠的授权记录时不发外部请求。运营成员可使用已开通的线路。只读成员仅使用本地分析。问答响应中仅店主另收到最新的 `modelStatus`，与 GET 同结构。
+**在线问答设置**。默认关闭。仅店主可从同一 GET 的 `access` 读取授权版本 `revision`、开关 `enabled`、月度请求上限 `monthlyLimit` 和本月已用 `used`。旧字段 `providers` 仅反映有效服务授权。每次问答后仅店主另收到最新的 `modelStatus`，与 GET 同结构。运营可使用已开通的在线问答，只读成员只收到提示及可用的报表入口。
 
-店主从同一 POST 提交 `{"action":"access","revision":0,"providers":["deepseek"],"monthlyLimit":100}` 可保存第一版授权。后续须带最新版本，过期返回 `409`，非店主返回 `403`。服务商仅限 `deepseek` 和 `openai`，不得重复。每月上限为 1 到 1,000,000 的整数。停用传空列表及上限 0。按北京时间自然月和工作空间共享，变更不清零。每次尝试、追加查询、备用线路都单独检查服务商、模型与配额。额度耗尽或授权变更时回到本地分析。费用以服务商账单为准。
+店主从同一 POST 提交 `{"action":"access","revision":0,"enabled":true,"monthlyLimit":100}` 可保存第一版授权。后续须带最新版本，过期返回 `409`，非店主返回 `403`。每月上限为 1 到 1,000,000 的整数。停用时传 `enabled=false` 和上限 0。旧客户端可用 `providers=["deepseek"]` 或空列表替代开关，不能同时传两种字段。拒绝其他服务商和复用仅授权旧服务的记录。按北京时间自然月和工作空间共享，变更不清零。每次尝试和追加查询都单独检查服务商、型号与配额。费用以服务商账单为准。
 
 问答请求示例使用虚构的登记 ID。
 
@@ -198,7 +198,7 @@
 }
 ```
 
-`mode` 支持 `auto`、`standard`、`deep`，可选 `from`、`to` 和 `previous`。问题里明确的今天、昨天、近 7 天或近 30 天可覆盖筛选日期，客户端应显示实际返回的 `first` 和 `last`。响应含 `version`、`mode`、`provider`、`model`、`answer`、`reason`、`sources`。每条来源包含 `shop`（跨店为 `null`）、`scene`、`title` 和 `target`。回复只按纯文本展示。`provider=local` 表示本地分析，不代表模型调用成功。模型不可用、限流、范围不完整或今日未结时保留本地依据，禁止自动切换到另一计费模型。
+`mode` 支持 `auto`、`standard`、`deep`，可选 `from`、`to` 和 `previous`。问题里明确的今天、昨天、近 7 天或近 30 天可覆盖筛选日期，客户端应显示实际返回的 `first` 和 `last`。`kind=answer` 时 `answer` 是经校验的在线正文，`legend` 是店铺代号对照，`warning` 是单列的经营提醒。`kind=notice` 时 `answer` 只含状态说明。`provider=local` 只用于兼容 v1 提示。`model` 固定为空串。界面不展示 `provider`、`model` 或旧版 `reason`。只按纯文本展示正文。`sources` 中每条来源包含 `shop`（跨店为 `null`）、`scene`、`title` 和 `target`。无权限、超时、范围不完整或今日未结时保留可读依据，不生成替代回答，不切换服务。提示不能覆盖上一次有效追问范围。
 
 单店扩展 `insights` 提供 18 到 28 号判断，食糖相关店铺另有 29 号。卡片增加 `priority`、`owner`、`stop`，数值小者优先，100 不进入首屏推荐。`hold` 表示暂缓增长实验。`book` 含 `mall`、`revision`、`profile`、进行中的行动、最近 12 个结束行动、最近 100 条观察记录。来源保留旧 `scene`，新端优先取 `detailScene`，可读取 `query`。支持近 N 天、上月、上周、月份、完整 ISO 日期与上轮追问。
 

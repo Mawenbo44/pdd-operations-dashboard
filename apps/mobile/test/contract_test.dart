@@ -11,6 +11,23 @@ final scope =
     Scope.recent(ids.take(2).toList(), DateTime.utc(2026, 12, 12, 16));
 
 void main() {
+  test('真实回答与状态提示分开，拒绝错误来源和类型', () {
+    Answer parse(String provider, String kind) => Answer(scope, {
+      'version': 1,
+      'first': scope.first,
+      'last': scope.last,
+      'kind': kind,
+      'provider': provider,
+      'mode': 'deep',
+      'answer': '合成文本',
+      'sources': [],
+    });
+    expect(parse('deepseek', 'answer').notice, isFalse);
+    expect(parse('local', 'notice').notice, isTrue);
+    expect(() => parse('openai', 'answer'), throwsFormatException);
+    expect(() => parse('local', 'answer'), throwsFormatException);
+    expect(() => parse('deepseek', 'notice'), throwsFormatException);
+  });
   test('档案金额按分校验，原料单价单独限额', () {
     expect(journalCents(''), isNull);
     expect(journalCents('10000000.00'), 1000000000);

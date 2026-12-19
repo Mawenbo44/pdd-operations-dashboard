@@ -85,7 +85,6 @@
 #askAccess p{margin:6px 0}
 .ask-grants,.ask-grants label{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:var(--ink)}
 .ask-grants label{gap:5px;cursor:pointer}
-.ask-grants input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
 #askCap{width:100px;padding:4px 8px;background:var(--night);border:1px solid #40647d;border-radius:6px;color:inherit;font-size:16px}
 .ask-grants button{font-size:13px;min-height:34px}
 #askApply{color:var(--green)}

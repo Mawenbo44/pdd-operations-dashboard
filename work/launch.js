@@ -158,7 +158,7 @@ window.OpsLaunch=(()=>{
   const content=`<h3>${esc(c.title||productName(d))}</h3>${bullets(c.bullets)}
    ${list(c.detail).map(t=>'<p>'+esc(t)+'</p>').join('')}
    <div class="ln-tags">${labels.map(t=>chip(t)).join('')}</div>
-   <small>${esc(p.name)} · ${c.provider==='deepseek'?'DeepSeek 排版':'本地排版'}</small>
+   <small>${esc(p.name)} · ${c.provider==='local'?'本地排版':'智能排版'}</small>
    ${list(c.checks).some(v=>v.includes('未得到可核验'))?emptyNote('此次 AI 返回未通过核验，已采用本地排版。'):''}
    ${fold('已选方案与定价依据',emptyNote(p.name+' · 方案日预算 '+money(p.daily)+'。'+p.summary)+
       skuRows({skus:d.variants},new Set(list(d.variants).map(v=>v.units)),true)+

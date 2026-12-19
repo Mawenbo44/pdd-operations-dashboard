@@ -125,6 +125,8 @@ void main() {
       posts.add(request.body!);
       return {
         ...result,
+        'provider': 'deepseek',
+        'kind': 'answer',
         'context': {
           'shops': [shops.first.id],
           'from': result['first'],
@@ -134,7 +136,7 @@ void main() {
       };
     }, shops.map((s) => s.id));
     await t.pumpWidget(
-      MaterialApp(home: Workspace(shops: shops, api: api, role: 'viewer')),
+      MaterialApp(home: Workspace(shops: shops, api: api, role: 'operator')),
     );
     await t.pumpAndSettle();
     Future<void> tap(Finder target) async {
@@ -173,7 +175,39 @@ void main() {
     expect(posts.last.containsKey('previous'), isFalse);
   });
 
-  testWidgets('标准可用和深度回退按服务器状态展示，回答标注实际来源', (t) async {
+  testWidgets('提示和旧版本地摘要不能当作正式回答或传入下一次追问', (t) async {
+    final shops = demoShops.take(1).toList();
+    final posts = <Json>[];
+    final api = DecisionApi((request) async {
+      final result = await demoTransport(request);
+      if (request.body == null) return result;
+      posts.add(request.body!);
+      return {
+        ...result,
+        if (posts.length == 1) 'kind': 'notice',
+        'answer': posts.length == 1 ? '请稍后重试' : '不应显示的旧版摘要',
+      };
+    }, shops.map((s) => s.id));
+    await t.pumpWidget(
+      MaterialApp(home: Workspace(shops: shops, api: api, role: 'viewer')),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('问答'));
+    await t.pumpAndSettle();
+    for (final q in ['昨天利润', '那退款呢']) {
+      await t.enterText(find.byType(TextField), q);
+      await t.tap(find.byTooltip('发送'));
+      await t.pump(const Duration(milliseconds: 250));
+      await t.pumpAndSettle();
+    }
+    expect(posts, hasLength(2));
+    expect(posts.last.containsKey('previous'), isFalse);
+    expect(find.text('提示'), findsNWidgets(2));
+    expect(find.text('不应显示的旧版摘要'), findsNothing);
+    expect(find.text('当前未取得在线回答，请稍后重试。'), findsOneWidget);
+  });
+
+  testWidgets('问答只显示可用状态和回答模式，隐藏服务商、型号和旧线路提示', (t) async {
     final shops = demoShops.take(2).toList();
     var posts = 0;
     final api = DecisionApi((request) async {
@@ -186,8 +220,11 @@ void main() {
         return {
           ...result,
           'model': 'fixture-model',
+          'kind': 'answer',
           'provider': 'deepseek',
-          'reason': '合成回答',
+          'reason': '旧版 GPT 提示',
+          'legend': '店铺1 = 测试店',
+          'warning': '暂缓增长实验',
         };
       }
       return result;
@@ -201,16 +238,20 @@ void main() {
     expect(find.text('操作员'), findsOneWidget);
     await t.tap(find.text('问答'));
     await t.pumpAndSettle();
-    expect(find.textContaining('标准 · DeepSeek'), findsOneWidget);
-    expect(find.textContaining('在线模型可能产生费用'), findsOneWidget);
+    expect(find.text('在线问答已开启'), findsOneWidget);
+    expect(find.textContaining('可能产生费用'), findsOneWidget);
     expect(find.textContaining('发往服务器'), findsOneWidget);
-    expect(find.textContaining('深度 · 本地'), findsOneWidget);
+    expect(find.textContaining('DeepSeek'), findsNothing);
     expect(posts, 0);
     await t.tap(find.text('利润为什么变化？'));
     await t.pumpAndSettle();
     expect(posts, 1);
-    expect(find.text('DeepSeek'), findsOneWidget);
-    expect(find.text('fixture-model'), findsOneWidget);
+    expect(find.text('常规'), findsOneWidget);
+    expect(find.text('店铺1 = 测试店'), findsOneWidget);
+    expect(find.text('暂缓增长实验'), findsOneWidget);
+    expect(find.textContaining('DeepSeek'), findsNothing);
+    expect(find.textContaining('GPT'), findsNothing);
+    expect(find.textContaining('fixture-model'), findsNothing);
   });
 
   for (final (width, height, platform) in [
@@ -249,7 +290,7 @@ void main() {
       await tap(find.text('就这项提问'));
       expect(find.textContaining('演示问答免费'), findsOneWidget);
       await tap(find.byTooltip('发送'));
-      expect(find.text('本地分析'), findsOneWidget);
+      expect(find.text('演示示例'), findsOneWidget);
       await tap(find.textContaining('[1] 禾田食品旗舰店 · 在售与库存'));
       expect(find.text('复核方法'), findsOneWidget);
       Navigator.of(t.element(find.text('复核方法'))).pop();
@@ -260,7 +301,7 @@ void main() {
       expect(find.textContaining('退款日报尚未发布'), findsOneWidget);
       expect(find.text('¥8,426.50'), findsNothing);
       await tap(find.text('问答'));
-      expect(find.text('本地分析'), findsNothing);
+      expect(find.text('演示示例'), findsNothing);
       await tap(find.byTooltip('退出演示'));
       expect(find.text('登录经营工作台'), findsOneWidget);
     });

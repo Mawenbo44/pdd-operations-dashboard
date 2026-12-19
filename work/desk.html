@@ -73,18 +73,16 @@
 <div class="ask-head"><div><h2 id="askTitle">AI 经营助手</h2><p id="askScope"></p></div><button id="askClear" class="text" type="button">清空</button><button class="icon" type="button" id="askClose" aria-label="关闭助手">×</button></div>
 <div id="askTurns" aria-live="polite"></div>
 <form id="askForm">
-<div id="askOptions"><button type="button" data-mode="auto" aria-pressed="true">自动</button><button type="button" data-mode="standard" aria-pressed="false">常规 · DeepSeek</button><button type="button" data-mode="deep" aria-pressed="false">深度</button></div>
+<div id="askOptions"><button type="button" data-mode="auto" aria-pressed="true">自动</button><button type="button" data-mode="standard" aria-pressed="false">常规</button><button type="button" data-mode="deep" aria-pressed="false">深度思考</button></div>
 <div id="askStatus"></div>
 <details id="askAccess" hidden>
-<summary>工作空间模型授权</summary>
-<p>允许本工作空间的店主和运营向所选服务商提交问题及相关经营摘要。只读成员始终使用本地分析。</p>
+<summary>在线问答设置</summary>
+<p>开启后，本工作空间的店主和运营可将问题及相关经营摘要提交给在线分析服务。只读成员不能发起在线问答。</p>
 <div class="ask-grants">
-<label><input type="checkbox" value="deepseek">DeepSeek</label>
-<label><input type="checkbox" value="openai">OpenAI</label>
 <label>每月请求上限 <input id="askCap" inputmode="numeric" maxlength="7" autocomplete="off"></label>
 </div>
-<p>每月按北京时间重置。每次尝试单独计数，含追加查询和备用线路。费用以服务商账单为准。</p>
-<div class="ask-grants"><button type="button" id="askApply">保存授权</button><button type="button" id="askLocal">停用外部模型</button></div>
+<p>每月按北京时间重置。每次请求单独计数，包括追加查询。费用以服务商账单为准。</p>
+<div class="ask-grants"><button type="button" id="askApply">开启并保存</button><button type="button" id="askDisable">停用在线问答</button></div>
 <p id="askAccessNote" role="status"></p>
 </details>
 <div class="ask-input"><textarea id="askQuestion" maxlength="500" rows="3" required placeholder="询问经营数据、变化原因或下一步…" aria-label="经营问题"></textarea><button id="askSend" type="submit" class="primary">发送</button></div>

@@ -2,37 +2,35 @@
 (()=>{
  const pane=$('askPanel'),turns=$('askTurns'),input=$('askQuestion'),send=$('askSend');
  let mode='auto',scope=null,previous='',context,limit=0,turn=0,caps=null;
- const labels={standard:'常规',deep:'深度'};
- const grants=$('askAccess'),providers=[...grants.querySelectorAll('[type=checkbox]')];
+ const grants=$('askAccess');
  function showAccess(keepInputs=false){
   const a=caps?.access;
   grants.hidden=!a||state.role!=='owner';
   if(grants.hidden){grants.open=false;return}
-  grants.querySelector('summary').textContent='工作空间模型授权 · '+(a.monthlyLimit?
-   '本月已用 '+a.used+'/'+a.monthlyLimit+' 次':'仅本地');
+  grants.querySelector('summary').textContent='在线问答设置 · '+(a.monthlyLimit?
+   '本月已用 '+a.used+'/'+a.monthlyLimit+' 次':'未开启');
   if(keepInputs)return;
-  for(const box of providers)box.checked=a.providers.includes(box.value);
+  $('askApply').textContent=a.enabled?'保存设置':'开启并保存';
   $('askCap').value=a.monthlyLimit||'';
   $('askAccessNote').textContent=''
  }
- async function changeAccess(local){
+ async function changeAccess(disable){
   const a=caps?.access,current=scope,note=$('askAccessNote');
   if(!a||state.role!=='owner'||!current||!checkScope()||$('askApply').disabled)return;
-  const names=local?[]:providers.filter(box=>box.checked).map(box=>box.value);
-  const cap=local?0:Number($('askCap').value);
-  if(!local&&(!names.length||!Number.isSafeInteger(cap)||cap<1||cap>1000000||
-     !/^\d+$/.test($('askCap').value))){note.textContent='请选择服务商并填写 1 到 1000000 之间的整数上限。';return}
-  $('askApply').disabled=$('askLocal').disabled=true;
+  const cap=disable?0:Number($('askCap').value);
+  if(!disable&&(!Number.isSafeInteger(cap)||cap<1||cap>1000000||
+     !/^\d+$/.test($('askCap').value))){note.textContent='请填写 1 到 1000000 之间的整数上限。';return}
+  $('askApply').disabled=$('askDisable').disabled=true;
   try{
-   const result=await request('/desk/v1/assistant',{action:'access',providers:names,monthlyLimit:cap,revision:a.revision});
+   const result=await request('/desk/v1/assistant',{action:'access',enabled:!disable,monthlyLimit:cap,revision:a.revision});
    if(current!==scope)return;
    caps=result;status();showAccess();
-   note.textContent=local?'已停用，后续提问只使用本地分析。':'授权已保存。'
-  }catch{if(current===scope)note.textContent='授权未保存，请重新打开助手核对设置。'}
-  finally{$('askApply').disabled=$('askLocal').disabled=false}
+   note.textContent=disable?'已停用在线问答。':'设置已保存。'
+  }catch{if(current===scope)note.textContent='设置未保存，请重新打开助手核对设置。'}
+  finally{$('askApply').disabled=$('askDisable').disabled=false}
  }
  $('askApply').onclick=()=>changeAccess(false);
- $('askLocal').onclick=()=>changeAccess(true);
+ $('askDisable').onclick=()=>changeAccess(true);
  $('askCap').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();changeAccess(false)}};
  // On iOS the keyboard shrinks the visual viewport while the layout viewport stays tall.
  const viewport=window.visualViewport;
@@ -47,16 +45,14 @@
  viewport?.addEventListener('resize',fitPanel);
  viewport?.addEventListener('scroll',fitPanel);
  function status(){
-  const names={standard:'DeepSeek',deep:caps?.deepProvider==='deepseek'?'DeepSeek':'GPT'};
-  for(const btn of $('askOptions').children){
-   const k=btn.dataset.mode;
-   if(k in labels)btn.textContent=labels[k]+(caps?' · '+(caps[k]?names[k]:'本地'):'')
-  }
-  if(!caps){$('askStatus').textContent='正在读取模型状态…';return}
-  const enabled=Object.keys(labels).filter(k=>caps[k]&&(mode==='auto'||mode===k));
-  const lines=enabled.map(k=>k==='standard'?'DeepSeek 常规':names[k]==='DeepSeek'?'DeepSeek 深度思考':'GPT-6.3 Astra 深度思考');
-  const extra=enabled.includes('deep')&&caps.deepFallback==='deepseek'?'GPT 无法连接时由 DeepSeek 深度思考回答。':'';
-  $('askStatus').textContent=lines.length?'已配置 '+lines.join('、')+'。'+extra+'仅提交问题和相关经营摘要。':'当前使用本地分析，问题和数据不会发送给外部模型。'
+  const message=$('askStatus');
+  if(!caps){message.textContent='正在读取问答状态…';return}
+  const a=caps.access;
+  if(a&&!a.enabled)message.textContent='在线问答未开启。可在下方设置每月请求上限并开启。';
+  else if(a&&a.used>=a.monthlyLimit)message.textContent='本月请求次数已用完。';
+  else if(state.role==='viewer')message.textContent='只读成员暂不能使用在线问答。';
+  else message.textContent=(mode==='auto'?caps.standard||caps.deep:caps[mode])?
+   '在线问答已开启，仅提交问题和相关经营摘要。':'在线问答暂不可用，请稍后重试。'
  }
  status();
  function selectedShops(){
@@ -120,7 +116,7 @@
   try{
    const result=await request('/desk/v1/assistant');
    if(current===scope){caps=result;status();showAccess()}
-  }catch{if(current===scope)$('askStatus').textContent='模型状态暂不可用，请稍后重试。'}
+  }catch{if(current===scope)$('askStatus').textContent='在线问答暂不可用，请稍后重试。'}
  };
  $('askClose').onclick=()=>pane.close();
  $('askClear').onclick=reset;
@@ -154,10 +150,15 @@
     const same=caps?.access?.revision===res.modelStatus.access?.revision;
     caps=res.modelStatus;status();showAccess(same)
    }
-   previous=q;context=res.context;
-   const source=res.provider==='local'?'本地分析':res.model;
-   const depth=res.mode==='deep'?(res.provider==='local'?'深度请求':'深度思考'):'常规';
-   reply.innerHTML=`<div class="ask-meta"><b>${esc(source)}</b> · ${depth} · ${esc(res.first)}${res.first===res.last?'':' 至 '+esc(res.last)}</div><p>${esc(res.answer)}</p><small>${esc(res.reason)}</small><div class="ask-refs"></div>`;
+   const notice=res.kind==='notice';
+   if(!notice&&res.kind!=='answer')throw Error();
+   if(!notice){previous=q;context=res.context}
+   const title=notice?'提示':res.mode==='deep'?'深度思考':'常规';
+   const warning=!notice&&res.warning?'<strong>'+esc(res.warning)+'</strong>':'';
+   const legend=!notice&&res.legend?'<small>'+esc(res.legend)+'</small>':'';
+   const note=notice?'':legend+'<small>依据所选报表生成，请结合实际情况决策。</small>';
+   reply.innerHTML='<div class="ask-meta"><b>'+title+'</b> · '+esc(res.first)+
+    (res.first===res.last?'':' 至 '+esc(res.last))+'</div>'+warning+'<p>'+esc(res.answer)+'</p>'+note+'<div class="ask-refs"></div>';
    res.sources.forEach((r,i)=>{
     const btn=document.createElement('button');btn.type='button';btn.textContent='['+(i+1)+'] '+r.title;
     const caution='最新关联明细，可能与原补充查询不同';
@@ -171,8 +172,8 @@
     };
     reply.querySelector('.ask-refs').append(btn)
    })
-  }catch(e){
-   if(key===turn){reply.textContent='这次未能读取完整数据。'+e.message;if(!input.value)input.value=q}
+  }catch{
+   if(key===turn){reply.textContent='这次未能获取回答，请稍后重试。';if(!input.value)input.value=q}
   }finally{
    if(key===turn){
     send.disabled=false;

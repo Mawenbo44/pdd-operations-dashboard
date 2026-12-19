@@ -3,7 +3,7 @@ import 'dart:async';
 typedef Json = Map<String, dynamic>;
 typedef Transport = Future<Json> Function(DeskRequest request);
 typedef Shop = ({String id, String label});
-typedef ModelRoutes = ({bool standard, bool deep, String deepProvider, bool deepBackup});
+typedef ModelRoutes = ({bool standard, bool deep});
 
 class DeskRequest {
   final Uri uri;
@@ -306,16 +306,18 @@ typedef Source = ({
 });
 
 class Answer {
-  final String text, provider, model, mode, reason, first, last;
+  final String text, provider, mode, first, last, warning, legend;
+  final bool notice;
   final Json? context;
   late final Scope evidenceScope;
   final List<Source> sources;
   Answer(Scope scope, Json data)
     : text = data['answer'],
       provider = data['provider'],
-      model = data['model'],
+      notice = data['kind'] == 'notice',
+      warning = data['warning'] ?? '',
+      legend = data['legend'] ?? '',
       mode = data['mode'],
-      reason = data['reason'] ?? '',
       context = data['context'] as Json?,
       first = data['first'],
       last = data['last'],
@@ -333,7 +335,9 @@ class Answer {
       ] {
     check(
       data['version'] == 1 &&
-          ['local', 'deepseek', 'openai'].contains(provider),
+          ((provider == 'local' && (notice || data['kind'] == null)) ||
+              (provider == 'deepseek' &&
+                  (data['kind'] == 'answer' || data['kind'] == null))),
     );
     check(['standard', 'deep', 'auto'].contains(mode));
     for (final s in sources) {
@@ -642,21 +646,11 @@ class DecisionApi {
     final data = await send(DeskRequest(Uri(path: '/desk/v1/assistant')))
         .timeout(const Duration(seconds: 10));
     check(data['version'] == 1);
-    // Older v1 servers offered OpenAI as the only remote deep route.
-    final provider = data['deepProvider'] ?? 'openai';
-    check(const ['openai', 'deepseek', 'local'].contains(provider));
-    return (
-      standard: data['standard'] == true,
-      deep: data['deep'] == true,
-      deepProvider: provider as String,
-      deepBackup: data['deepFallback'] == 'deepseek',
-    );
+    check(data['standard'] is bool && data['deep'] is bool);
+    return (standard: data['standard'] as bool, deep: data['deep'] as bool);
   }
 
-  Future<({bool standard, bool deep})> capabilities() async {
-    final routes = await modelRoutes();
-    return (standard: routes.standard, deep: routes.deep);
-  }
+  Future<ModelRoutes> capabilities() => modelRoutes();
 
   Future<Answer> ask(
     Scope scope,

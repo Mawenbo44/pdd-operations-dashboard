@@ -231,14 +231,20 @@ Future<void> checkAnswers(DeskConnection site) async {
   final single = await api.load(Scope([ids.first], scope.first, scope.last));
   require(hasInsights(single.shops.single), '单店扩展决策');
   final caps = await api.capabilities();
-  require(!caps.standard && !caps.deep, '本地模式');
+  require(!caps.standard && !caps.deep, '只读成员不可发起在线问答');
   for (final mode in ['auto', 'standard', 'deep']) {
     final answer = await api.ask(scope, '利润为什么变化？', mode);
     final profitShops = answer.sources
         .where((source) => source.scene == 13)
         .map((source) => source.shop)
         .toSet();
-    require(answer.provider == 'local' && profitShops.containsAll(ids), mode);
+    require(
+      answer.notice &&
+          answer.provider == 'local' &&
+          !answer.text.contains('¥') &&
+          profitShops.containsAll(ids),
+      mode,
+    );
     require(answer.sources.any((s) => s.supplemental), '保留补充查询');
     for (final source in answer.sources) {
       final resolved = answer.resolve(report, source);
@@ -272,7 +278,8 @@ Future<void> checkAnswers(DeskConnection site) async {
   // The dashboard must never substitute one of those stores in this reply.
   final unavailable = await api.ask(scope, '遇到缺报演练，fixture-a的利润是多少？', 'auto');
   require(
-    unavailable.provider == 'local' &&
+    unavailable.notice &&
+        unavailable.provider == 'local' &&
         unavailable.sources.isEmpty &&
         unavailable.text.contains('fixture-a') &&
         !unavailable.text.contains('fixture-b') &&
@@ -316,6 +323,6 @@ Future<void> checkAnswers(DeskConnection site) async {
     '连续追问保留店铺和指定规格',
   );
   print(
-    'Viewer, shop scope, extended findings, totals and local answers passed.',
+    'Viewer, shop scope, extended findings, totals and read-only notices passed.',
   );
 }

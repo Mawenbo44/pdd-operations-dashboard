@@ -74,7 +74,7 @@ window.OpsDesk=(()=>{
  let picked='',seed=null,qty=1;
  function preview(r){
   const p=r.product,c=p.pricing;
-  return `<div class="op-result"><div>${tag(p.generator==='deepseek'?'DeepSeek 排版':'本地生成')} ${esc(p.model||'')}</div><h3>${esc(p.title)}</h3>
+  return `<div class="op-result"><div>${tag(p.generator==='local'?'本地生成':'智能排版')}</div><h3>${esc(p.title)}</h3>
    <p>${esc(p.description)}</p>${p.titles.length>1?`<details><summary>备选标题</summary>${warnings(p.titles.slice(1))}</details>`:''}
    ${warnings(p.bullets)}
    ${lineItems([['单笔预计结余',money(c.net)],['预计利润率',pct(c.marginBps)],['保本标价',money(c.breakEven)],['目标标价',money(c.target)],['最高推广费',money(c.maxAd)],['最高商家优惠',money(c.maxPromo)],['优惠后金额',money(c.receipt)],['商品及单笔支出',money(c.total)],['平台费用',money(c.fee)]])}

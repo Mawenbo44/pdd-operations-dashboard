@@ -31,7 +31,7 @@ class _AssistantViewState extends State<AssistantView> {
   String mode = 'auto';
   String? pending, error;
   bool fetchingSource = false;
-  static const modes = {'auto': '自动', 'standard': '标准', 'deep': '深度'};
+  static const modes = {'auto': '自动', 'standard': '常规', 'deep': '深度思考'};
   @override
   void initState() {
     super.initState();
@@ -62,6 +62,8 @@ class _AssistantViewState extends State<AssistantView> {
         if (mounted && list.hasClients)
           list.jumpTo(list.position.maxScrollExtent);
       });
+  bool isNotice(Answer answer) => !widget.demo && answer.provider == 'local';
+
   Future<void> submit([String? text]) async {
     final question = (text ?? box.text).trim();
     if (question.isEmpty || pending != null) return;
@@ -77,7 +79,7 @@ class _AssistantViewState extends State<AssistantView> {
     });
     latest();
     try {
-      final previous = turns.lastOrNull;
+      final previous = turns.where((t) => !isNotice(t.answer)).lastOrNull;
       final answer = await widget.api.ask(widget.report.scope, question, mode,
           previous: previous?.question, context: previous?.answer.context);
       if (!mounted) return;
@@ -105,11 +107,15 @@ class _AssistantViewState extends State<AssistantView> {
               const BoxDecoration(color: pine, borderRadius: cardRadius),
           child: Text(q, style: type(15, color: Colors.white))));
   Widget reply(Answer a) {
-    final source = a.provider == 'local'
-        ? '本地分析'
-        : a.provider == 'deepseek'
-            ? 'DeepSeek'
-            : 'OpenAI';
+    final notice = isNotice(a);
+    final label = switch ((widget.demo, notice, a.mode)) {
+      (true, _, _) => '演示示例',
+      (_, true, _) => '提示',
+      (_, _, 'deep') => '深度思考',
+      _ => '常规',
+    };
+    // A pre-upgrade server may have supplied an unsourced local summary.
+    final text = notice && !a.notice ? '当前未取得在线回答，请稍后重试。' : a.text;
     return Container(
         decoration: panel,
         padding: const EdgeInsets.all(16),
@@ -119,23 +125,29 @@ class _AssistantViewState extends State<AssistantView> {
               runSpacing: 5,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Tag(source),
-                if (a.mode == 'deep' && a.provider != 'local')
-                  Tag('深度思考'),
+                Tag(label),
                 Text('${brief(a.first)} – ${brief(a.last)}',
                     style: type(12, color: muted)),
-                if (a.provider != 'local')
-                  Text(a.model, style: type(12, color: muted))
               ]),
           const SizedBox(height: 10),
-          SelectableText(a.text, style: type(15).copyWith(height: 1.55)),
-          if (a.reason.isNotEmpty)
+          if (!notice && a.warning.isNotEmpty)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(a.warning, style: type(14, color: amber))),
+          SelectableText(text, style: type(15).copyWith(height: 1.55)),
+          if (!notice && a.legend.isNotEmpty)
+            Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(a.legend, style: type(12, color: muted))),
+          if (!widget.demo && !notice)
             Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Text(a.reason, style: type(12, color: muted))),
+                child: Text('依据所选报表生成，请结合实际情况决策。',
+                    style: type(12, color: muted))),
           if (a.sources.isNotEmpty) ...[
             const Divider(height: 24, color: line),
-            Text('回答依据', style: type(13, color: teal, weight: FontWeight.bold)),
+            Text(notice ? '相关报表' : '回答依据',
+                style: type(13, color: teal, weight: FontWeight.bold)),
             for (final (i, s) in a.sources.indexed) sourceLink(a, i, s),
           ],
         ]));
@@ -187,16 +199,14 @@ class _AssistantViewState extends State<AssistantView> {
   @override
   Widget build(BuildContext context) {
     final caps = widget.models;
-    final deepName = caps?.deepProvider == 'deepseek'
-        ? 'DeepSeek'
-        : (caps?.deepBackup ?? false)
-            ? 'GPT-6.3，连接失败用 DeepSeek'
-            : 'GPT-6.3';
-    final status = caps == null
-        ? '以回答中标注的来源为准'
-        : !caps.standard && !caps.deep
-            ? '本地分析 · 未连接在线模型'
-            : '标准 · ${caps.standard ? "DeepSeek" : "本地"}   深度 · ${caps.deep ? deepName : "本地"}';
+    final status = switch (caps) {
+      _ when widget.demo => '演示问答',
+      null => '未获取问答状态',
+      _ when (mode != 'deep' && caps.standard) ||
+          (mode != 'standard' && caps.deep) =>
+        '在线问答已开启',
+      _ => '在线问答暂不可用',
+    };
     return Padding(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
         child: Column(children: [
@@ -219,7 +229,7 @@ class _AssistantViewState extends State<AssistantView> {
                         const SizedBox(height: 8),
                         Text(widget.demo
                             ? '演示问答免费，仅在本机使用示例数据。'
-                            : '点示例或发送后，问题和店铺范围将发往服务器。在线模型可能产生费用，请勿输入个人隐私。服务器本地分析不收模型费。',
+                            : '点示例或发送后，问题和店铺范围将发往服务器。在线问答会提交问题及相关经营摘要，可能产生费用，请勿输入个人隐私。',
                             style: type(14, color: Colors.white)),
                         const SizedBox(height: 12),
                         Text(

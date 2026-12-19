@@ -17,8 +17,8 @@ class WorkspaceAccess(unittest.TestCase):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base=Path(temp.name)
-        self.caps=dict(standard=True,standardProvider='deepseek',deep=True,deepProvider='openai',
-                       deepEffort='high',deepFallback='deepseek')
+        self.caps=dict(standard=True,standardProvider='deepseek',deep=True,deepProvider='deepseek',
+                       deepEffort='high',deepFallback=None)
         self.grant=dict(action='access',providers=['deepseek'],monthlyLimit=3,revision=0)
 
     def read(self,role='owner',space='primary'):
@@ -45,7 +45,8 @@ class WorkspaceAccess(unittest.TestCase):
             self.assertFalse(reserve('deepseek','deepseek-flash'))
             controls,fresh=self.read()
             self.assertTrue(controls['standard'])
-            self.assertFalse(controls['deep'] or controls['deepFallback'])
+            self.assertTrue(controls['deep'])
+            self.assertIsNone(controls['deepFallback'])
             self.assertTrue(fresh('deepseek','deepseek-flash'))
             self.assertEqual(self.read()[0]['access']['used'],1)
             self.change(revision=3,providers=[],monthlyLimit=0)
@@ -55,8 +56,35 @@ class WorkspaceAccess(unittest.TestCase):
             self.assertEqual({r[1] for r in db.execute('pragma table_info(attempts)')},
                              {'role','workspace','month','stamp','revision','provider','model'})
 
-    def test_bad_or_stale_grants_and_unavailable_storage_stay_local(self):
-        for bad in (dict(providers=['unknown']),dict(providers=['openai','openai']),dict(providers=[]),
+    def test_single_switch_preserves_legacy_limits_without_transferring_consent(self):
+        self.change()
+        reserve=self.read()[1]
+        self.assertFalse(reserve('deepseek','unexpected-model'))
+        self.assertTrue(reserve('deepseek','deepseek-flash'))
+        with closing(sqlite3.connect(self.base/'assistant-access.db')) as db:
+            with db:db.execute('update grants set openai=1')
+            controls,reserve=self.read()
+            self.assertEqual(controls['access']['providers'],['deepseek'])
+            self.assertTrue(controls['access']['enabled'])
+            self.assertFalse(reserve('openai','retired'))
+            with db:db.execute('update grants set deepseek=0')
+            controls,disabled=self.read()
+            self.assertIsNone(disabled)
+            self.assertFalse(controls['standard'] or controls['deep'] or controls['access']['enabled'])
+            self.assertFalse(reserve('deepseek','deepseek-flash'))
+            self.assertEqual(controls['access']['monthlyLimit'],0)
+            self.assertEqual(controls['access']['used'],1)
+            for enabled,limit in [(1,1),(True,0),(False,2)]:
+                with self.assertRaises(ValueError):
+                    access.update(self.base,'primary','owner',dict(action='access',enabled=enabled,monthlyLimit=limit,revision=1))
+            access.update(self.base,'primary','owner',dict(action='access',enabled=True,monthlyLimit=2,revision=1))
+            self.assertTrue(self.read()[1]('deepseek','deepseek-flash'))
+            self.assertIsNone(self.read()[1])
+            self.assertEqual(db.execute('select deepseek,openai from grants order by revision').fetchall(),[(0,1),(1,0)])
+
+    def test_bad_or_stale_grants_and_unavailable_storage_block_requests(self):
+        for bad in (dict(providers=['unknown']),dict(providers=['openai']),dict(enabled=True),
+                    dict(providers=['deepseek','openai']),dict(providers=['openai','openai']),dict(providers=[]),
                     dict(monthlyLimit=0),dict(monthlyLimit=True),dict(monthlyLimit=-3),dict(workspace='primary')):
             with self.assertRaises(ValueError):self.change(**bad)
         with self.assertRaises(PermissionError):access.update(self.base,'primary','operator',self.grant)

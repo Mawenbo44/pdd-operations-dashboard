@@ -137,7 +137,7 @@ class FollowUpScope(TestCase):
         body.update(kwargs)
         return ai.respond(self.base,'mine',body,self.fetch,authorize=lambda *_:True)
 
-    def test_local_answer_and_comparison_recheck_after_assembling_the_report(self):
+    def test_notice_and_comparison_recheck_after_assembling_the_report(self):
         for module,func in ((ai,'format_metrics'),(dec,'compare')):
             with self.subTest(func=func),closing(sqlite3.connect(self.base/'registry.db')) as db:
                 with db:db.execute("update accounts set status='ready' where id=?",(self.a,))
@@ -235,16 +235,12 @@ class FollowUpScope(TestCase):
         self.assertEqual(comparison['evidenceHash'],decisions['comparison']['evidenceHash'])
 
 
-def reply(model='gpt-6.3-astra',text='请核对经营周期',deepseek=False):
+def reply(model='deepseek-flash',text='请核对经营周期'):
     conn=MagicMock()
     response=conn.getresponse.return_value
     response.status=200
-    if deepseek:
-        msg=dict(content=text,reasoning_content='隐藏字段')
-        body=dict(choices=[dict(finish_reason='stop',message=msg)])
-    else:
-        msg=dict(type='message',content=[dict(type='output_text',text=text)])
-        body=dict(status='completed',output=[msg])
+    msg=dict(content=text,reasoning_content='隐藏字段')
+    body=dict(choices=[dict(finish_reason='stop',message=msg)])
     if model is not None:body['model']=model
     response.read.return_value=json.dumps(body).encode()
     return conn
@@ -273,49 +269,47 @@ class ModelChecks(TestCase):
     def ask(self,q='利润怎么样',mode='deep'):
         return ai.respond(Path('.'),self.id(),dict(shops=[self.shop['id']],question=q,mode=mode),None,authorize=lambda *_:True)
 
-    def test_versioned_models_and_authorized_fallback(self):
-        primary=reply('gpt-6.3-astra-2026-12-01')
+    def test_verified_version_and_no_fallback_on_connection_error(self):
+        primary=reply('deepseek-flash-2026-12-01')
         failed=MagicMock()
         failed.connect.side_effect=TimeoutError()
-        backup=reply('deepseek-flash-2026-12-01',deepseek=True)
-        self.connect.side_effect=[primary,failed,backup]
+        self.connect.side_effect=[primary,failed]
         first=self.ask()
-        self.assertEqual((first['provider'],first['model']),('openai','gpt-6.3-astra-2026-12-01'))
+        self.assertEqual((first['kind'],first['provider'],first['model']),('answer','deepseek',''))
+        self.assertNotIn('隐藏字段',str(first))
+        self.assertNotIn('deepseek-flash',str(first))
+        self.assertEqual(json.loads(primary.request.call_args.args[2])['thinking']['type'],'enabled')
         second=self.ask()
         failed.request.assert_not_called()
-        self.assertEqual((second['provider'],second['model']),('deepseek','deepseek-flash-2026-12-01'))
-        self.assertIn('GPT 未连通',second['reason'])
-        self.assertNotIn('隐藏字段',str(second))
-        self.assertEqual(json.loads(backup.request.call_args.args[2])['thinking']['type'],'enabled')
+        self.assertEqual(second['kind'],'notice')
+        self.assertEqual([c.args[0] for c in self.connect.call_args_list],['api.deepseek.com']*2)
 
     def test_tool_queries_charge_each_request_with_workspace_isolation_and_expiry(self):
         clock=SimpleNamespace(monotonic=lambda:0)
         with patch.object(ai,'time',clock),patch.object(ai,'call_provider',
                 side_effect=['查证|实收变化','请核对经营周期']*5+['核对同店','再次核对']) as provider:
             for _ in range(5):
-                self.assertEqual(self.ask()['provider'],'openai')
+                self.assertEqual(self.ask()['provider'],'deepseek')
             self.assertIn('繁忙',self.ask()['reason'])
             self.assertEqual(provider.call_count,10)
             isolated=ai.respond(Path('.'),self.id()+'.other',
                                 dict(shops=[self.shop['id']],question='利润怎么样',mode='deep'),None,authorize=lambda *_:True)
-            self.assertEqual(isolated['provider'],'openai')
+            self.assertEqual(isolated['provider'],'deepseek')
             clock.monotonic=lambda:60
-            self.assertEqual(self.ask()['provider'],'openai')
+            self.assertEqual(self.ask()['provider'],'deepseek')
             self.assertEqual(provider.call_count,12)
 
-    def test_last_attempt_cannot_trigger_backup_or_tool_beyond_limit(self):
-        for answer in ('查证|成交波动',ai.BeforeRequestError()):
-            with patch.object(ai,'_calls',ai.defaultdict(ai.deque)), \
-                    patch.object(ai,'_slots',ai.threading.BoundedSemaphore(1)), \
-                    patch.object(ai,'call_provider',side_effect=['核对周期']*9+[answer]) as provider:
-                for _ in range(9):
-                    self.assertEqual(self.ask()['provider'],'openai')
-                self.assertIn('繁忙',self.ask()['reason'])
-                self.assertEqual(provider.call_count,10)
-                self.assertTrue(ai._slots.acquire(blocking=False))
-                ai._slots.release()
+    def test_last_attempt_cannot_trigger_tool_beyond_limit(self):
+        with patch.object(ai,'_slots',ai.threading.BoundedSemaphore(1)), \
+                patch.object(ai,'call_provider',side_effect=['核对周期']*9+['查证|成交波动']) as provider:
+            for _ in range(9):
+                self.assertEqual(self.ask()['provider'],'deepseek')
+            self.assertIn('繁忙',self.ask()['reason'])
+            self.assertEqual(provider.call_count,10)
+            self.assertTrue(ai._slots.acquire(blocking=False))
+            ai._slots.release()
 
-    def test_unclassified_amount_falls_back_without_showing_the_claim(self):
+    def test_unclassified_amount_returns_notice_without_showing_the_claim(self):
         self.connect.side_effect=[reply(text='店铺1本期利润是（99999）元[1]。')]
         result=self.ask()
         self.assertEqual(result['provider'],'local')
@@ -323,17 +317,14 @@ class ModelChecks(TestCase):
 
     def test_unconfirmed_models_never_relabelled(self):
         for mode,identity in [('standard',None),('standard','wrong'),('standard','deepseek-flash-2026-13-32'),
-                              ('deep',None),('deep','gpt-6.3-astra-other'),('deep','gpt-6.3-astra-2026-02-29')]:
-            self.connect.side_effect=[reply(identity,'不应展示',mode=='standard')]
+                              ('deep',None),('deep','gpt-6.3-astra'),('deep','deepseek-flash-2026-02-29')]:
+            self.connect.side_effect=[reply(identity,'不应展示')]
             result=self.ask(mode=mode)
             self.assertEqual(result['provider'],'local')
             self.assertNotIn('不应展示',result['answer'])
-        failed=MagicMock()
-        failed.connect.side_effect=TimeoutError()
-        self.connect.side_effect=[failed,reply('wrong','不应展示',True)]
-        self.assertEqual(self.ask()['provider'],'local')
+            self.assertEqual(result['kind'],'notice')
 
-    def test_gpt_timeout_after_submission_never_resends(self):
+    def test_timeout_after_submission_never_resends(self):
         conn=reply()
         conn.getresponse.side_effect=TimeoutError()
         self.connect.side_effect=[conn]
@@ -374,10 +365,10 @@ class ModelChecks(TestCase):
         first=reply(text='查证|履约去向')
         first.getresponse.side_effect=lambda:(setattr(clock,'monotonic',lambda:ai.ANSWER_SECONDS-2)
                                              or first.getresponse.return_value)
-        second=reply('gpt-6.3-astra-2026-12-01','已发货5单')
+        second=reply('deepseek-flash-2026-12-01','已发货5单')
         self.connect.side_effect=[first,second]
         with patch.object(ai,'time',clock):result=self.ask()
-        self.assertEqual(result['model'],'gpt-6.3-astra-2026-12-01')
+        self.assertEqual((result['kind'],result['model']),('answer',''))
         self.assertEqual(self.connect.call_args.kwargs['timeout'],2)
         self.assertEqual([c.args[0] for c in second.sock.settimeout.call_args_list],[2,2,2])
         self.assertEqual(result['sources'][-1]['target'],'sales.changes')
@@ -441,7 +432,7 @@ class ModelChecks(TestCase):
         conn.request.assert_called_once()
         self.assertEqual(self.connect.call_count,1)
 
-    def test_blocked_read_returns_locally_without_second_call(self):
+    def test_blocked_read_returns_notice_without_second_call(self):
         conn=reply()
         waiting,release,done=Event(),Event(),Event()
         def slow_read(limit):
