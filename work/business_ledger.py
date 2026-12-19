@@ -181,10 +181,13 @@ def save_bills(db,mid,start,end,bills,detail,*,observed_at=None):
         record(db,mid,'bills',counts,observed_at=observed_at)
 
 
-def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
+def collect_cash(folder,cdp,mid,port,first,last,*,force=False,closed_only=False):
     from incremental_collect import read_bills,windows
     from collect_details import resolve_mall_id
     recheck=allow_cash(folder,mid)
+    # On the daily run, the incremental reader owns today's live balance
+    # and the first post-cooldown access check. Do not clear a denial here.
+    if closed_only and recheck:return 'deferred'
     with closing(connect(folder)) as db:
         done={d for d,t in verified_days(db,mid,'bills').items() if t[:10]>d}
         missing=set(dates(first,last))-(set() if force else done)
@@ -192,6 +195,7 @@ def collect_cash(folder,cdp,mid,port,first,last,*,force=False):
         # Do not page through months of historical activity on the live screen.
         if recheck or (not force and len(missing)>14):
             missing.intersection_update({str(last)})
+        if closed_only:missing.discard(str(last))
         for start,end in windows(missing):
             detail={}
             try:
@@ -559,8 +563,10 @@ def enrich(cache,folder,mid,*,sales_db=None,_care_only=False):
         # absent charge is not proof of how much the platform or shop bore.
         from refund_links import receivable_refunds,successful_claims,accrual_cutoff
         out['receivable_as_of']=accrual_cutoff(observations,str(today),conflicts)
+        out['settling_orders']=set()
         accrued=receivable_refunds(db,mid,cases,evidence,old['bills'],complete,out['payment_proof'],str(today),
-                                    successful_claims(sales_db,mid),as_of=out['receivable_as_of'],live_claims=old['refunds'])
+                                    successful_claims(sales_db,mid),as_of=out['receivable_as_of'],live_claims=old['refunds'],
+                                    live_cache=old,settling=out['settling_orders'])
         out['accrued_refunds']=accrued
         out['refund_without_receipt']={r['day'] for r in cases if r['ref'] not in accrued and r['sn'] and r['day'] in complete
                 and r['sn'] not in receipts and not official.get(r['sn']) and not cached.get(r['sn'])}

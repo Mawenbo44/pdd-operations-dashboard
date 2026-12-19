@@ -30,7 +30,7 @@ class Recovery(unittest.TestCase):
         self.shop=dict(name='合成',mall_id=1,cdp_port=1234)
         self.enterContext(patch.object(collect_details,'resolve_mall_id',return_value=1))
 
-    def phase(self):
+    def phase(self,*,daily=False):
         # The repair stage must use the real plan, not depend on a full import.
         stack=self.enterContext
         stack(patch.dict(os.environ,PDD_ACCOUNT_DIR=str(self.f.root)))
@@ -48,11 +48,89 @@ class Recovery(unittest.TestCase):
             stack(patch.object(getattr(collect_phase,module),'collect'))
         stack(patch('launch_monitor.collect'))
         stack(patch('morning_review.repair_prior'))
-        return collect_phase.run(repair=True)
+        return collect_phase.run(daily=True) if daily else collect_phase.run(repair=True)
+
+    def test_daily_prioritizes_closed_sources_and_leaves_research_to_repair(self):
+        self.src.collect(self.row)
+        with self.f.db:
+            self.f.db.execute("delete from p_loaded where kind='refunds' and lo=?",(self.f.b,))
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.assertEqual(self.phase(daily=True),0)
+            self.assertEqual(read.call_count,1)
+            import morning_review
+            morning_review.repair_prior.assert_called_once()
+            for module in ('competition','ops_sourcing','ops_reviews','retail_feed'):
+                getattr(collect_phase,module).collect.assert_not_called()
+            for module in ('traffic','discount_evidence','refund_backfill','promotion_goods'):
+                getattr(collect_phase,module).collect.assert_called_once()
+            self.assertEqual(collect_phase.ad_ledger.collect.call_args.args[-1],self.last)
+            self.assertTrue(ledger.collect_cash.call_args.kwargs['closed_only'])
+            self.assertEqual(self.phase(),0)
+            self.assertEqual(read.call_count,1)
+            collect_phase.competition.collect.assert_called_once()
 
     def collect(self):
         import refund_recovery
         return refund_recovery.collect(self.f.root,self.cdp,self.shop,1,self.today)
+
+    def cached(self,row):
+        import incremental_profit
+        incremental_profit.save_cache(self.f.root,dict(mid=1,stamp=ledger.stamp(),sales={},bills={},
+            since=str(self.first),through=str(self.today),refund_days=[],refunds={'r':row}))
+
+    def test_cached_only_application_is_not_a_zero_and_tracks_the_verified_close(self):
+        import incremental_profit,refund_recovery
+        self.src.collect()
+        self.cached([self.f.b,None,'a',700,'待处理'])
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),{self.src.day})
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])):
+            with self.assertRaises(ValueError):self.collect()
+        self.assertEqual(self.f.db.execute('select count(*) from p_ref').fetchone()[0],0)
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.collect()
+            self.collect()
+            self.assertEqual(read.call_count,1)
+        quick=incremental_profit.read_cache(self.f.root,1)
+        self.assertEqual(quick['refunds']['r'],[self.f.b,self.f.b,'a',700,'退款成功'])
+        self.assertEqual(quick['refund_days'],[])
+        self.assertEqual(tuple(self.f.db.execute('select day,cents from p_ref').fetchone()),(self.f.b,700))
+
+    def test_old_pending_cache_and_new_official_close_agree_without_losing_one_cent_disputes(self):
+        import incremental_profit
+        self.src.collect(self.row)
+        self.cached([self.f.b,None,'a',700,'待消费者处理'])
+        with patch.object(profit_collect,'post',return_value=dict(total=1,list=[self.row])) as read:
+            self.collect()
+            self.collect()
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(incremental_profit.read_cache(self.f.root,1)['refunds']['r'][4],'退款成功')
+            for other in ([self.f.b,self.f.b,'a',701,'退款成功'],[self.f.b,None,'else',700,'待处理']):
+                self.cached(other)
+                with self.assertRaises(ValueError):self.collect()
+                self.assertEqual(incremental_profit.read_cache(self.f.root,1)['refunds']['r'],other)
+                self.assertEqual(self.f.db.execute('select cents from p_ref').fetchone()[0],700)
+
+    def test_daily_live_preserves_aftercare_fields_without_certifying_an_open_day(self):
+        import incremental_collect as ic, incremental_profit as ip, json
+        self.src.collect()
+        old=tuple(self.f.db.execute('select * from profit_scope').fetchone())
+        row=dict(self.row,createdAt=midnight(self.today),closeTime=midnight(self.today),
+                 mallId=1,unneeded='not retained')
+        with patch.object(ic,'find_pdd_page',return_value=dict(url='https://mms.pinduoduo.com/',webSocketDebuggerUrl='mock')), \
+                patch.object(ic,'resolve_mall_id',return_value=1),patch.object(ic,'CDP'), \
+                patch.object(ic,'merchant_pages',side_effect=[{}, {'r':row}]), \
+                patch.object(ic,'read_bills',return_value={}),patch.object(collect_details,'promotions',return_value=[]):
+            live=ic.collect(self.f.root,1,1234,daily=True)
+        self.assertEqual(live['errors'],[])
+        self.assertEqual(live['refund_days'],[str(self.today)])
+        self.assertEqual(ip.read_cache(self.f.root,1)['refunds']['r'][3],700)
+        self.assertEqual(tuple(self.f.db.execute('select cents,kind from p_ref').fetchone()),(700,'退款'))
+        self.assertEqual(tuple(self.f.ledger.execute('select amount,coupon from cases').fetchone()),(700,200))
+        self.assertEqual(tuple(self.f.db.execute('select * from profit_scope').fetchone()),old)
+        raw=json.loads(self.f.db.execute("select data from profit_source where kind='refunds'").fetchone()[0])
+        self.assertNotIn('unneeded',raw)
+        self.assertFalse(self.f.db.execute("select 1 from p_loaded where kind='refunds' and hi=?",(str(self.today),)).fetchone())
+        self.assertEqual(ledger.verified_days(self.f.ledger,1,'refunds')[str(self.today)][:10],str(self.today))
 
     def test_phase_recovers_exactly_the_failed_day_and_checks_both_books(self):
         f=self.f

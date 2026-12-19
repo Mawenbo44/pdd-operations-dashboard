@@ -100,16 +100,29 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.call('/status',addr=worker)[0],403)
         self.assertEqual(self.call('/status',identity.worker_headers(self.other),addr=worker)[0],403)
         self.assertEqual(daily_sync.read_status(self.shop)['revision'],5)
+        def check_mode(mode):
+            with patch.object(dashboard,'sync') as launch:
+                task.call_args.args[0]()
+                launch.assert_called_once_with(mode,False,locked=True)
         for i,path in enumerate(('/sync/full','/sync/review','/sync/repair'),1):
             dashboard.state['busy']=False
             self.assertEqual(daily_sync.request(self.shop,path),{})
             self.assertEqual(task.call_count,i)
+            check_mode(('daily','review','repair')[i-1])
+        self.assertEqual(self.call(self.url+'/sync/daily',self.hdr,b'')[0],404)
         for path in ('/sync/today','/sync','/sync/full'):
             dashboard.state['busy']=False
             self.assertEqual(self.call(self.url+path,self.hdr,b'')[0],202)
-        dashboard.state['busy']=False
-        web_binding.first_sync({'id':self.shop})
-        self.assertEqual(task.call_count,7)
+        check_mode(True)
+        # The binding callback sees a ready shop with a mall in both cases.
+        def bind(row,login,after_ready):
+            after_ready(dict(row,mall='1',status='ready'))
+        with patch.object(web_binding.accounts,'bind',side_effect=bind):
+            for old,mode in ((None,True),('1','daily')):
+                dashboard.state['busy']=False
+                web_binding.worker(dict(id=self.shop,mall=old))
+                check_mode(mode)
+        self.assertEqual(task.call_count,8)
         hdr={'X-Pdd-Schedule':'1','X-Pdd-Job-Token':identity.credential('schedule'),
              'X-Dashboard':'sync','Origin':web.ORIGIN}
         for uri,body in [(self.url+'/profit/save',b'{}'),('/accounts/add',b'{}'),

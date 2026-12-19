@@ -2,6 +2,8 @@
 from collections import Counter,defaultdict
 from itertools import permutations
 
+from open_settlement import NOTE as SETTLING_NOTE
+
 
 def _order(row):
     return (row['mid'] if 'mid' in row.keys() else None,row['sn'])
@@ -252,13 +254,14 @@ def reconcile(cases,bills,verified):
 
 
 ACCRUAL_NOTE='退款成功，已冲减应收，尚未见资金扣账'
+OFFSET_NOTES=(ACCRUAL_NOTE,SETTLING_NOTE)
 OPEN_DEBIT_NOTE='已见当日扣账，待日终确认'
 
 
 def verified_offset(row,offsets):
     """Only project an accrual if both ledgers certified this exact unposted claim."""
     if (not offsets or len(row)<18 or not row[1] or not row[2] or not row[16]
-            or row[10]!='退款成功' or row[14]!=ACCRUAL_NOTE
+            or row[10]!='退款成功' or row[14] not in OFFSET_NOTES
             or row[6] is not None or row[7] is not None or type(row[17]) is not int or row[17]!=0
             or type(row[5]) is not int or row[5]<=0):
         return None
@@ -289,12 +292,12 @@ def accrual_cutoff(observations,today,conflicts):
     return None
 
 
-def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, claims, *, as_of=None,live_claims=None):
+def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, claims, *, as_of=None,live_claims=None,live_cache=None,settling=None):
     """A completed partial refund reduces an open receivable, never creates a cash posting.
 
     Require all successful cases on the order, shipped unreceived sale, original payment,
-    fresh order recheck and a continuous closed cash ledger. Any receipt, reversal
-    or refund posting returns the order to normal cash reconciliation.
+    fresh order recheck and a continuous closed cash ledger. A fully matched pair on
+    the open day may preserve a previously proved expense until that day closes.
     """
     from datetime import date, timedelta
     from business_ledger import observed_stamp, stamp
@@ -308,16 +311,24 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
     successful=defaultdict(list)
     for r in cases:
         if r['status']=='退款成功':successful[r['sn']].append(r)
+    from open_settlement import pairs,continues,SHIPPED
+    open_day=as_of[:10] if as_of else today
+    moving={}
+    if (settling is not None and 'order_recheck_history' in tables and open_day not in settled
+            and blocked.intersection(successful)):
+        moving=pairs(db,mid,bills,live_cache,open_day,now,blocked.intersection(successful))
+    denied=set()
     claim_count=Counter(v[0] for v in claims.values())
     for ref,(_,closed,sn,amount,status) in (live_claims or {}).items():
         official=claims.get(ref)
         if status=='退款成功' or official:
             if status!='退款成功' or not official or official[:3]!=(sn,closed,amount):
-                blocked.add(sn)
-                if official:blocked.add(official[0])
+                denied.add(sn)
+                if official:denied.add(official[0])
     result={}
     for sn,group in successful.items():
-        if not sn or sn in blocked or claim_count[sn]!=len(group) or len({r['ref'] for r in group})!=len(group):
+        if (not sn or sn in denied or (sn in blocked and sn not in moving)
+                or claim_count[sn]!=len(group) or len({r['ref'] for r in group})!=len(group)):
             continue
         if any(not r['ref'] or not r['day'] or r['day'] not in settled
                 or ('mid' in r.keys() and r['mid']!=mid)
@@ -336,15 +347,17 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
         if len(rows)!=1:continue
         sold,buyer,coupon,gross,state,deal,shipped,received,paid,promo,income,status,latest,amount,checked=rows[0]
         checked=observed_stamp(checked)
-        if (not sold or not deal or not shipped or received or not checked or checked>now or checked[:10]<=day
+        if (not sold or not deal or not shipped or not checked or checked>now or checked[:10]<=day
                 or not sold==deal[:10]<=min(r['opened'] for r in group) or not deal<=shipped
                 or shipped[:10]>min(r['day'] for r in group)
-                or not state==status==latest=='已发货，退款成功'
+                or state!=status or (sn not in moving and (received or not state==latest==SHIPPED))
                 or any(type(v) is not int or v<0 for v in (buyer,coupon,gross,paid,promo,income,amount))
                 or not value<buyer==paid or coupon!=promo
                 or any(type(r['order_amount']) is not int or r['order_amount']!=buyer for r in group)
                 or not buyer+coupon==gross==income==amount
                 or (payments or {}).get(sold,{}).get('verified') is not True):
+            continue
+        if sn in moving and not continues(db,mid,sn,group,moving[sn],buyer,coupon,latest,checked,day,open_day):
             continue
         try:start=date.fromisoformat(sold)
         except ValueError:continue
@@ -358,4 +371,5 @@ def receivable_refunds(db, mid, cases, bills, cached, settled, payments, today, 
         n=(end-start).days
         if 0<n<=90 and all(str(start+timedelta(days=i)) in settled for i in range(n)):
             for r in group:result[r['ref']]=(sn,r['day'],r['amount'])
+            if sn in moving:settling.add(sn)
     return result

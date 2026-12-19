@@ -32,7 +32,32 @@ def initialize(folder):
             module.init(db)
 
 
-def run(*, discounts_only=False, repair=False):
+def collect_research(folder,cdp,mid,port):
+    # Optional pricing evidence must never invalidate an accounting job.
+    try:
+        competition.collect(folder,cdp,mid,port)
+    except Exception:
+        ledger.mark(folder,mid,'competition','error','平台机会商品暂不可用，保留上次快照。')
+    try:
+        ops_sourcing.collect(folder,cdp,mid,port)
+    except Exception:
+        ledger.mark(folder,mid,'wholesale','error','批发采购暂不可用，保留上次有效快照。')
+    try:
+        ops_reviews.collect(folder,cdp,mid,port)
+    except Exception:
+        ledger.mark(folder,mid,'review_mix','error','本次评价样本未能核验，保留上次结果。')
+    try:
+        retail_feed.collect(folder,cdp,mid,port)
+    except Exception:
+        ledger.mark(folder,mid,'retail_feed','error','零售线索暂不可用。')
+    try:
+        import launch_monitor
+        launch_monitor.collect(folder,mid)
+    except Exception:
+        ledger.mark(folder,mid,'buyer_monitor','error','买家端未核验成功，保留上次结果。')
+
+
+def run(*, discounts_only=False, repair=False, daily=False):
     from collect_details import CM,connect_shop,resolve_mall_id
     folder=Path(os.environ['PDD_ACCOUNT_DIR']).resolve()
     account=account_manager.get(folder.name)
@@ -65,28 +90,31 @@ def run(*, discounts_only=False, repair=False):
             return 0
         archive_due=None
         recovery=[]
-        if repair:
+        if repair or daily:
             import morning_review
             recovery=[
                 ('refund_days','售后申请日补采',lambda:refund_recovery.collect(folder,cdp,shop,mid,last)),
                 ('trade_days','历史交易日报补采',lambda:morning_review.repair_prior(folder,cdp,mid,last)),
             ]
+        yesterday=last-dt.timedelta(days=1)
+        balances=[] if daily else [('fund_view','资金概览与保证金',lambda:fund_view.collect(folder,cdp,mid,port,first))]
         for source,label,collect in (
-            ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last)),
-            ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            ('bills','在线资金明细',lambda:ledger.collect_cash(folder,cdp,mid,port,first,last,closed_only=daily)),
+            ('bill_export','已结日货款账单',lambda:statement_sync.repair_closed_days(folder,cdp,mid,port,first,yesterday)),
             *recovery,
-            ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,last-dt.timedelta(days=1))),
-            ('fund_view','资金概览与保证金',lambda:fund_view.collect(folder,cdp,mid,port,first)),
-            ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,last)),
-            ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True)),
-            ('trade_display','交易日报空值复核',lambda:trade_display.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
+            ('refund_backfill','跨期售后',lambda:refund_backfill.collect(folder,cdp,mid,first,yesterday)),
+            *balances,
+            ('ad_account','推广账户',lambda:ad_ledger.collect(folder,cdp,mid,port,first,yesterday if daily else last)),
+            ('traffic','商品或店铺流量',lambda:traffic.collect(folder,cdp,mid,retry=True,gaps_only=daily)),
+            ('trade_display','交易日报空值复核',lambda:trade_display.collect(folder,cdp,mid,port,first,yesterday)),
             ('archive_sku','历史订单规格及跨期回款',lambda:archived_orders.collect(folder,cdp,mid,port,first)),
             ('receivables','待核回款订单',lambda:receivable_check.collect(folder,cdp,mid,first)),
-            ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,last-dt.timedelta(days=1))),
-            ('ad_products','推广商品分天报表',lambda:promotion_goods.collect(folder,cdp,mid,port,first,last-dt.timedelta(days=1)))):
+            ('ad_report','推广分天报表',lambda:statement_sync.collect_reports(folder,cdp,mid,port,first,yesterday)),
+            ('ad_products','推广商品分天报表',lambda:promotion_goods.collect(folder,cdp,mid,port,first,yesterday))):
             try:
                 resolve_mall_id(cdp,[],mid)
                 status=collect()
+                if source=='bills' and status=='deferred':continue
                 if status=='waiting' and source in ('trade_display','traffic'):
                     ledger.mark(folder,mid,source,'waiting','昨日'+label+'待发布，保留已有数据。')
                 else:ledger.mark(folder,mid,source,'ok','')
@@ -103,28 +131,7 @@ def run(*, discounts_only=False, repair=False):
             discount_evidence.collect(folder,cdp,mid,port)
         except Exception:
             ledger.mark(folder,mid,'order_discounts','error','订单优惠明细待补，未核对的金额保留待核。')
-        # Optional pricing evidence must never invalidate an accounting job.
-        try:
-            competition.collect(folder,cdp,mid,port)
-        except Exception:
-            ledger.mark(folder,mid,'competition','error','平台机会商品暂不可用，保留上次快照。')
-        try:
-            ops_sourcing.collect(folder,cdp,mid,port)
-        except Exception:
-            ledger.mark(folder,mid,'wholesale','error','批发采购暂不可用，保留上次有效快照。')
-        try:
-            ops_reviews.collect(folder,cdp,mid,port)
-        except Exception:
-            ledger.mark(folder,mid,'review_mix','error','本次评价样本未能核验，保留上次结果。')
-        try:
-            retail_feed.collect(folder,cdp,mid,port)
-        except Exception:
-            ledger.mark(folder,mid,'retail_feed','error','零售线索暂不可用。')
-        try:
-            import launch_monitor
-            launch_monitor.collect(folder,mid)
-        except Exception:
-            ledger.mark(folder,mid,'buyer_monitor','error','买家端未核验成功，保留上次结果。')
+        if not daily:collect_research(folder,cdp,mid,port)
         # Use time already spent on other business sources. Never sleep on the
         # shop lock or generate another file after an uncertain submission.
         if archive_due and dt.datetime.now(ledger.TZ)>=archive_due:
@@ -144,4 +151,5 @@ def run(*, discounts_only=False, repair=False):
 
 
 if __name__=='__main__':
-    raise SystemExit(run(discounts_only=sys.argv[1:]==['--discounts-only'], repair=sys.argv[1:]==['--repair']))
+    raise SystemExit(run(discounts_only=sys.argv[1:]==['--discounts-only'], repair=sys.argv[1:]==['--repair'],
+                         daily=sys.argv[1:]==['--daily']))

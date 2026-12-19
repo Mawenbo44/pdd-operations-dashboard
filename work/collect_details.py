@@ -231,11 +231,11 @@ def connect_shop(shop):
         raise
 
 
-def _daily_windows(cdp, shop, mid, c, days, end):
+def _daily_windows(cdp, shop, mid, c, days, end, *, targeted=False):
     """Request historical windows, accepting only dates actually in each response."""
     outstanding = set(days)
     states = {}
-    exclusive = False
+    exclusive = targeted
     today = dt.datetime.now(TZ).date()
     while outstanding:
         if states:
@@ -252,7 +252,7 @@ def _daily_windows(cdp, shop, mid, c, days, end):
                 day = dt.date.fromisoformat(row['stateDate'])
                 # Keep the normal platform window on a quick sync. For historical
                 # requests ignore repeated latest-day lists or unrelated dates.
-                if day in outstanding or (anchor == end and 0 <= (end-day).days < 30):
+                if day in outstanding or (not targeted and anchor == end and 0 <= (end-day).days < 30):
                     rows.append(row)
             resolve_mall_id(cdp,[],mid)
             saved = DS.save_daily(c,mid,rows)
@@ -317,7 +317,7 @@ def reconciled_daily(c,mid):
         return set()
 
 
-def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
+def collect_one(shop,start,end,backfill=False,*,backfill_days=0,daily=False):
     c = DS.connect()
     result = dict(shop=shop['name'],mall_id=shop.get('mall_id'),sections={})
     cdp = None
@@ -341,9 +341,9 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
                             pass  # Optional photo library must not affect verified inventory.
                     result['sections'][kind] = dict(ok=complete,rows=len(rows),skus=len(skus))
                 else:
-                    days = DS.pending_days(c,mid,kind,start,end,backfill_days,gaps_only=backfill)
-                    if kind=='daily' and backfill_days:
-                        days -= {day for day in reconciled_daily(c,mid) if day<start}
+                    days = DS.pending_days(c,mid,kind,start,end,backfill_days,gaps_only=backfill or daily)
+                    if kind=='daily' and days and (backfill_days or daily):
+                        days -= {day for day in reconciled_daily(c,mid) if daily or day<start}
                     remaining = 0
                     if kind=='promotion':
                         if not backfill and os.getenv('PDD_ACCOUNT_DIR'):
@@ -366,11 +366,15 @@ def collect_one(shop,start,end,backfill=False,*,backfill_days=0):
                         continue
                     scope = f'{min(days)} 至 {end}，本次请求 {len(days)} 天'
                     if kind=='daily':
-                        states = _daily_windows(cdp,shop['name'],mid,c,days,end)
+                        # A shop may renew its login before the platform's 03:00 release.
+                        # Do not accept a placeholder or replace an earlier observation.
+                        wait = {d for d in days if daily and not DS.report_released(str(d),DS.now())}
+                        states = _daily_windows(cdp,shop['name'],mid,c,days-wait,end,targeted=daily)
+                        states.update(dict.fromkeys(wait,'partial'))
                         # Recheck against the new snapshot, never reuse pre-refresh proof.
                         if any(s=='partial' for s in states.values()):
                             for day in reconciled_daily(c,mid):
-                                if states.get(day)=='partial':states[day]='complete'
+                                if day not in wait and states.get(day)=='partial':states[day]='complete'
                         count = sum(s=='complete' for s in states.values())
                     else:
                         states,count = _promotion_days(cdp,shop['name'],mid,c,days)
@@ -537,6 +541,7 @@ def main():
     p.add_argument('--shop')
     p.add_argument('--backfill-promotion',action='store_true',
                    help='仅补采尚未核实的推广日，跳过已核实的历史日期')
+    p.add_argument('--daily',action='store_true',help='只读取指定店铺尚未核实的昨日数据和最新目录')
     p.add_argument('--capture-orders',action='store_true')
     p.add_argument('--seconds',type=int,default=120)
     yesterday=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()-dt.timedelta(days=1)
@@ -546,6 +551,9 @@ def main():
                    help='额外补齐截止日前 N 天内缺失、待核或尚未跨日复核的数据')
     a=p.parse_args()
     start,end=dt.date.fromisoformat(a.start),dt.date.fromisoformat(a.end)
+    if a.daily and (not a.shop or start!=yesterday or end!=yesterday or a.backfill_days
+                    or a.backfill_promotion or a.capture_orders):
+        p.error('每日采集仅支持单店昨日')
     if not 0 <= (end-start).days <= 89 or not 0 <= a.backfill_days <= 89:
         p.error('Date range must be 1..90 days and --backfill-days must be 0..89')
     if end > dt.datetime.now(TZ).date():
@@ -561,7 +569,7 @@ def main():
             time.sleep(8)
         try:
             r=capture_orders(shop,a.seconds) if a.capture_orders else collect_one(
-                shop,start,end,a.backfill_promotion,backfill_days=a.backfill_days)
+                shop,start,end,a.backfill_promotion,backfill_days=a.backfill_days,daily=a.daily)
         except Exception as exc:
             r={'ok':False,'shop':shop['name'],'error':str(exc)}
             if a.capture_orders and shop.get('mall_id'):

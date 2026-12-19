@@ -376,7 +376,7 @@ def summarize(cache, db, *, pending_orders=None):
             d['cash'] += amount
         elif leg=='principal':
             # Never deduct a second time on the posting date.
-            if sn in confirmed:continue
+            if sn in confirmed or sn in cache.get('settling_orders',()):continue
             if date in closed_days or not sn:
                 d['refundGap'] = True
             else:

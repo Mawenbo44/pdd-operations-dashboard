@@ -99,6 +99,23 @@ class OrderChecks(unittest.TestCase):
         self.sale(buyer=899,promo=101)
         self.assertEqual(self.read(prior=prior)['a']['成交日'],A)
 
+    def test_prior_expense_with_a_matching_open_pair_waits_for_close(self):
+        from open_settlement import NOTE
+        self.sale(status='已发货，退款成功')
+        self.orders[0][10]=NOTE
+        self.claim(amount=90,debit=None,returned=None)
+        self.claims[0][14]=NOTE
+        self.pay(day=TODAY)
+        self.settle(amount=-90,day=TODAY)
+        self.pending=[[A,'a',1000,1000,None,'已发货，退款成功','已收货，退款成功',None,'一致',90,910,NOTE]]
+        row=self.read()['a']
+        self.assertEqual(row['核验状态'],'待日终')
+        self.assertIsNone(row['本金差额¥'])
+        self.assertIsNone(row['回款差额¥'])
+        self.assertEqual(self.read({'a'})['a']['核验状态'],'待核')
+        self.cash[-1][4]=-89
+        self.assertEqual(self.read()['a']['核验状态'],'待核')
+
     def test_accrual_keeps_unseen_debit_empty(self):
         self.sale(status='已发货，退款成功')
         self.claim(amount=300,debit=None,returned=None)

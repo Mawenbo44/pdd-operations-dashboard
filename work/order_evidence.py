@@ -22,6 +22,9 @@ def init(db):
         qty integer,spec text,reason text,kind text,status text,coupon integer,order_amount integer,
         checked text,primary key(mid,ref));
        create index if not exists case_orders on cases(mid,sn);
+       create table if not exists refund_shipments(
+        mid integer,sn text,checked text,rechecked text,deal text,shipped text,buyer integer,
+        promo integer,gross integer,replaced text,primary key(mid,sn,rechecked));
        create table if not exists changes(mid integer,sn text,checked text,previous text,current text,
         primary key(mid,sn,checked));
     """)
@@ -193,9 +196,9 @@ def case_conflicts(db, mid, rows, counts, *, disputed=(), archived=()):
     return issues
 
 
-def write_cases(db, mid, rows, counts):
+def write_cases(db, mid, rows, counts, *, observed_at=None):
     db.executemany('insert or replace into cases values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows.values())
-    record(db, mid, 'refunds', counts)
+    record(db, mid, 'refunds', counts, observed_at=observed_at)
 
 
 def cases(db, mid, items, start, end):

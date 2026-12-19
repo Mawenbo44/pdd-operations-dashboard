@@ -119,11 +119,11 @@ def report(folder,mid,label,*,refund_facts=False,on_evidence=None):
             cache=read_cache(folder,mid)
             return build(db,mid,label,verified_promotion_days(source,mid),service_expenses.decisions(folder,mid),
                          read_checked(folder,mid,db,cache),refund_facts=refund_facts,
-                         on_evidence=on_evidence,
+                         on_evidence=on_evidence,live_cache=cache,
                          cached_bills=(cache or {}).get('bills',{}),cached_refunds=(cache or {}).get('refunds',{}))
 
 
-def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None,cached_refunds=None,on_evidence=None):
+def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,cached_bills=None,cached_refunds=None,on_evidence=None,live_cache=None):
     import service_expenses as services
     from business_ledger import is_shipping_compensation
     from receivable_check import OPEN_PAID,OPEN_RETURN,OPEN_PARTIAL,delivery_progress
@@ -301,8 +301,11 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
     claims=successful_claims(db,mid,attached=True)
     aftersale_orders={r['sn'] for r in cases} | {claim[0] for claim in claims.values()}
     result['receivableAsOf']=accrual_cutoff(scopes['bills'],hi,conflicts_in_bills)
+    from refund_links import SETTLING_NOTE
+    settling=set()
     accrued=receivable_refunds(db,mid,cases,all_bills,cached_bills,settled,payments,hi,claims,
-                               as_of=result['receivableAsOf'],live_claims=cached_refunds)
+                               as_of=result['receivableAsOf'],live_claims=cached_refunds,
+                               live_cache=live_cache,settling=settling)
     result['receivableRefunds']=defaultdict(dict)
     reductions_by_order=Counter()
     for ref,(sn,day,amount) in accrued.items():
@@ -348,7 +351,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if cat=='申诉补回' and entry[10] and candidate_count[entry[10]]>1:
             entry[9:11]=['多笔申诉补回对应同一笔扣款，待核',None]
         elif cat in ('订单退款','退款退券'):
-            if bid in assigned:entry[9]='已核售后 '+str(assigned[bid])
+            if sn in settling:entry[9]=SETTLING_NOTE
+            elif bid in assigned:entry[9]='已核售后 '+str(assigned[bid])
             elif bid in order_bids:entry[9]='订单已核，同单退券待分配'
             elif not sn:entry[9]='来源缺订单号，扣账待核'
             elif not success_count[sn]:entry[9]='未见对应成功售后，扣账待核'
@@ -447,8 +451,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
         if len(lines)>1:note='多行原值，勿重复汇总'
         due,net=review_due(r['status'],r['received'],paid,successful,charged_sn.get(sn),issue)
         partial_refund=due and successful is not None
-        if sn in reductions_by_order and not issue:
-            note='已冲减应收，等待资金结算'
+        if sn in reductions_by_order and (not issue or sn in settling):
+            note=SETTLING_NOTE if sn in settling else '已冲减应收，等待资金结算'
             net=r['received']-reductions_by_order[sn]
         elif sn in unresolved or sn in unknown_orders:
             note+='，退款扣账待核'
@@ -485,7 +489,8 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
                       and state=='已发货，退款成功' and current['order_amount']==r['paid']
                       and type(r['paid']) is int and 0<successful<r['paid']):
                     reason=OPEN_PARTIAL
-            if state and changed and reason!=OPEN_PAID:reason+='，订单状态变化'
+            if sn in settling and sn not in disputed:reason=SETTLING_NOTE
+            elif state and changed and reason!=OPEN_PAID:reason+='，订单状态变化'
             delta=r['received']-paid if paid is not None and not issue.startswith(UNVERIFIED) else None
             pending.append([d,sn,r['received'],paid,delta,r['status'],
                             state,stamp,verification,successful,net if partial_refund else None,reason])
@@ -575,7 +580,7 @@ def build(db,mid,label,official,choices=None,payments=None,*,refund_facts=False,
             elif not candidates and len(by_title)==1:
                 hint,basis=next(iter(by_title)),'同店商品名与规格唯一对应，缺原单'
         if r['ref'] in accrued:
-            reason=ACCRUAL_NOTE
+            reason=SETTLING_NOTE if sn in settling else ACCRUAL_NOTE
         elif d and (debit is None or v is None or not refid):
             provisional=[b for b in principal[sn] if b['day']==hi and b['day']>=d and -b['amount']==r['amount']]
             seen=provisional[0] if len(provisional)==len(principal[sn])==1 and success_count[sn]==1 and not debit else None

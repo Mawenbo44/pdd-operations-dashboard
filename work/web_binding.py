@@ -63,13 +63,16 @@ def login(row,env):
         child(['/usr/bin/python3',str(Path(__file__).with_name('bind_stream.py')),str(sock),str(rfb)],login_env)
         return accounts.cli(login_env,['add','新店铺','--port',str(row['chrome']),'--label',row['label']],720)
 
-def first_sync(row):
+def first_sync(row,*,resume=False):
     base=accounts.open_account(row['id']).rstrip('/')
     headers={'Origin':base,'X-Dashboard':'sync',**worker_headers(row['id'])}
     with closing(HTTPConnection('127.0.0.1',urlsplit(base).port,timeout=15)) as client:
-        client.request('POST','/sync/full',headers=headers)
+        client.request('POST','/sync/daily' if resume else '/sync/full',headers=headers)
         if client.getresponse().status!=202: raise ValueError('采集启动失败')
-    accounts.update(row['id'],'ready','已启动首次全量采集，可在看板查看进度。')
+    message='已恢复登录，正在补采缺失数据。' if resume else '已启动首次全量采集，可在看板查看进度。'
+    accounts.update(row['id'],'ready',message)
 
 def worker(row):
-    accounts.bind(row,login=login,after_ready=first_sync)
+    # The ready callback always has a mall. Decide from the pre-login record.
+    resume=bool(row.get('mall'))
+    accounts.bind(row,login=login,after_ready=lambda ready:first_sync(ready,resume=resume))

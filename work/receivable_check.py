@@ -13,6 +13,18 @@ from source_identity import matches_mall
 def init(db):
     db.execute("""create table if not exists order_recheck(
         mid integer,sn text,checked text,status text,received integer,primary key(mid,sn))""")
+    db.execute("""create table if not exists order_recheck_history(
+        mid integer,sn text,checked text,status text,received integer,replaced text,
+        primary key(mid,sn,replaced))""")
+
+
+def save_checks(db,rows):
+    """Retain the previous observation when a status or amount actually changes."""
+    db.executemany("""insert into order_recheck_history
+        select mid,sn,checked,status,received,? from order_recheck
+        where mid=? and sn=? and (status is not ? or received is not ?)""",
+        [(at,mid,sn,status,amount) for mid,sn,at,status,amount in rows])
+    db.executemany("insert or replace into order_recheck values(?,?,?,?,?)",rows)
 
 
 def refund_totals(cases,links,order_only):
@@ -227,7 +239,7 @@ def collect(folder,cdp,mid,first):
                     output.append((mid,sn,stamp(),*verify_record(r,needed[sn],sn=sn,mid=mid)))
             resolve_mall_id(cdp,[],mid)
             with db:
-                db.executemany("insert or replace into order_recheck values(?,?,?,?,?)",output)
+                save_checks(db,output)
             remaining.difference_update(item[1] for item in output)
             time.sleep(1.5)
         print('回款订单复核',len(needed)-len(remaining),'/',len(needed),flush=True)

@@ -40,6 +40,38 @@ class IncrementalTests(unittest.TestCase):
         save_cache(self.root,self.prior)
         return ic.collect(self.root,1,0)
 
+    def test_daily_live_reader_keeps_old_rows_but_only_grants_coverage_to_today(self):
+        old=str(self.today-dt.timedelta(days=18))
+        old_bill={'old':[old,'',-20,'技术服务费','技术服务费','']}
+        sales={'a':[old,200,'12','蓝',1]}
+        refunds={'r':[old,str(self.yesterday),'a',200,'退款成功']}
+        self.prior.update(since=old,through=old,bills=old_bill,sales=sales,refunds=refunds)
+        save_cache(self.root,self.prior)
+        result=ic.collect(self.root,1,0,daily=True)
+        self.assertEqual(result['errors'],[])
+        self.assertEqual((result['bills'],result['sales'],result['refunds']),(old_bill,sales,refunds))
+        self.assertEqual(self.pages.call_count,2)
+        order,refund=[c.args[2] for c in self.pages.call_args_list]
+        self.assertEqual(order['groupStartTime'],ic.midnight(self.yesterday))
+        self.assertEqual(refund['startCreatedTime'],ic.midnight(self.today))
+        self.bills.assert_called_once_with(0,1,self.today,self.today)
+        self.assertEqual(self.ads.call_count,1)
+        self.assertEqual(self.ads.call_args.args[3:5],(self.today,self.today))
+        for key in ('order_days','refund_days','bill_days','ad_days'):
+            self.assertEqual(result[key],[str(self.today)])
+
+    def test_daily_live_failure_cannot_convert_yesterdays_partial_activity_to_a_close(self):
+        self.prior.update(through=str(self.yesterday),
+                          refunds={'q':[str(self.yesterday),None,'a',200,'待处理']})
+        save_cache(self.root,self.prior)
+        self.pages.side_effect=ValueError('网络中断')
+        result=ic.collect(self.root,1,0,daily=True)
+        self.assertEqual(result['refunds'],self.prior['refunds'])
+        self.assertTrue(result['errors'])
+        self.assertEqual(result['refund_days'],[])
+        self.assertEqual(result['order_days'],[])
+        self.assertEqual(result['bill_days'],[str(self.today)])
+
     def test_live_bill_window_ignores_retired_dates_and_retries_real_gaps(self):
         import business_ledger as ledger
         import collect_phase
@@ -86,6 +118,21 @@ class IncrementalTests(unittest.TestCase):
             self.assertIn(str(self.today),result['errors'][0])
             self.assertEqual(ic.collect(self.root,1,0)['errors'],[])
             self.assertIn(str(self.today),read_cache(self.root,1)['bill_days'])
+
+    def test_daily_quick_crossing_midnight_revokes_every_intraday_source(self):
+        class Clock(dt.datetime):
+            current=dt.datetime.combine(self.today,dt.time(23,59,59),ic.TZ)
+            @classmethod
+            def now(cls,tz=None):return cls.current.astimezone(tz)
+        def read(*args):
+            Clock.current+=dt.timedelta(seconds=2)
+            return {}
+        self.bills.side_effect=read
+        with patch.object(dt,'datetime',Clock):
+            result=ic.collect(self.root,1,0,daily=True)
+            self.assertTrue(result['errors'])
+            for key in ('order_days','refund_days','bill_days','ad_days'):
+                self.assertNotIn(str(self.today),result[key])
 
     def test_legacy_zero_and_complete_days(self):
         result = self.collect()

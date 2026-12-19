@@ -53,8 +53,10 @@ def needed(db,folder,mid,first):
         have_payment={r[0] for r in db.execute('select sn from payment_orders where mid=?',(mid,))}
     else:have_payment=set()
     missing=defaultdict(list)
+    # Today's applications can belong to today's sales. Their absence from
+    # the last closed export is not a request for a three-month-old order.
     for sn,spec,qty,status in db.execute("""select sn,spec,qty,status from cases
-                         where mid=? and coalesce(day,opened)>=?""",(mid,str(first))):
+                         where mid=? and coalesce(day,opened)>=? and opened<?""",(mid,str(first),stamp()[:10])):
         if not sn or sn in recorded or not spec or not qty:continue
         if sn not in specs or (status=='退款成功' and sn not in stages and sn not in have_payment):
             missing[sn].append((spec,qty))

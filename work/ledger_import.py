@@ -46,8 +46,12 @@ def transaction(folder, mid, *, payments=False):
             yield db
 
 
-def refund_snapshot(folder, mid, items, first, last, *, window=None):
+def refund_snapshot(folder, mid, items, first, last, *, window=None, intraday_at=None):
     """Main list includes today. History lookups include only complete application days."""
+    if intraday_at is not None:
+        observed = ledger.observed_stamp(intraday_at)
+        if window or not observed or first!=last or observed[:10]!=str(first) or observed>ledger.stamp():
+            raise ValueError('当日售后快照时间与申请日不符')
     partial = first is None and last is None
     if partial:
         now = ledger.stamp()
@@ -88,13 +92,13 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None):
                     where s.mid=? and s.source='refunds' and s.n>0""", (mid,)):
                 if day in counts and counts[day]<n:
                     raise RefundConflict('售后申请数少于两账原有记录，保留上次覆盖')
-        evidence.write_cases(db, mid, valid, counts)
+        evidence.write_cases(db, mid, valid, counts, observed_at=intraday_at)
         if window and not issues:
             db.execute("""create table if not exists profit_scope(
                 shop integer,kind text,start integer,end integer,total integer,primary key(shop,kind))""")
             db.execute("insert or replace into profit_scope values(?,'refunds',?,?,?)",
                        (mid, *window, len(rows)))
-        if window:
+        if window or intraday_at:
             counts.pop(str(last), None)  # Today is not a closed application day.
         db.executemany("insert or replace into p_loaded values(?,'refunds',?,?,?)",
                        [(mid, day, day, n) for day, n in counts.items()])
@@ -197,6 +201,9 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
             sales.pop(sn)
         import_conflicts.update(db, mid, 'orders', sales, issues)
         complete = scope - import_conflicts.pending_days(db, mid, 'orders')
+        if payments and groups:
+            from open_settlement import retain_shipments
+            retain_shipments(db,mid,groups,payment_rows,observed)
         evidence.write_parts(db, mid, groups, complete, observed_at=observed)
         profit_import.write_sales(db, sales)
         order_bundles.persist(db,mid,{sn:b for sn,b in bundles.items() if sn in sales})

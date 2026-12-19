@@ -317,7 +317,7 @@ def _product_rows(data,mid,gid):
     return items
 
 
-def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,only_products=False):
+def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,only_products=False,gaps_only=False):
     from collect_details import resolve_mall_id,post,EndpointUnavailable
     now=dt.datetime.now(TZ)
     today=now.date()
@@ -338,7 +338,7 @@ def collect(directory,cdp,mid,*,retry=False,only_shop=False,only_peers=False,onl
             due=set() if only_peers else set(dates(max(today-dt.timedelta(days=89),first),last))
             if not only_peers and (retry or offset):
                 due-=ready
-                if not offset and now.hour>=3:due.add(str(last))
+                if not gaps_only and not offset and now.hour>=3:due.add(str(last))
             try:
                 if not offset:peer_daily.init(db)
                 peer_due=peer_enabled and peer_daily.missing(db,mid,first,last)

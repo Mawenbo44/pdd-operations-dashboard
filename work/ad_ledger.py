@@ -154,11 +154,21 @@ def checked_days(db,mid):
     return {day for day,row in accounts.items() if row['settled'] and not row['unknown']} - promotion_rechecks(db,mid,accounts)
 
 
+def outstanding(db,mid,first,last):
+    """Keep closed and reconciled days out of a missing day's account query."""
+    from statement_sync import intervals
+    return list(intervals(set(dates(first,last))-checked_days(db,mid)))
+
+
 def collect(folder,cdp,mid,port,first,last):
     from playwright.sync_api import sync_playwright
     from collect_details import resolve_mall_id
-    with closing(connect(folder)) as db, sync_playwright() as pw:
+    from contextlib import ExitStack
+    with closing(connect(folder)) as db, ExitStack() as resources:
         init(db)
+        ranges=outstanding(db,mid,first,last)
+        if not ranges:return
+        pw=resources.enter_context(sync_playwright())
         ctx=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}').contexts[0]
         from statement_sync import menu_link
         resolve_mall_id(cdp,[],mid)
@@ -174,20 +184,16 @@ def collect(folder,cdp,mid,port,first,last):
             page.get_by_text('财务流水',exact=True).first.click(timeout=7000)
             page.get_by_placeholder('开始日期',exact=True).first.wait_for(timeout=10000)
             page.wait_for_timeout(2200)
-            done=checked_days(db,mid)
-            end=last
-            while end>=first:
-                start=max(first,end-dt.timedelta(days=29))
-                if not set(dates(start,end))<=done:
-                    try:
-                        rows,n=read_interval(page,start,end)
-                        if urlsplit(page.url).hostname!=HOST:raise ValueError('推广账户页面发生变化')
-                        resolve_mall_id(cdp,[],mid)
-                        save(db,mid,start,end,rows,n)
-                        print('推广流水',start,end,n,flush=True)
-                    except Exception:
-                        failure(db,mid,'ad_account',start,end)
-                        raise
-                end=start-dt.timedelta(days=1)
+            for start,end in ranges[:12]:
+                try:
+                    rows,n=read_interval(page,start,end)
+                    if urlsplit(page.url).hostname!=HOST:raise ValueError('推广账户页面发生变化')
+                    resolve_mall_id(cdp,[],mid)
+                    save(db,mid,start,end,rows,n)
+                    print('推广流水',start,end,n,flush=True)
+                except Exception:
+                    failure(db,mid,'ad_account',start,end)
+                    raise
+            if len(ranges)>12:raise ValueError('推广账户仍有缺日，下次继续补采')
         finally:
             page.close()

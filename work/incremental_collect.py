@@ -211,13 +211,14 @@ def collect_orders(cdp,cache,start,end):
     cache['quick'] = sorted(quick.values(),key=lambda v:(v['ordered'],v['sn']),reverse=True)[:100]
 
 
-def collect_refunds(cdp,cache,start,end):
-    # A new cache or a gap in prior dates needs a wider creation-time search.
+def collect_refunds(cdp,cache,start,end,*,daily=False):
+    # The daily phase already follows older applications by ID in the dual ledger.
+    # A standalone quick sync still needs its own lookback and pending cases.
     previous = str(start-dt.timedelta(days=1))
-    low = start if previous in cache['refund_days'] else start-dt.timedelta(days=30)
+    low = start if daily or previous in cache['refund_days'] else start-dt.timedelta(days=30)
     ranges = {(str(low),str(end))}
     for created,_,_,_,status in cache['refunds'].values():
-        if created<str(low) and status not in ('退款成功','已撤销','售后单失败','换货补寄成功','退款关闭'):
+        if not daily and created<str(low) and status not in ('退款成功','已撤销','售后单失败','换货补寄成功','退款关闭'):
             ranges.add((created,created))
     updates = {}
     for a,b in sorted(ranges):
@@ -239,17 +240,22 @@ def collect_refunds(cdp,cache,start,end):
             require(not prior or prior[4]!='退款成功' or prior==item,'已完成退款发生变化')
             updates[key] = item
     cache['refunds'].update(updates)
+    if daily:
+        from order_evidence import REFUND_FIELDS
+        return {key:{k:r[k] for k in REFUND_FIELDS if k in r} for key,r in found.items()}
 
 
-def collect_bills(port,mid,cache,start,end):
-    bills = read_bills(port,mid,start,end)
+def collect_bills(port,mid,cache,start,end,*,detail=None):
+    bills = (read_bills(port,mid,start,end) if detail is None else
+             read_bills(port,mid,start,end,detail=detail))
     require(all(k in bills for k,v in cache['bills'].items() if str(start)<=v[0]<=str(end)), '已入账记录缺失')
     require(all(k not in cache['bills'] or tuple(cache['bills'][k][:3])==tuple(r[:3])
                 for k,r in bills.items()),'账单日期、关联订单或金额变化')
     cache['bills'].update(bills)
+    return bills
 
 
-def collect_ads(cdp,directory,cache,today,days,last):
+def collect_ads(cdp,directory,cache,today,days,last,*,daily=False):
     from collect_details import promotions, PROMOTION_BACKFILL_LIMIT
     from detail_store import verified_promotion_days
     from profit_store import cash
@@ -270,6 +276,7 @@ def collect_ads(cdp,directory,cache,today,days,last):
         ads.pop(d,None)
     # Only enrich() reads the official amounts. A skipped day is not a verified live zero.
     missing = days - ready - final - closed_ad_reports(directory,mid,today)
+    if daily:missing.intersection_update({str(today)})
     for i,day in enumerate(sorted(missing,reverse=True)[:PROMOTION_BACKFILL_LIMIT]):
         try:
             if i:
@@ -290,7 +297,7 @@ def collect_ads(cdp,directory,cache,today,days,last):
         cache['promotion_note'] = f"推广有 {len(cache['ad_failed'])} 天待补采"
 
 
-def collect(directory, mid, port, cache_dir=None):
+def collect(directory, mid, port, cache_dir=None, *, daily=False):
     destination = cache_dir or directory
     prior = read_cache(destination, mid)
     today = dt.datetime.now(TZ).date()
@@ -307,14 +314,22 @@ def collect(directory, mid, port, cache_dir=None):
     try:
         resolve_mall_id(cdp, [], mid)
         errors = []
+        # The daily phase leaves today's statement to this single authenticated read.
+        # Preserve its actual booking times for the subsequent close. Do not
+        # modify a shop ledger when collecting an isolated preview.
+        detail={} if daily and cache_dir is None and (directory/'collection.db').is_file() else None
         for key,label,reader in (
             ('order_days','订单',lambda a,b:collect_orders(cdp,cache,a,b)),
-            ('refund_days','售后',lambda a,b:collect_refunds(cdp,cache,a,b)),
-            ('bill_days','资金流水',lambda a,b:collect_bills(port,mid,cache,a,b))):
+            ('refund_days','售后',lambda a,b:collect_refunds(cdp,cache,a,b,daily=daily)),
+            ('bill_days','资金流水',lambda a,b:collect_bills(port,mid,cache,a,b,detail=detail))):
             # Only replace a source after all pages in this window have passed validation.
             # Retain its prior data on failure but revoke the affected dates.
             covered = (set(cache.get(key,legacy)) & days) - refresh
             missing=days-covered
+            if daily:
+                # Closed-day coverage comes only from the ledgers at read time.
+                # Keep prior observations as independent conflict evidence.
+                missing.intersection_update({str(today)})
             if key=='bill_days':
                 # The historical ledger participates only at read time. An official
                 # statement must never turn a skipped live date into a zero amount.
@@ -334,8 +349,9 @@ def collect(directory, mid, port, cache_dir=None):
                     missing.clear()
             cache[key] = sorted(covered)
             for start,end in windows(missing):
+                captured=dt.datetime.now(TZ)
                 try:
-                    reader(start,end)
+                    batch=reader(start,end)
                 except CashDenied:
                     if key!='bill_days':raise
                     errors.append(CASH_DENIED_NOTE)
@@ -344,17 +360,34 @@ def collect(directory, mid, port, cache_dir=None):
                     errors.append(f'{label} {start} 至 {end} 待补采')
                     break
                 resolve_mall_id(cdp, [], mid)
+                if daily and (captured.date()!=today or dt.datetime.now(TZ).date()!=today):
+                    errors.append(f'当日{label}读取跨日，等待重新核验')
+                    break
+                if detail is not None:
+                    observed=captured.isoformat(timespec='seconds')
+                    if key=='refund_days':
+                        from ledger_import import refund_snapshot
+                        refund_snapshot(directory,mid,batch,today,today,intraday_at=observed)
+                    if key=='bill_days':
+                        from business_ledger import connect,save_bills
+                        with closing(connect(directory)) as db:
+                            save_bills(db,mid,today,today,batch,detail,observed_at=observed)
                 covered.update(calendar_days(start,end))
                 cache[key] = sorted(covered)
         try:
-            collect_ads(cdp,directory,cache,today,days,last)
+            collect_ads(cdp,directory,cache,today,days,last,daily=daily)
         except Exception:
             cache.update(ad_days=[],ad_failed=sorted(days),promotion_note='推广状态待复核')
         if cache.get('promotion_note'):
             errors.append(cache['promotion_note'])
         resolve_mall_id(cdp, [], mid)
         finished = dt.datetime.now(TZ)
-        if finished.date()>today and str(today) in cache['bill_days']:
+        if daily and finished.date()!=today:
+            # A run across midnight did not cover either whole day.
+            for key in ('order_days','refund_days','bill_days','ad_days'):
+                if str(today) in cache[key]:cache[key].remove(str(today))
+            errors.append(f'每日增量 {today} 跨日待复核')
+        elif finished.date()>today and str(today) in cache['bill_days']:
             # A legacy cache can be read without a separate closed-day ledger.
             cache['bill_days'].remove(str(today))
             errors.append(f'资金流水 {today} 跨日待复核')
@@ -370,7 +403,7 @@ def collect(directory, mid, port, cache_dir=None):
     finally:
         cdp.close()
 
-def run():
+def run(*,daily=False):
     directory = Path(os.environ['PDD_ACCOUNT_DIR'])
     shop = CM.find_shop('新店铺')
     mid = int(shop['mall_id'])
@@ -384,7 +417,7 @@ def run():
         session, browser_mid = connect_shop(shop)
         session.close()
         require(browser_mid==mid,'店铺身份不符')
-        cache=collect(directory,mid,account['chrome'])
+        cache=collect(directory,mid,account['chrome'],daily=daily)
     except Exception as ex:
         from incremental_profit import write_json
         reason = str(ex) if isinstance(ex,ValueError) and str(ex) in ('订单增量读取失败','售后增量读取失败','资金流水读取失败','店铺浏览器未登录') else '店铺身份或同步状态待核'

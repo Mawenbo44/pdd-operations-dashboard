@@ -578,7 +578,10 @@ class Gateway(BaseHTTPRequestHandler):
                 if public and post and endpoint=='/profit/save':
                     # Membership enforces a single owner per workspace.
                     headers['X-Pdd-Fee-Owner']=workspace
-                conn.request(self.command,endpoint,body,headers)
+                # The installed 05:00 service sends /sync/full with its job identity.
+                # Only that authenticated route selects the private daily worker.
+                target='/sync/daily' if scheduled and post and endpoint=='/sync/full' else endpoint
+                conn.request(self.command,target,body,headers)
                 response = conn.getresponse()
                 body = response.read()
                 kind = response.getheader("Content-Type","application/octet-stream")

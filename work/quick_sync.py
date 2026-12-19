@@ -96,7 +96,7 @@ if __name__=='__main__':
     if os.environ.get('PDD_ACCOUNT_DIR'):
         from incremental_collect import run as update_finance
         from business_ledger import CashDenied,CASH_ONLY_EXIT
-        try:update_finance()
+        try:update_finance(daily=sys.argv[1:]==['--daily'])
         except CashDenied:raise SystemExit(CASH_ONLY_EXIT)
     else:
         run('--today' in sys.argv)

@@ -56,6 +56,20 @@ class PriorRefund(unittest.TestCase):
         finally:
             self.db.execute('pragma query_only=off')
 
+    def test_intraday_applications_do_not_trigger_an_archive_export(self):
+        with self.db as db:
+            db.execute("""insert into cases(mid,ref,sn,opened,day,amount,qty,spec,kind,status,coupon)
+                     values(7,'today','NEW','2025-01-09','2025-01-09',1,1,'小','退款','退款成功',0)""")
+            db.execute("""insert into cases(mid,ref,sn,opened,amount,qty,spec,kind,status,coupon)
+                     values(7,'pending','LIVE','2025-01-09',1,1,'大','退款','处理中',0)""")
+        with patch.object(archive,'stamp',return_value='2025-01-09T05:00:00+08:00'):
+            self.assertEqual(archive.needed(self.db,self.folder,7,self.first),self.target)
+        with self.db as db:
+            db.execute("insert into mainshop.p_sale values(7,'NEW','2025-01-09')")
+        with patch.object(archive,'stamp',return_value='2025-01-10T05:00:00+08:00'):
+            self.assertEqual(archive.needed(self.db,self.folder,7,self.first),
+                             {**self.target,'LIVE':[('大',1)]})
+
     def test_prior_refund_links_times_without_inserting_sales_or_receipts(self):
         self.assertEqual(archive.needed(self.db,self.folder,7,self.first),self.target)
         for _ in range(2):

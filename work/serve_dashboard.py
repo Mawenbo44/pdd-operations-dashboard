@@ -98,6 +98,12 @@ def sync(full,only_today=False,*,locked=False):
         finish(False,'无法启动同步，请检查店铺绑定和服务状态')
 
 def plan(today,full,only_today):
+    if full=='daily':
+        day=str(today-dt.timedelta(days=1))
+        return [('昨日交易、商品和推广',['details','--shop','新店铺','--start',day,'--end',day,'--daily']),
+                # Check order status only after today's cash and claims have been observed.
+                ('今日订单、退款和资金增量',['quick-sync','--daily']),
+                ('昨日结账与历史补采',['phase-data','--daily']),('生成看板',['report'])]
     if full=='review':
         return [('昨日交易与流量复查',['review-daily']),('生成看板',['report'])]
     if full=='repair':
@@ -141,7 +147,7 @@ def needs_discount_refresh(folder):
             and source='order_discounts' and status='more'""",(int(account['mall']),)).fetchone())
 
 
-def needs_order_refresh(folder,today,*,read_timeout_only=False):
+def needs_order_refresh(folder,today,*,read_timeout_only=False,respect_interval=True):
     """A repair should recover a missing export, but never repeat a verified one."""
     if not folder:return False
     from order_windows import missing_coverage
@@ -164,10 +170,11 @@ def needs_order_refresh(folder,today,*,read_timeout_only=False):
                     (export[0]=='error' and export[2]=='官方订单报表：核对全店订单列表笔数超时。')):
                 return False
             if dt.datetime.now(TZ)<next_request(export[1],ORDER_EXPORT_INTERVAL):return False
-    return missing_coverage(root,mid,today,respect_interval=True)
+    return missing_coverage(root,mid,today,respect_interval=respect_interval)
 
 def sync_stages(full,only_today):
-    mode='晨间复查' if full=='review' else '补采' if full=='repair' else '全量对账' if full else '今日更新' if only_today else '快速更新'
+    mode={'daily':'每日采集','review':'晨间复查','repair':'补采'}.get(
+        full,'全量对账' if full else '今日更新' if only_today else '快速更新')
     folder=os.getenv('PDD_ACCOUNT_DIR')
     def journal(fn,*args):
         try:return fn(folder,*args)
@@ -195,8 +202,8 @@ def _run_stages(full,only_today,folder,mode,job,journal):
             # An unavailable optional preflight must neither replay a request
             # nor prevent the regular incremental stages from running.
             failed.append('历史订单覆盖检查')
-    if retry or (full=='repair' and needs_order_refresh(folder,today)):
-        queue.insert(0,('官方订单报表',['profit-refresh']))
+    if retry or (full in ('daily','repair') and needs_order_refresh(folder,today)):
+        queue.insert(1 if full=='daily' else 0,('官方订单报表',['profit-refresh']))
     if full=='repair' and needs_trade_refresh(folder,today):
         day=str(today-dt.timedelta(days=1))
         queue.insert(0,('昨日交易补采',['details','--shop','新店铺','--start',day,'--end',day,'--backfill-days','0']))
@@ -228,6 +235,9 @@ def _run_stages(full,only_today,folder,mode,job,journal):
         if job:journal(job_history.finish,job,n,result)
         if args[0]=='phase-data' and needs_discount_refresh(folder):
             queue.insert(n,('逐单核对店铺优惠',['order-discounts']))
+    if full=='daily' and '官方订单报表' not in failed and needs_order_refresh(folder,today,respect_interval=False):
+        # A cooling or partially verified export must not count as a closed day.
+        failed.append('官方订单报表')
     if pending_trade is not None:
         # The trade list can legitimately lack zero values. Verify it after
         # the same shop's official order, refund, traffic and statement imports.
@@ -347,7 +357,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def submit(self):
         if not self.registered():return self.send_error(410)
-        if self.path not in ('/sync','/sync/full','/sync/repair','/sync/review','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
+        if self.path=='/sync/daily' and PRIMARY:return self.send_error(403)
+        if self.path not in ('/sync','/sync/full','/sync/daily','/sync/repair','/sync/review','/sync/today','/profit/save','/accounts/add','/accounts/open') or self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or self.headers.get('X-Dashboard')!='sync':
             return self.send_error(403)
         if self.path.startswith('/accounts/'):
             if not PRIMARY:return self.send_error(403)
@@ -383,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if state['busy']:
                 return self.reply(409,json.dumps({'error':'已有同步任务正在运行'}).encode(),'application/json')
-            mode={'/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
+            mode={'/sync/daily':'daily','/sync/review':'review','/sync/repair':'repair','/sync/full':True}.get(self.path,False)
             only_today=self.path=='/sync/today'
             def accepted():
                 # Wait for the request thread to publish the accepted state.

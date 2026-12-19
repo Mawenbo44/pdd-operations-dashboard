@@ -5,7 +5,7 @@ import datetime as dt
 from marketing_subsidies import COUPON, PLATFORM, flow_family, flow_kind, identifier
 from profit_import import UNDATED
 from receivable_check import UNVERIFIED, missing_success, OPEN_PAID, OPEN_RETURN, OPEN_PARTIAL
-from refund_links import ACCRUAL_NOTE
+from refund_links import ACCRUAL_NOTE,SETTLING_NOTE
 
 FIELDS = (
     '核对日 订单号 核验状态 差异原因 成交日 买家实付¥ 订单回款¥ 回款差额¥ 平台优惠¥ 券入账¥ 券差额¥ '
@@ -161,14 +161,22 @@ def _compare(sn, day, sale, claims, entries, vouchers, counts, proof, last_gap, 
     # Do not report an intraday receipt as final or use it to fill a cash delta.
     # Only recognise the exact, independently checked open-day components.
     open_day = False
+    carried_refund = (open_reason==SETTLING_NOTE and sold and len(sale)>10 and sale[10]==SETTLING_NOTE
+        and claims and all(r[14]==SETTLING_NOTE and r[16] and sold<=r[16]<today
+            and type(r[17]) is int and r[17]==0 and r[6] is None and r[7] is None
+            and _valid(r[5]) and r[5]>0 for r in claims))
     if (intraday and _valid(buyer) and _valid(discount) and _valid(income) and sale_verified and last_gap < day < today and not differences and not disputed
             and not bad_refs and not vouchers and all(r[0] == today for r, _ in entries)
-            and all(r[16] == today and r[17] == 0 for r in claims)):
+            and (carried_refund or all(r[16] == today and r[17] == 0 for r in claims))):
         errors = []
         observed, invalid = _postings(entries, counts, {today: {'bills': True}}, errors)
         if not errors and not invalid:
             expected = Counter({RECEIPT: buyer, COUPON[0]: discount})
-            if open_reason == OPEN_PAID and not claims:
+            if carried_refund:
+                expected[REFUND]=sum(r[5] for r in claims)
+                open_day=(expected[REFUND]<buyer and observed==expected and
+                          Counter(-r[4] for r,k in entries if k==REFUND)==Counter(r[5] for r in claims))
+            elif open_reason == OPEN_PAID and not claims:
                 open_day = observed == expected
             elif open_reason == OPEN_RETURN and count == 1 and claims[0][5] == income:
                 expected[REFUND] = income
@@ -244,7 +252,7 @@ def build(days, tables, *, today, conflicts=(), prior=None):
     for r in rows('ordercoupons'):
         vouchers[str(r[1])].append(r)
     open_reasons = {r[1]:r[11] for r in rows('pending') if r[8]=='一致'
-                    and r[11] in (OPEN_PAID, OPEN_RETURN, OPEN_PARTIAL)}
+                    and r[11] in (OPEN_PAID, OPEN_RETURN, OPEN_PARTIAL, SETTLING_NOTE)}
     counts = Counter(identifier(r[8]) for r in rows('cash'))
     counts.update(identifier(r[5]) for r in rows('moves'))
     for r in rows('cash'):

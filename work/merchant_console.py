@@ -17,7 +17,7 @@ import operations_status
 import payment_reconciliation
 import reconciliation_review
 import reconciliation_rules
-from refund_links import ACCRUAL_NOTE,verified_offset
+from refund_links import ACCRUAL_NOTE,SETTLING_NOTE,OFFSET_NOTES,verified_offset
 import profit_store
 from profit_calc import yuan, cost_gap, SKU_COST_GAP
 
@@ -374,7 +374,7 @@ def confirmed_offsets(days,flows,claims,conflicts):
     for r in claims:
         ref,sn,amount,day=r[1],r[2],r[5],r[16]
         if (day in expected and ref and sn and sn not in conflicts and seen[ref]==1
-                and type(amount) is int and amount>0 and r[10]=='退款成功' and r[14]==ACCRUAL_NOTE
+                and type(amount) is int and amount>0 and r[10]=='退款成功' and r[14] in OFFSET_NOTES
                 and r[6] is None and r[7] is None and type(r[17]) is int and r[17]==0
                 and flows.get(day,{}).get('receivableRefunds',{}).get(ref)==(sn,amount)):
             found[day][ref]=(sn,amount)
@@ -404,7 +404,8 @@ def refund_views(days,tables,*,offsets=None):
         if case[10]=='退款成功':
             if case[16]:claims[case[16]].append(case)
             if not case[16]:note='退款完成日待核'
-            elif verified_offset(case,offsets):note='退款冲减应收，后续结算不重复扣减'
+            elif verified_offset(case,offsets):
+                note=SETTLING_NOTE if case[14]==SETTLING_NOTE else '退款冲减应收，后续结算不重复扣减'
             elif type(case[5]) is not int or type(case[6]) is not int:note='售后金额或商家扣账待核'
             else:
                 delta=case[5]-case[6]
@@ -428,7 +429,7 @@ def refund_views(days,tables,*,offsets=None):
                 and all(type(r[7]) is int or verified_offset(r,offsets) for r in group)):
             row['refundCoupon']=sum(r[7] for r in group if r[7] is not None)
         if ((row.get('receivableRefund') or 0)!=sum(verified_offset(r,offsets) or 0 for r in group)
-                or any(r[14]==ACCRUAL_NOTE and not verified_offset(r,offsets) for r in group)):
+                or any(r[14] in OFFSET_NOTES and not verified_offset(r,offsets) for r in group)):
             row['refund']=row['profit']=row['beforeCost']=row['receivableRefund']=None
             row['available']['debits']=False
             if '应收冲减凭据不一致' not in row['gaps']:row['gaps'].append('应收冲减凭据不一致')
@@ -765,8 +766,9 @@ def item_tables(folder,mid,tables,data):
             # infer zero from an empty claim list or charge a guessed amount.
             principal=coupon=None
         offset=None
-        if (aligned and len(evidence)==len(refunds)>0 and sn not in refund_postings
-                and sn not in coupons and sn not in disputed and x[10]=='已冲减应收，等待资金结算'
+        settling=(x[10]==SETTLING_NOTE and all(r[14]==SETTLING_NOTE for r in evidence))
+        if (aligned and len(evidence)==len(refunds)>0 and (sn not in refund_postings or settling)
+                and sn not in coupons and sn not in disputed and x[10] in ('已冲减应收，等待资金结算',SETTLING_NOTE)
                 and all(verified_offset(r,data.get('verifiedOffsets')) for r in evidence)
                 and type(x[6]) is int and sum(r[5] for r in evidence)<x[6]):
             offset=sum(r[5] for r in evidence)
@@ -782,7 +784,7 @@ def item_tables(folder,mid,tables,data):
                 '发货前退款履约凭据待核' if sn in pending_cost else
                 '已冲减应收，缺商品成本' if offset and cost is None else
                 '已冲减应收，售后成本待核' if offset and pending else
-                '退款已冲减应收，等待资金结算' if offset else
+                SETTLING_NOTE if offset and settling else '退款已冲减应收，等待资金结算' if offset else
                 '退款或退券扣账待核' if sn in pending_refunds else '退款扣账待核' if principal is None else
                 '退券扣账待核' if coupon is None else '售后补偿待核' if paid is None else
                 '售后成本待核' if pending else '发货前全额退款' if waived else
