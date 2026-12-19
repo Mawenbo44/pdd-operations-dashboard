@@ -77,8 +77,9 @@ def _candidate(mid,sn,rows,lines):
     return result
 
 
-def boundary_replays(db,mid,groups,rows,multi,scope):
-    """Recognize an unchanged cart without re-certifying a partial day."""
+def boundary_replays(db,mid,groups,rows,multi,scope,observed):
+    """An edge can advance delivery but cannot change the certified SKU/price basis."""
+    from payment_evidence import fulfilment_progress
     edges={sn for sn in multi if groups[sn][0][3] not in scope}
     if not edges:return {}
     old=load(db,mid)
@@ -86,8 +87,16 @@ def boundary_replays(db,mid,groups,rows,multi,scope):
     for row in rows:
         sn=row['订单号'].strip()
         if sn in edges:source[sn].append(row)
-    return {sn:old[sn] for sn in edges if sn in old and
-            old[sn] in _candidate(mid,sn,source[sn],groups[sn])}
+    matches={}
+    for sn in edges & old.keys():
+        prior=old[sn]
+        for candidate in _candidate(mid,sn,source[sn],groups[sn]):
+            if candidate!=dict(prior,status=candidate['status'],shipped=candidate['shipped'],
+                               confirmed=candidate['confirmed']):continue
+            if candidate==prior or fulfilment_progress(projections(prior)[1],projections(candidate)[1],observed):
+                matches[sn]=candidate
+                break
+    return matches
 
 
 def certify(db,mid,groups,rows,multi,singles,scope):

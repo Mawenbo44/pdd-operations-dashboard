@@ -54,6 +54,30 @@ class MixedCart(unittest.TestCase):
     def book(self):
         return cost_book.handle(self.folder,1)
 
+    def test_cart_delivery_on_boundary_preserves_composition_and_closed_batch(self):
+        import order_bundles
+        t1=self.c+'T05:00:00+08:00'
+        t2=ledger.stamp()
+        self.report(self.b,0,'0')
+        rows=[dict(r,订单成交时间=self.b+' 09:00:00',发货时间=self.b+' 12:00:00') for r in (self.one,self.two)]
+        with patch.object(ledger,'stamp',return_value=t1):
+            ledger_import.order_snapshot(self.folder,1,rows,self.a,self.b,payments=True)
+        original=order_bundles.load(self.db,1)['cart']
+        delivered=[dict(r,订单状态='已收货',确认收货时间=self.c+' 11:00:00') for r in reversed(rows)]
+        for _ in range(2):
+            ledger_import.order_snapshot(self.folder,1,delivered,self.a,self.a,payments=True)
+        cart=order_bundles.load(self.db,1)['cart']
+        self.assertEqual((cart['items'],cart['basis'],cart['status']),(original['items'],original['basis'],'已收货'))
+        self.assertEqual([tuple(r) for r in self.aux.execute('select sku,status,checked from parts order by line')],
+                         [('a','已收货',t1),('b','已收货',t1)])
+        self.assertFalse(order_bundles.payment_mismatches(self.aux,1,{'cart':cart}))
+        self.assertTrue(payment_evidence.read(self.folder,1)[self.b]['verified'])
+        self.assertGreaterEqual(self.aux.execute('select checked from changes').fetchone()[0],t2)
+        with self.assertRaises(ValueError):
+            ledger_import.order_snapshot(self.folder,1,[dict(delivered[0],样式ID='extra'),delivered[1]],
+                                         self.a,self.a,payments=True)
+        self.assertEqual(order_bundles.load(self.db,1)['cart'],cart)
+
     def test_same_cart_on_partial_boundary_cannot_reopen_closed_day_or_clear_a_conflict(self):
         self.save()
         def edge(*rows):

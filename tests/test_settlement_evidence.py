@@ -31,6 +31,74 @@ def add_statements(f):
 
 
 class ImportedSettlementTests(unittest.TestCase):
+    def test_only_forward_logistics_on_the_same_payment_can_inherit_a_sale_batch(self):
+        day='2026-01-06T'
+        at=lambda h:day+f'{h:02d}:00:00+08:00'
+        old=('x',at(1),at(2),'已发货',100,20,0,120,at(3),None)
+        def progress(state='已收货',received=at(5),previous='已发货',shipped=at(3)):
+            return payment_evidence.fulfilment_progress(
+                (*old[:3],previous,*old[4:]),(*old[:3],state,*old[4:8],shipped,received),at(6))
+        self.assertTrue(progress())
+        self.assertTrue(progress(previous='已发货，待收货'))
+        self.assertTrue(progress('已收货，退款成功',previous='已发货，退款成功'))
+        for state in ('已收货，待收货','已收货，退款成功','待发货','其他状态'):
+            with self.subTest(state=state):self.assertFalse(progress(state))
+        for received in (None,at(1),at(7)):
+            with self.subTest(received=received):self.assertFalse(progress(received=received))
+        self.assertFalse(progress(shipped=at(4)))
+        self.assertFalse(progress(previous=None))
+
+    def test_payment_day_delivery_replay_keeps_the_settled_sale_and_its_batch(self):
+        from unittest.mock import patch
+        from test_payment_evidence import order
+        import ledger_import,profit_store
+        f=fixture.PaymentReconciliation()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.seed([(0,0),(0,0)],save=False)
+        merchant_exports.init(f.aux)
+        self.enterContext(patch.object(profit_store,'DB',f.root/'pdd.db'))
+        with f.db,f.aux:
+            f.db.executemany("""update detail_daily set payload=json_set(payload,'$.payOrdrCnt',1,
+                '$.payOrdrUsrCnt',1,'$.payOrdrAmt',?) where state_date=?""",[(1.20,f.a),(1.07,f.b)])
+            add_statements(f)
+            f.aux.execute('insert into promotion_report values(1,?,0,?,?)',(f.b,ledger.stamp(),'proof'))
+        rows=[{**order(f'case-0-{i}',paid,f.b,buyer='1',coupon='0.20',income='1.20'),
+               '样式ID':'sku','商品数量(件)':'1','商品总价(元)':'1.28','邮费(元)':'0.02',
+               '店铺优惠折扣(元)':'0.10','多多支付立减金额(元)':'0','发货时间':f.b+' 11:00:00'}
+              for i,paid in enumerate((f.b,f.a))]
+        rows[1].update(支付时间=f.a+' 23:55:00',订单成交时间=f.b+' 00:05:00')
+        t1,t2,t3=(d+'T06:00:00+08:00' for d in f.days[2:5])
+        def capture(hi,at,items):
+            with patch.object(ledger,'stamp',return_value=at):
+                ledger_import.order_snapshot(f.root,1,items,f.a,hi,payments=True)
+        def check(batch):
+            tables={r[0] for r in f.aux.execute("select name from sqlite_master where type='table'")}
+            self.assertEqual(list(payment_evidence.mixed_export_rows(f.aux,1,f.a,f.b,tables)),[])
+            self.assertEqual(dict(f.aux.execute('select day,checked from payment_days')),{f.a:batch,f.b:t1})
+            self.assertEqual(dict(f.aux.execute('select day,paid_n from payment_days')),{f.a:1,f.b:1})
+            proof=payments.read_checked(f.root,1,f.aux)[f.b]
+            self.assertTrue(payments.settled_matches(proof,1,107,2,240,f.b))
+            day=next(r for r in merchant_console.build(f.root,1,'合成店铺')[0]['days'] if r['day']==f.b)
+            self.assertEqual((day['income'],day['cost'],day['profit'],day['profitConfirmed']),(240,40,200,True))
+        capture(f.b,t1,rows)
+        check(t1)
+        delivered=dict(rows[1],订单状态='已收货',确认收货时间=f.days[2]+' 12:00:00')
+        for at in (t2,t3):
+            capture(f.a,at,[delivered])
+            check(at)
+        self.assertEqual(tuple(f.aux.execute("""select status,received,checked from payment_orders
+                          where sn='case-0-1'""").fetchone()),('已收货',f.days[2]+'T12:00:00+08:00',t1))
+        self.assertEqual([tuple(r) for r in f.aux.execute('select checked,previous,current from changes')],
+                         [(t2,'已发货','已收货')])
+        for row in (rows[1],dict(delivered,**{'邮费(元)':'0.03'}),
+                    dict(delivered,**{'多多支付立减金额(元)':'0.01'})):
+            with self.assertRaises(ValueError):capture(f.a,t3,[row])
+            capture(f.a,t3,[delivered])
+            self.assertFalse(payments.read_checked(f.root,1,f.aux)[f.b].get('settlementVerified'))
+        capture(f.b,t3,[rows[0],delivered])
+        self.assertTrue(payments.read_checked(f.root,1,f.aux)[f.b]['settlementVerified'])
+
     def test_real_export_writes_two_batches_and_a_payment_day_replay(self):
         from unittest.mock import patch
         from test_payment_evidence import order

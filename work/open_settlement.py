@@ -103,5 +103,13 @@ def continues(db,mid,sn,group,postings,buyer,promo,latest,checked,closed,day):
         (mid,sn,previous,deal,shipped,buyer,promo,amount)).fetchone()
     if not origin:return False
     exported,replaced=map(observed_stamp,origin)
+    delivery_seen=sold
+    if exported==sold and replaced:
+        # An adjacent export carries delivery without issuing a new sale batch.
+        # Require its exact observation as well as the pre-delivery snapshot.
+        if not db.execute("select 1 from sqlite_master where name='changes'").fetchone():return False
+        if not db.execute("""select 1 from changes where mid=? and sn=? and checked=?
+                and previous=? and current=?""",(mid,sn,origin[1],SHIPPED,DELIVERED)).fetchone():return False
+        delivery_seen=replaced
     return bool(exported and replaced and closed<exported[:10] and exported<=previous<delivered
-                and delivered<=replaced<=sold<=checked)
+                and delivered<=replaced<=delivery_seen<=checked)

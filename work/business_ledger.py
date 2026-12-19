@@ -332,13 +332,14 @@ def ad_days(db,mid,*,as_of=None):
     from ad_ledger import settled
     days={k:dict(cash=0,spend=0,credit=0,unknown=0,settled=settled(k,v))
           for k,v in verified_days(db,mid,'ad_account',as_of=as_of).items()}
-    for day,amount,fund,category in db.execute("select day,amount,fund,category from ad_flow where mid=?",(mid,)):
+    for day,amount,fund,category,direction in db.execute(
+            "select day,amount,fund,category,direction from ad_flow where mid=?",(mid,)):
         if day not in days:continue
         d=days[day]
         if (category in ('充值','红包发放') and amount is None):continue
         if type(amount) is not int:
             d['unknown']+=1
-        elif category=='推广消耗' and amount<0:
+        elif category=='推广消耗' and direction=='支出' and amount<=0:
             d['spend']-=amount
             if fund=='现金':d['cash']-=amount
         elif (category in ('活动返款','推广退款') and amount>0) or (category=='账户冲正' and amount):

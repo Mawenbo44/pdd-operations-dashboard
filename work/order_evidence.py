@@ -11,6 +11,11 @@ REFUND_FIELDS = ('id orderSn afterSalesTypeName afterSalesTitle afterSalesStatus
                  'refundAmount goodsNumber goodsSpec goodsName afterSalesReasonCode afterSalesReasonDesc '
                  'returnCouponAmount orderAmount').split()
 
+# Only a successful refund requires a financial completion date. These other
+# platform outcomes are terminal even when closeTime is absent.
+FINAL_WITHOUT_REFUND = ('退款关闭','确认完成补寄','已关闭','已完成','已撤销','售后单失败','换货补寄成功')
+FINAL_STATUSES = ('退款成功', *FINAL_WITHOUT_REFUND)
+
 
 def init(db):
     db.executescript("""
@@ -149,7 +154,7 @@ def disputed_coupons(db, mid, *, attached=False):
             where mid=? and source='refunds' and reason='退券金额变化' and resolved is null""", (mid,))}
 
 
-def orphan_cases(db, mid):
+def orphan_rows(db, mid):
     """A missing case row cannot erase an application still present in the original list."""
     import json
     from profit_store import has_table
@@ -162,8 +167,12 @@ def orphan_cases(db, mid):
         row=json.loads(raw)
         if str(row.get('id')).strip()!=ref or (sn is not None and str(row.get('orderSn')).strip()!=sn):
             raise ValueError('售后归档与主账不符')
-        old=case_row(mid,ref,row,None)
-        yield ref,old[2],old[3],old[4],old[5],old[11],old[6],None
+        yield case_row(mid,ref,row,None)
+
+
+def orphan_cases(db,mid):
+    for old in orphan_rows(db,mid):
+        yield old[1],old[2],old[3],old[4],old[5],old[11],old[6],None
 
 
 def case_conflicts(db, mid, rows, counts, *, disputed=(), archived=()):

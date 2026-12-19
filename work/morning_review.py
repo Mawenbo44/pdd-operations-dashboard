@@ -18,6 +18,15 @@ def trade_ready(folder,mid,day):
         return bool(trade_proof.lookup(db,folder,mid).get(str(day),{}).get('complete'))
 
 
+def released_sources(db,mid,day,status):
+    """A source marker can suppress a retry only after the Beijing release time."""
+    from detail_store import report_released
+    now=ledger.stamp()
+    return {name for name,stamp in db.execute(
+        'select source,stamp from source_state where mid=? and status=?',(mid,status))
+        if report_released(str(day),stamp,as_of=now)}
+
+
 def due(folder,mid,day):
     """Return independent needs for trade, shop traffic and the rolling product report."""
     import traffic
@@ -32,9 +41,7 @@ def due(folder,mid,day):
         with closing(ledger.connect(folder,True)) as db:
             db.execute('begin')
             shop=name not in traffic.verified_shop_flow(db,mid,day,day)
-            if db.execute("""select 1 from source_state where mid=? and source='product_traffic'
-                    and status='ok' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')
-                    and datetime(stamp)<=datetime(?)""",(mid,name,ledger.stamp())).fetchone():
+            if 'product_traffic' in released_sources(db,mid,day,'ok'):
                 expected=set(traffic.catalog(folder,mid))
                 missing=expected-traffic.verified_products(db,mid,day)
                 goods=bool(missing and missing-traffic.unpublished_for_retry(folder,db,mid,day))
@@ -148,9 +155,7 @@ def run():
         pending=due(folder,mid,day)
         if not failed and any(pending):
             with closing(ledger.connect(folder,True)) as db:
-                waiting={r[0] for r in db.execute("""select source from source_state
-                        where mid=? and status='waiting' and datetime(stamp,'+8 hours')>=datetime(?,'+27 hours')
-                        and datetime(stamp)<=datetime(?)""",(mid,str(day),ledger.stamp()))}
+                waiting=released_sources(db,mid,day,'waiting')
                 if all(not needed or source in waiting for needed,source in
                        zip(pending,('trade_display','traffic','product_traffic'))):
                     return 3

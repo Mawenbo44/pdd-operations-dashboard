@@ -107,6 +107,28 @@ class OpenSettlement(unittest.TestCase):
             db.execute("update refund_shipments set buyer=301")
         self.assertIsNone(self.result()['refund'])
 
+    def test_boundary_delivery_needs_its_own_history_before_carrying_the_refund(self):
+        import ledger_import,profit_store,test_payment_evidence
+        f=self.f
+        shipped=test_payment_evidence.order('a',f.a,f.a,self.open,'3.00','0','3.00')
+        shipped.update({'发货时间':f.a+' 11:00:00','商品数量(件)':'1','商品总价(元)':'3.00',
+                        '多多支付立减金额(元)':'0','邮费(元)':'0','店铺优惠折扣(元)':'0'})
+        self.enterContext(patch.object(profit_store,'DB',f.root/'pdd.db'))
+        with self.cash as db:
+            db.execute("update parts set gid='1',sku='2',spec='规格',total=300")
+            db.execute("update payment_orders set deal_at=?,shipped=?,paid_at=?",
+                       (f.a+'T10:00:20+08:00',f.a+'T11:00:00+08:00',f.a+'T09:35:20+08:00'))
+        with patch.object(ledger,'stamp',return_value=self.prior):
+            ledger_import.order_snapshot(f.root,1,[shipped],f.a,f.a,payments=True)
+        delivered=dict(shipped,订单状态=self.delivered,确认收货时间=self.date+' 00:00:00')
+        ledger_import.order_snapshot(f.root,1,[delivered],f.b,f.b,payments=True)
+        self.assertEqual(db.execute('select checked from parts').fetchone()[0],self.prior)
+        self.at=ledger.stamp()
+        self.settlement()
+        self.assertEqual(self.result()['receivableRefunds'],{'one':('a',90)})
+        with db:db.execute("delete from changes")
+        self.assertIsNone(self.result()['refund'])
+
     def test_wrong_or_incomplete_open_pair_does_not_carry_an_accrual(self):
         self.settlement()
         original=self.cache.copy()

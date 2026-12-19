@@ -82,6 +82,25 @@ def price_terms(rows):
     return terms
 
 
+def fulfilment_progress(old, new, observed):
+    """Only a later logistics observation of the same sale, never a new refund or price."""
+    if old[:3]!=new[:3] or old[4:8]!=new[4:8] or not new[2]:
+        return False
+    before,after=old[3],new[3]
+    stages={'待发货':0,'未发货':0,'已发货':1,'已发货，待收货':1,'已收货':2,
+            '已发货，退款成功':1,'已收货，退款成功':2}
+    if (before not in stages or after not in stages or stages[after]<stages[before]
+            or before.endswith('，退款成功')!=after.endswith('，退款成功')):
+        return False
+    if any(previous and previous!=current for previous,current in zip(old[8:],new[8:])):
+        return False
+    shipped,received=new[8:]
+    if stages[after]==1 and (not shipped or received):return False
+    if stages[after]==2 and not received:return False
+    timeline=[t for t in (new[2],shipped,received,observed) if t]
+    return stages[after]>0 and timeline==sorted(timeline)
+
+
 def conflicts(db, mid, orders, terms=None):
     from import_conflicts import Conflict, PAYMENT_CONFLICT
     result = []
@@ -105,12 +124,12 @@ def conflicts(db, mid, orders, terms=None):
                 (old['paid_at'] and old['paid_at'] != new[1]) or
                 (old['deal_at'] and (old['deal_at'], old['income']) != (new[2], new[7])) or
                 (old['paid_at'] and any(old[k] is not None and old[k] != new[i]
-                                        for k, i in (('buyer', 4), ('platform', 5)))) or
+                                        for k, i in (('buyer', 4), ('platform', 5), ('instant', 6)))) or
                 (old['status'] == NO_DEAL_REFUND and new[3] != NO_DEAL_REFUND)):
             days = {v[:10] for v in (old['paid_at'], old['deal_at'], new[1], new[2]) if v}
             result.append(Conflict(new[0], new[0], days, PAYMENT_CONFLICT,
-                                   (old['buyer'], old['platform'], old['income'], old['shipped'], old['received']),
-                                   (new[4], new[5], new[7], new[8], new[9])))
+                                   (old['buyer'], old['platform'], old['instant'], old['income'], old['shipped'], old['received']),
+                                   new[4:]))
     return result
 
 

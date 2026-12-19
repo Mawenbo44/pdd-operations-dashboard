@@ -7,13 +7,15 @@ import re
 import sqlite3
 
 import business_ledger as ledger
-from order_evidence import REFUND_FIELDS, case_row, carry_pending_coupon, disputed_coupons
+from order_evidence import (FINAL_WITHOUT_REFUND, REFUND_FIELDS, case_row, carry_pending_coupon,
+                            disputed_coupons, orphan_rows)
 from profit_import import upsert_refunds, verify_mall
-from profit_store import shop, has_table
+from profit_store import shop, has_table, read_book
 from refund_links import reconcile, verified_order_ids
 
 ENDPOINT = '/mercury/mms/afterSales/queryList'
 MAX_ORDERS = 12
+ORDER_SN = re.compile(r'[0-9]{6}-?[0-9]{12,20}')
 
 
 def init(db):
@@ -31,7 +33,7 @@ def candidates(db, mid, first, last):
             and b.amount<0 and b.sn<>'' and b.bid<>''
             order by b.day,b.sn""", (mid, str(first), str(last))):
         if (row['day'] in closed and type(row['amount']) is int and not ledger.is_shipping_compensation(row)
-                and re.fullmatch(r'[0-9]{6}-?[0-9]{12,20}', row['sn'])):
+                and ORDER_SN.fullmatch(row['sn'])):
             pending.setdefault(row['sn'], row['day'])
     # An earlier successful case may explain only one of several postings.
     # Match the whole retained order, including prior-window debits, before
@@ -138,10 +140,69 @@ def _lookup(cdp, mid, sn):
     # Stop immediately if the filter is ignored. Never page through unrelated orders.
     verify_mall(result,mid)
     rows = result['list']
-    for row in rows:verify_mall(row,mid)
+    refs=set()
+    for row in rows:
+        verify_mall(row,mid)
+        ref=str(row.get('id') or '').strip()
+        if not ref or ref in refs:raise ValueError('跨期售后编号缺失或重复')
+        refs.add(ref)
     if not 0 <= result['total'] == len(rows) <= 50 or any(r.get('orderSn') != sn for r in rows):
         raise ValueError('售后查询未返回限定订单的完整结果')
     return rows
+
+
+def _older_applications(db,mid,today,cache):
+    """An old application may still close now. Never request its entire application day."""
+    first=str(today-dt.timedelta(days=89))
+    def relevant(opened,closed,status):
+        return opened<first and ((not closed and status not in FINAL_WITHOUT_REFUND) or (closed or '')>=first)
+    follow={}
+    live={ref:r for ref,r in (cache or {}).get('refunds',{}).items() if relevant(r[0],r[1],r[4])}
+    verified=ledger.verified_days(db,mid,'refunds')
+    for ref,sn,opened,closed,status in db.execute("""select ref,sn,opened,day,status
+            from evidence.cases where mid=? and opened<?""",(mid,first)):
+        prior=live.pop(ref,None)
+        if prior and (prior[0],prior[2])!=(opened,sn):
+            raise ValueError('跨期售后申请日或订单号变化')
+        if not closed and status not in FINAL_WITHOUT_REFUND and (verified.get(opened) or '')[:10]<str(today):
+            follow.setdefault(sn,{})[ref]=opened
+    for r in orphan_rows(db,mid):
+        if relevant(r[3],r[4],r[10]):
+            follow.setdefault(r[2],{})[r[1]]=r[3]
+    for ref,(opened,_,sn,_,_) in live.items():
+        follow.setdefault(sn,{})[ref]=opened
+    return follow
+
+
+def _follow(folder,mid,sn,expected,rows,cache):
+    """Only update known applications and never grant closed-day coverage."""
+    from incremental_profit import save_cache
+    from ledger_import import refund_snapshot
+    items={}
+    updates={}
+    finished=True
+    for row in rows:
+        ref=str(row.get('id') or '').strip()
+        if ref not in expected:continue
+        item={k:row[k] for k in REFUND_FIELDS if k in row}
+        r=case_row(mid,ref,item,None)
+        if ref in items or (r[2],r[3])!=(sn,expected[ref]):
+            raise ValueError('跨期售后编号、订单或申请日不符')
+        if not r[4] and r[10] not in FINAL_WITHOUT_REFUND:finished=False
+        prior=(cache or {}).get('refunds',{}).get(ref)
+        current=[r[3],r[4],r[2],r[5],r[10]]
+        if prior and prior!=current:
+            if prior[4]=='退款成功' or (prior[0],prior[2])!=(r[3],sn):
+                raise ValueError('跨期售后与已记录增量不符')
+            updates[ref]=current
+        items[ref]=item
+    if items.keys()!=expected.keys():
+        raise ValueError('跨期售后缺少原申请记录')
+    refund_snapshot(folder,mid,items,None,None)
+    if updates:
+        cache['refunds'].update(updates)
+        save_cache(Path(folder),cache)
+    return len(items) if finished else 0
 
 
 def collect(folder, cdp, mid, first, last):
@@ -156,25 +217,33 @@ def collect(folder, cdp, mid, first, last):
         return result
     with closing(ledger.connect(folder)) as db:
         init(db)
+        from incremental_profit import read_cache
         pending = candidates(db, mid, first, last)
-        result['remaining'] = len(pending)
-        if not pending:
-            return result
-        main = (Path(folder)/'pdd.db').resolve().as_uri()+'?mode=ro'
-        with closing(sqlite3.connect(main, uri=True)) as origin:
-            if shop(origin) != mid:
+        cache=read_cache(Path(folder),mid)
+        with closing(read_book(Path(folder)/'pdd.db')) as origin:
+            origin.execute('attach database ? as evidence',((Path(folder)/'collection.db').resolve().as_uri()+'?mode=ro',))
+            origin.execute('begin')
+            if shop(origin)!=mid or any(has_table(origin,t) for t in ('cases','source_days','import_conflicts')):
                 raise ValueError('跨期售后店铺不符')
+            older=_older_applications(origin,mid,today,cache)
+        result['remaining'] = len(pending.keys() | older.keys())
+        if not result['remaining']:
+            return result
         checked = dict(db.execute("select sn,checked from refund_rechecks where mid=?", (mid,)))
         budget = MAX_ORDERS - sum(t[:10] == str(today) for t in checked.values())
-        due = [sn for sn in pending if checked.get(sn, '')[:10] < str(today)]
-        due.sort(key=lambda sn: (checked.get(sn, ''), pending[sn]))
+        # Closed debits have priority. Both paths share the per-shop daily
+        # quota, and an order is never queried twice for different purposes.
+        due = [sn for sn in pending.keys() | older.keys()
+               if isinstance(sn,str) and ORDER_SN.fullmatch(sn) and checked.get(sn, '')[:10] < str(today)]
+        due.sort(key=lambda sn: (sn not in pending, checked.get(sn, ''), pending.get(sn,''),sn))
         for sn in due[:max(0, budget)]:
             with db:
                 db.execute("insert or replace into refund_rechecks values(?,?,?,'pending')",
                            (mid, sn, ledger.stamp()))
             result['requested'] += 1
             rows = _lookup(cdp, mid, sn)
-            saved = _save(folder, mid, sn, rows)
+            saved = (_save(folder,mid,sn,rows) if sn in pending
+                     else _follow(folder,mid,sn,older[sn],rows,cache))
             result['cases'] += saved
             if saved:
                 result['matched'] += 1

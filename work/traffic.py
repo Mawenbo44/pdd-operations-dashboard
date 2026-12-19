@@ -7,7 +7,8 @@ import time
 
 from business_ledger import connect,dates,stamp,TZ,record,failure,mark
 from profit_import import verify_mall
-from source_identity import MallMismatch
+from source_identity import MallMismatch,observed_stamp
+from detail_store import report_released
 import peer_daily
 import product_payment_check
 
@@ -42,10 +43,9 @@ def payment_activity(db,mid,day):
                       (mid,day,str(dt.date.fromisoformat(day)+dt.timedelta(days=1)))).fetchone():
             return True
     if 'payment_days' in tables:
-        proof=db.execute("""select paid_n from payment_days where mid=? and day=?
-                and typeof(paid_n)='integer' and paid_n>=0
-                and datetime(checked,'+8 hours')>=datetime(day,'+1 day')
-                and datetime(checked)<=datetime(?)""",(mid,day,stamp())).fetchone()
+        proof=db.execute("""select paid_n,checked from payment_days where mid=? and day=?
+                and typeof(paid_n)='integer' and paid_n>=0""",(mid,day)).fetchone()
+        if proof and not report_released(day,proof[1],hour=0,as_of=stamp()):proof=None
         if proof and proof[0]>0:return True
         # Zero payments with later deals are possible for a cross-day group.
         if proof and proof[0]==0 and 'payment_orders' in tables:return False
@@ -57,53 +57,63 @@ def verified_shop_flow(db,mid,first,last):
     """One published UV/PV observation and one matching closed coverage row per shop day."""
     if not db.execute("select 1 from main.sqlite_master where type='table' and name='traffic'").fetchone():
         return {}
-    rows=db.execute("""select t.day,t.uv,s.stamp from traffic t join source_days s using(mid,day)
+    now=stamp()
+    rows=db.execute("""select t.day,t.uv,t.stamp,s.stamp from traffic t join source_days s using(mid,day)
         where t.mid=? and t.day between ? and ? and t.gid='' and s.source='traffic'
         and s.status='complete' and s.n=1 and typeof(t.uv)='integer' and typeof(t.pv)='integer'
-        and t.uv>=0 and t.pv>=t.uv
-        and datetime(t.stamp,'+8 hours')>=datetime(t.day,'+27 hours')
-        and datetime(s.stamp)>=datetime(t.stamp) and datetime(s.stamp)<=datetime(?)""",
-        (mid,str(first),str(last),stamp()))
-    return {d:(uv,checked) for d,uv,checked in rows if uv>0 or not payment_activity(db,mid,d)}
+        and t.uv>=0 and t.pv>=t.uv""",(mid,str(first),str(last)))
+    return {d:(uv,checked) for d,uv,seen,ts in rows if (checked:=observed_stamp(ts))
+            and checked<=now and report_released(d,seen,as_of=checked)
+            and (uv>0 or not payment_activity(db,mid,d))}
 
 
 def verified_products(db,mid,last):
     """A cached success cannot suppress retries for a lost or outdated product day."""
-    return {gid for gid, in db.execute("""select c.gid from product_checks c join traffic t using(mid,gid)
+    now=stamp()
+    day=str(last)
+    tomorrow=str(dt.date.fromisoformat(day)+dt.timedelta(days=1))
+    rows=db.execute("""select c.gid,t.stamp,c.checked from product_checks c join traffic t using(mid,gid)
         where c.mid=? and t.day=? and c.gid<>'' and c.status in ('complete','latest')
         and typeof(t.uv)='integer' and typeof(t.pv)='integer' and typeof(t.sold)='integer'
-        and t.uv>=0 and t.pv>=t.uv and t.sold>=0
-        and datetime(t.stamp,'+8 hours')>=datetime(t.day,'+27 hours')
-        and datetime(c.checked)>=datetime(t.stamp) and datetime(c.checked)<=datetime(?)
-        and date(c.checked,'+8 hours')=date(t.day,'+1 day')""",(mid,str(last),stamp()))}
+        and t.uv>=0 and t.pv>=t.uv and t.sold>=0""",(mid,day))
+    return {gid for gid,seen,ts in rows if (checked:=observed_stamp(ts))
+            and checked[:10]==tomorrow and checked<=now and report_released(day,seen,as_of=checked)}
+
+
+def _explicit_blank(row):
+    fields=('goodsUv','goodsPv','payOrdrGoodsQty','payOrdrCnt','payOrdrAmtCent','payOrdrAmt')
+    return all(k in row and row[k] is None for k in fields)
 
 
 def _explicit_blanks(items,complete,last):
     """Distinguish two explicit null days from a truncated response or an invalid number."""
     if len(items)!=30:return False
-    fields=('goodsUv','goodsPv','payOrdrGoodsQty','payOrdrCnt','payOrdrAmtCent','payOrdrAmt')
     rows={r['statDate']:r for r in items}
     first=last-dt.timedelta(days=1 if complete else 29)
     return (set(rows)==set(dates(last-dt.timedelta(days=29),last))
-            and all(k in rows[d] and rows[d][k] is None
-                    for d in dates(first,last) for k in fields))
+            and all(_explicit_blank(rows[d]) for d in dates(first,last)))
+
+
+def blank_checks(db,mid,today,now):
+    """Only today's post-release catalog checks can establish an explicit blank."""
+    return {gid:seen for gid,ts in db.execute(
+        "select gid,checked from product_checks where mid=? and status='blank'",(mid,))
+        if (seen:=observed_stamp(ts)) and seen[:10]==today and seen[11:13]>='03' and seen<=now}
 
 
 def unpublished_products(db,mid,last,matched_days,paid_units,sales):
     """Keep unreported flow distinct from a published zero. Never infer a delisting date."""
-    from business_ledger import observed_stamp
     span=dates(last-dt.timedelta(days=1),last)
     if any(d not in matched_days or d not in paid_units for d in span):
         return set()
     tables={r[0] for r in db.execute("select name from main.sqlite_master where type='table'")}
     if not {'product_checks','product_payment'}<=tables:return set()
-    checks={gid:observed_stamp(ts) for gid,ts in db.execute(
-        "select gid,checked from product_checks where mid=? and status='blank'",(mid,))}
+    today=str(last+dt.timedelta(days=1))
+    now=stamp()
+    checks=blank_checks(db,mid,today,now)
     if not checks:return set()
     from collect_details import GOODS_PATH
     # Only the current, complete goods + SKU snapshot establishes off-sale status.
-    today=str(last+dt.timedelta(days=1))
-    now=stamp()
     snapshot=None
     if not {'mall_id','kind','status','row_count','id','finished_at'}<={
             r[1] for r in db.execute('pragma mainshop.table_info(detail_runs)')}:return set()
@@ -124,22 +134,20 @@ def unpublished_products(db,mid,last,matched_days,paid_units,sales):
     result=set()
     for gid in off & checks.keys():
         checked=checks[gid]
-        if not checked or checked[:10]!=today or checked[11:13]<'03' or not snapshot<=checked<=now:continue
+        if snapshot>checked:continue
         if any(gid in paid_units[d] or (d,gid) in sales for d in span):continue
         # A product can remain off sale beyond the rolling 30-day window.
         # Require at least one retained publication and the entire current window.
-        prior=db.execute("""select 1 from traffic where mid=? and gid=? and day<?
+        prior=db.execute("""select day,stamp from traffic where mid=? and gid=? and day<?
             and typeof(uv)='integer' and typeof(pv)='integer' and typeof(sold)='integer'
-            and uv>=0 and pv>=uv and sold>=0 and datetime(stamp,'+8 hours')>=datetime(day,'+27 hours')
-            and datetime(stamp)<=datetime(?) limit 1""",(mid,gid,span[0],checked)).fetchone()
-        if not prior:continue
-        window={r[0] for r in db.execute("""select day from traffic where mid=? and gid=? and day between ? and ?
-            and datetime(stamp)<=datetime(?)""",(mid,gid,str(last-dt.timedelta(days=29)),str(last),checked))}
-        if window!=set(dates(last-dt.timedelta(days=29),last)):continue
-        blank=db.execute("""select count(*) from traffic where mid=? and gid=? and day in (?,?)
-            and uv is null and pv is null and sold is null and datetime(stamp)<=datetime(?)""",
-            (mid,gid,*span,checked)).fetchone()[0]
-        if blank!=2:continue
+            and uv>=0 and pv>=uv and sold>=0 order by day desc""",(mid,gid,span[0]))
+        if not any(report_released(d,ts,as_of=checked) for d,ts in prior):continue
+        first=last-dt.timedelta(days=29)
+        window={d:blank for d,ts,blank in db.execute("""select day,stamp,
+            uv is null and pv is null and sold is null from traffic
+            where mid=? and gid=? and day between ? and ?""",(mid,gid,str(first),str(last)))
+            if report_released(d,ts,as_of=checked)}
+        if window.keys()!=set(dates(first,last)) or not all(window[d] for d in span):continue
         if db.execute("""select 1 from product_payment where mid=? and gid=? and day in (?,?)""",
                       (mid,gid,*span)).fetchone():continue
         result.add(gid)
@@ -148,8 +156,7 @@ def unpublished_products(db,mid,last,matched_days,paid_units,sales):
 
 def unpublished_for_retry(directory,db,mid,last):
     """Use the same reconciled payment and sale units as the dashboard, only for blank reports."""
-    if not db.execute("""select 1 from product_checks where mid=? and status='blank'
-            and date(checked,'+8 hours')=date(?,'+1 day') limit 1""",(mid,str(last))).fetchone():return set()
+    if not blank_checks(db,mid,str(last+dt.timedelta(days=1)),stamp()):return set()
     from collection_report import report
     try:
         result=report(Path(directory),mid,'')
@@ -200,6 +207,14 @@ def save(db,mid,gid,items,first,last,*,delayed=False):
                         and day between ? and ? and (uv is not null or pv is not null or sold is not null) limit 1""",
                         (mid,gid,str(first),str(last))).fetchone())):
                 status='blank'
+                # A new full response can replace an unusable observation of a
+                # blank, but never a published number or a missing field.
+                blank={r['statDate'] for r in items if _explicit_blank(r)}
+                prior=db.execute("""select day,stamp from traffic where mid=? and gid=? and day between ? and ?
+                    and uv is null and pv is null and sold is null""",(mid,gid,str(first),str(last)))
+                renew=[(rows[d][-1],mid,gid,d) for d,ts in prior if d in blank
+                       and report_released(d,rows[d][-1]) and not report_released(d,ts,as_of=rows[d][-1])]
+                db.executemany("update traffic set stamp=? where mid=? and gid=? and day=?",renew)
             db.execute('insert or replace into product_checks values(?,?,?,?)',
                 (mid,gid,stamp(),status))
         else:

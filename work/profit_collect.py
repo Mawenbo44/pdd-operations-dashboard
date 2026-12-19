@@ -43,7 +43,7 @@ def run():
     from business_ledger import connect
     from incremental_profit import midnight
     from ledger_import import refund_snapshot
-    from order_evidence import init
+    from order_evidence import init, FINAL_WITHOUT_REFUND
     shop = CM.find_shop('新店铺')
     c, mid = connect_shop(shop)
     with closing(c):
@@ -53,9 +53,9 @@ def run():
         start, end = midnight(since), int(now.timestamp())
         with closing(connect(DATA)) as evidence:
             init(evidence)
-            pending = [dt.date.fromisoformat(day) for day, in evidence.execute(
-                """select distinct opened from cases where mid=? and opened<? and day is null
-                   and status not in ('退款关闭','确认完成补寄','已关闭','已完成') order by opened""", (mid, str(since)))]
+            pending = sorted({dt.date.fromisoformat(day) for day,status in evidence.execute(
+                "select opened,status from cases where mid=? and opened<? and day is null",
+                (mid,str(since))) if status not in FINAL_WITHOUT_REFUND})
         items = _pages(c, shop, mid, start, end)
         refund_snapshot(DATA, mid, items, since, today, window=(start, end))
         print('售后列表行数', len(items), flush=True)

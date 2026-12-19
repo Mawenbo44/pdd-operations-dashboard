@@ -90,6 +90,23 @@ class OffSaleTraffic(unittest.TestCase):
         self.assertEqual(after['unpublishedProducts'],[])
         self.assertEqual(traffic.verified_products(self.s.aux,1,self.day),{'1','2'})
 
+    def test_legacy_blank_time_is_repaired_only_by_a_fresh_explicit_blank(self):
+        self.assertEqual(self.run_review(),'ok')
+        db=self.s.aux
+        query="select stamp,uv,pv,sold from traffic where mid=1 and gid='2' and day=?"
+        old='2026-07-21T03:10:00'
+        with db:
+            db.execute("update traffic set stamp=? where mid=1 and gid='2' and day=?",(old,self.s.b))
+        self.assertTrue(morning_review.due(self.s.root,1,self.day)[2])
+        del self.off[-1]['goodsUv']
+        self.assertEqual(self.run_review(),'waiting')
+        self.assertEqual(tuple(db.execute(query,(self.s.b,)).fetchone()),(old,None,None,None))
+        self.off[-1]['goodsUv']=None
+        self.assertEqual(self.run_review(),'ok')
+        self.assertEqual(tuple(db.execute(query,(self.s.b,)).fetchone()),(ledger.stamp(),None,None,None))
+        self.assertFalse(morning_review.due(self.s.root,1,self.day)[2])
+        self.assertEqual(self.calls,[1,2,2,2])
+
     def test_unpublished_status_alone_cannot_hide_missing_evidence(self):
         self.assertEqual(self.run_review(),'ok')
         for db,sql in (
@@ -173,5 +190,7 @@ class OffSaleTraffic(unittest.TestCase):
         with db:db.execute("insert into traffic values(1,?,'2',4,5,0,?)",(prior,ledger.stamp()))
         self.assertEqual(self.run_review(),'ok')
         self.assertEqual(traffic.verified_products(db,1,self.day),{'1'})
+        with db:db.execute("update traffic set stamp='2026-07-20T21:00:00' where mid=1 and gid='2' and day=?",(prior,))
+        self.assertTrue(morning_review.due(self.s.root,1,self.day)[2])
         with db:db.execute("delete from traffic where mid=1 and day=? and gid='2'",(prior,))
         self.assertTrue(morning_review.due(self.s.root,1,self.day)[2])

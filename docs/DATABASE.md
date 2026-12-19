@@ -52,9 +52,9 @@
 | `source_state`、`source_days` | 前者按 `(mid, source)` 保存最近状态，后者按 `(mid, source, day)` 保存 `status`、行数 `n`、成功时点 `stamp` 和尝试时点 `attempt` |
 | `parts` | `(mid, sn, line)`。商品 `gid`、SKU、件数、商品总价 `total`、买家实付 `paid`、平台优惠 `platform`、订单实收 `received` |
 | `import_conflicts` | 导入时创建。保存单据冲突前后值、来源、受影响日和发现、尝试、解除时间。未解除的日期不能确认，详见[导入与历史核查](LEDGER_IMPORT.md) |
-| `cases`、`changes` | 售后按 `(mid, ref)`，订单变化按 `(mid, sn, checked)`。发现变化的时间未必是平台操作时间 |
+| `cases`、`changes` | 售后按 `(mid, ref)`，订单变化按 `(mid, sn, checked)`。付款日重导发现范围外的成交单正常发货或签收时，`changes.checked` 记新观察时间，平台事件时间保存在 `payment_orders.shipped/received`，已核明细的 `checked` 仍属原成交日批次 |
 | `archive_lines`、`trade_display`、`order_recheck` | 历史订单行、日报展示证据与订单回查结果，辅助补核 |
-| `refund_shipments` | 店号、订单号和原复查时间唯一。仅在新订单文件确认收货、旧商品行与付款记录同批且与发货中复查相符时，在替换前保存旧批次、复查、履约时点及金额分项。与整份导入一并提交或回退，不作为新增收入或结账记录 |
+| `refund_shipments` | 店号、订单号和原复查时间唯一。仅在新订单文件确认收货、旧商品行与付款记录同批且与发货中复查相符时，在替换前保存旧批次、复查、履约时点及金额分项。若沿用原成交批次，须另有与 `replaced` 同时的发货到收货状态变化。与整份导入一并提交或回退，不作为新增收入或结账记录 |
 | `order_recheck_history` | 店号、订单号和替换时间唯一。复查状态或实收变化时，和最新记录在同一事务中保留上次时间、状态、实收分。相同复查不增加历史。只读旧库缺表时不推断发货中状态，采集自动建表 |
 | `bills` | `(mid, bid)` 分笔流水，含 `day`、`sn`、带方向金额 `amount`、分类及原始信息。按店铺与订单、日期建索引 |
 | `traffic`、`product_checks` | 按店铺、商品和日期核对 UV、PV 与支付件数，另存商品采集状态 |
@@ -124,7 +124,7 @@ LIMIT 1;
 
 ## 授权行情与跨期证据
 
-每店 collection.db 增加 `peer_daily`、`opportunity_prices` 和 `refund_rechecks`。采集时建表，旧库只读返回缺失。前两者按店铺及自然日隔离，存聚合指标或机会商品快照。后者按商家和订单记录上次核查时间、状态，不能代替整日覆盖。原始订单与售后键不进入模型。详见[同行采集](PEERS.md)和[跨期售后](REFUND_BACKFILL.md)。
+每店 collection.db 增加 `peer_daily`、`opportunity_prices` 和 `refund_rechecks`。采集时建表，旧库只读返回缺失。前两者按店铺及自然日隔离，存聚合指标或机会商品快照。后者按商家和订单记录上次核查时间、状态，已结扣账和窗口外未结申请共用，每单每天至多一次，不能代替整日覆盖。原始订单与售后键不进入模型。详见[同行采集](PEERS.md)和[跨期售后](REFUND_BACKFILL.md)。
 
 ## 支付凭据和结算核对
 

@@ -106,25 +106,53 @@ def refund_snapshot(folder, mid, items, first, last, *, window=None, intraday_at
         raise RefundConflict('已确认售后变化，保留上次快照并等待复核')
 
 
-def _boundary_replays(db,mid,scope,sales,orders,terms):
-    """An unchanged edge row is evidence of payment, not a new closed sale batch."""
-    keep=set()
+def _boundary_replays(db,mid,scope,sales,orders,terms,observed):
+    """A later payment-day file cannot replace a closed sale's financial evidence."""
+    from payment_evidence import fulfilment_progress
+    keep,advanced=set(),{}
     for sn,sale in sales.items():
         if not sale[6] or sale[6] in scope:continue
         old=db.execute("""select mid,line,sn,sku,goods,spec,day,qty,income,trade_time,goods_id,status
                           from p_sale where mid=? and line=?""",(mid,sn)).fetchone()
-        if not old or tuple(old)!=sale:continue
-        if not db.execute('select 1 from parts where mid=? and sn=? and day=? and status=?',
-                          (mid,sn,sale[6],sale[11])).fetchone():continue
+        if not old or tuple(old)[:-1]!=sale[:-1]:continue
+        previous=old['status']
+        parts=list(db.execute('select day,status,checked from parts where mid=? and sn=?',(mid,sn)))
+        if not parts or any((d,state)!=(sale[6],previous) for d,state,_ in parts):continue
         if sn in orders:
-            old=db.execute("""select sn,paid_at,deal_at,status,buyer,platform,instant,income,shipped,received
-                              from payment_orders where mid=? and sn=?""",(mid,sn)).fetchone()
-            if not old or tuple(old)!=orders[sn]:continue
-            if sn in terms:
-                old=db.execute('select freight,discount from payment_terms where mid=? and sn=?',(mid,sn)).fetchone()
-                if not old or tuple(old)!=terms[sn]:continue
+            paid=db.execute("""select sn,paid_at,deal_at,status,buyer,platform,instant,income,shipped,received,checked
+                               from payment_orders where mid=? and sn=?""",(mid,sn)).fetchone()
+            if not paid or paid['status']!=previous:continue
+            price=db.execute('select freight,discount,checked from payment_terms where mid=? and sn=?',(mid,sn)).fetchone()
+            if sn in terms and (not price or tuple(price)[:2]!=terms[sn]):continue
+            if tuple(paid)[:-1]!=orders[sn]:
+                if not fulfilment_progress(tuple(paid)[:-1],orders[sn],observed):continue
+                batch=paid['checked']
+                seen=ledger.observed_stamp(batch)
+                if (not seen or not sale[6]<seen[:10] or seen>observed or
+                        any(ts!=batch for _,_,ts in parts) or (price and price['checked']!=batch)):continue
+                if not db.execute("""select 1 from payment_days d
+                        join source_days s using(mid,day) join source_days v using(mid,day)
+                        where d.mid=? and d.day=? and d.checked=?
+                        and s.source='orders' and s.status='complete' and s.stamp=d.checked
+                        and v.source='payments' and v.status='complete' and v.stamp=d.checked and v.n=d.paid_n""",
+                        (mid,sale[6],batch)).fetchone():continue
+                advanced[sn]=previous
+        elif previous!=sale[11]:continue
         keep.add(sn)
-    return keep
+    return keep,advanced
+
+
+def _advance_fulfilment(db,mid,advanced,orders,bundles,observed):
+    """Update only logistics, preserving original line numbers, amounts and checked stamps."""
+    import order_bundles
+    for sn,previous in advanced.items():
+        status=orders[sn][3]
+        db.execute('insert into changes values(?,?,?,?,?)',(mid,sn,observed,previous,status))
+        db.execute('update parts set status=? where mid=? and sn=?',(status,mid,sn))
+        db.execute('update p_sale set status=? where mid=? and sn=?',(status,mid,sn))
+        db.execute('update payment_orders set status=?,shipped=?,received=? where mid=? and sn=?',
+                   (status,*orders[sn][8:],mid,sn))
+    order_bundles.persist(db,mid,{sn:bundles[sn] for sn in advanced if sn in bundles})
 
 
 def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
@@ -148,7 +176,7 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
     with transaction(folder, mid, payments=payments) as db:
         bundles=order_bundles.certify(db,mid,groups,rows,multi,payment_rows,scope) if payments else {}
         if payments and multi:
-            bundles.update(order_bundles.boundary_replays(db,mid,groups,rows,multi,scope))
+            bundles.update(order_bundles.boundary_replays(db,mid,groups,rows,multi,scope,observed))
         for sn,bundle in bundles.items():
             sales[sn],payment_rows[sn],term=order_bundles.projections(bundle)
             if term!=(None,None):terms[sn]=term
@@ -195,15 +223,18 @@ def order_snapshot(folder, mid, rows, lo, hi, *, payments, covered=None):
             payment_rows.pop(sn, None)
         # Run conflict detection first. A partial replay may neither change
         # the original timestamps nor resolve an earlier rejected revision.
-        retained=_boundary_replays(db,mid,scope,sales,payment_rows,terms)
-        for sn in retained:
-            groups.pop(sn)
-            sales.pop(sn)
-        import_conflicts.update(db, mid, 'orders', sales, issues)
-        complete = scope - import_conflicts.pending_days(db, mid, 'orders')
+        retained,advanced=_boundary_replays(db,mid,scope,sales,payment_rows,terms,observed)
         if payments and groups:
             from open_settlement import retain_shipments
             retain_shipments(db,mid,groups,payment_rows,observed)
+        if advanced:
+            _advance_fulfilment(db,mid,advanced,payment_rows,bundles,observed)
+        for sn in retained:
+            groups.pop(sn)
+            sales.pop(sn)
+        import_conflicts.update(db, mid, 'orders',
+            {sn for sn,row in sales.items() if not row[6] or row[6] in scope}, issues)
+        complete = scope - import_conflicts.pending_days(db, mid, 'orders')
         evidence.write_parts(db, mid, groups, complete, observed_at=observed)
         profit_import.write_sales(db, sales)
         order_bundles.persist(db,mid,{sn:b for sn,b in bundles.items() if sn in sales})

@@ -56,13 +56,15 @@ def run(today_only=False):
             if today_only and confirmed_day(r)==str(now.date()):
                 estimate.append(dict(sn=str(r['order_sn']),goods=str(r['goods_id']),spec=str(r.get('spec') or ''),qty=r.get('goods_number'),amount=(r['goods_amount']+r['shipping_amount']-r['merchant_discount']) if all(isinstance(r.get(k),int) for k in ('goods_amount','shipping_amount','merchant_discount')) else None,extra=bool(r.get('extraGoodsList') or r.get('supplementItems'))))
         ranges={(start,cutoff)}
-        for record, in db.execute("select s.data from profit_source s join p_ref r on r.mid=s.shop and r.ref=s.id where s.shop=? and s.kind='refunds' and r.status not in ('退款成功','已撤销','售后单失败','换货补寄成功','退款关闭')",(mid,)):
+        from order_evidence import FINAL_STATUSES, REFUND_FIELDS
+        for record,status in db.execute("""select s.data,r.status from profit_source s join p_ref r
+                on r.mid=s.shop and r.ref=s.id where s.shop=? and s.kind='refunds'""",(mid,)):
+            if status in FINAL_STATUSES:continue
             stamp=json.loads(record)['createdAt']
             if stamp>10**12:stamp//=1000
             if stamp>=start:continue
             day=dt.datetime.fromtimestamp(stamp,TZ).replace(hour=0,minute=0,second=0,microsecond=0)
             ranges.add((int(day.timestamp()),min(start-1,int(day.timestamp())+86399)))
-        from order_evidence import REFUND_FIELDS
         refs={}
         for lo,hi in sorted(ranges):
             for r in pages(cdp,name,'/mercury/mms/afterSales/queryList',dict(orderByCreatedAtDesc=True,startCreatedTime=lo,endCreatedTime=hi),'list','total',50,mid):

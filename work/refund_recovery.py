@@ -5,22 +5,19 @@ import datetime as dt
 from pathlib import Path
 
 import business_ledger as ledger
-from order_evidence import orphan_cases
+from order_evidence import FINAL_WITHOUT_REFUND as FINAL, orphan_cases
 import profit_store
 
 DAY = dt.timedelta(days=1)
 MAX_WINDOWS = 12
 WINDOW_DAYS = 14
-FINAL = ('退款关闭', '确认完成补寄', '已关闭', '已完成')
 
 
 def _observed(cache, today):
     # Live-only observations cannot certify a day, but a later export may
     # never silently drop them, move them to another order or change a close.
     start=str(today-89*DAY)
-    return {ref:v for ref,v in (cache or {}).get('refunds',{}).items()
-            if v[0]<str(today) and (v[0]>=start or (v[1] or '')>=start or
-                (not v[1] and v[4] not in FINAL))}
+    return {ref:v for ref,v in (cache or {}).get('refunds',{}).items() if start<=v[0]<str(today)}
 
 
 def due(folder, mid, today):
@@ -32,6 +29,7 @@ def due(folder, mid, today):
     from incremental_profit import read_cache
     observed = _observed(read_cache(root,mid),today)
     days = ledger.dates(today-89*DAY, today-DAY)
+    start = days[0]
     with closing(profit_store.read_book(root/'pdd.db')) as db:
         db.execute('attach database ? as evidence', (path.resolve().as_uri()+'?mode=ro',))
         db.execute('begin')
@@ -49,7 +47,7 @@ def due(folder, mid, today):
                     (c.sn,c.status,c.day,c.amount,coalesce(c.kind,'')) is
                     (p.sn,p.status,p.day,p.cents,p.kind)
                 from evidence.cases c left join main.p_ref p on p.mid=c.mid and p.ref=c.ref
-                where c.mid=? and c.opened<?""", (mid, str(today))):
+                where c.mid=? and c.opened>=? and c.opened<?""", (mid, start, str(today))):
             counts[opened] += 1
             prior = observed.pop(ref,None)
             if prior and prior != [opened,completed,sn,amount,status]:
@@ -58,15 +56,15 @@ def due(folder, mid, today):
                             (closed.get(opened) or '')[:10] < str(today)):
                 needed.add(opened)
         needed.update(row[0] for row in observed.values())
-        needed.update(row[2] for row in orphan_cases(db,mid) if row[2] < str(today))
+        needed.update(row[2] for row in orphan_cases(db,mid) if start <= row[2] < str(today))
         needed.update(day for day in days if (closed.get(day) or '')[:10] <= day
                       or loaded.get(day) != counts[day])
         if db.execute("select 1 from evidence.sqlite_master where name='import_conflicts'").fetchone():
             # A revised amount can affect both its opening and completion dates.
             needed.update(opened for opened, in db.execute("""select distinct c.opened
                 from evidence.import_conflicts i join evidence.cases c on c.mid=i.mid and c.ref=i.item
-                where i.mid=? and i.source='refunds' and i.resolved is null and c.opened<?""",
-                (mid,str(today))))
+                where i.mid=? and i.source='refunds' and i.resolved is null and c.opened>=? and c.opened<?""",
+                (mid,start,str(today))))
     return {dt.date.fromisoformat(d) for d in needed}
 
 

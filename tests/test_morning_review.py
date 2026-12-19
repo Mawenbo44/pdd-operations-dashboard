@@ -19,6 +19,43 @@ from promotion_goods import keep_previous
 class MorningReview(unittest.TestCase):
     day=dt.date(2026,12,12)
 
+    def test_state_release_uses_beijing_time_for_both_ok_and_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp,closing(ledger.connect(tmp)) as db, \
+                patch.object(morning_review,'trade_ready',return_value=True), \
+                patch.object(traffic,'catalog',return_value=[]), \
+                patch.object(ledger,'stamp',return_value='2026-12-13T05:00:00+08:00'):
+            traffic.init(db)
+            for when,ready in [('2026-12-12T19:00:00Z',True),('2026-12-13T03:00:00+08:00',True),
+                               ('2026-12-12T18:59:59Z',False),('2026-12-12T23:30:00',False),
+                               ('2026-12-13T05:00:01+08:00',False),('invalid',False)]:
+                with self.subTest(when=when):
+                    with db:
+                        db.executemany("insert or replace into source_state values(?,?,?,?, '')",
+                            [(1,'product_traffic','ok',when),(1,'traffic','waiting',when),
+                             (2,'trade_display','waiting','2026-12-13T03:00:00+08:00')])
+                    self.assertEqual(morning_review.due(tmp,1,self.day)[2],not ready)
+                    self.assertEqual(morning_review.released_sources(db,1,self.day,'waiting'),
+                                     {'traffic'} if ready else set())
+
+    def test_traffic_evidence_needs_two_zoned_stamps_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp,closing(ledger.connect(tmp)) as db:
+            traffic.init(db)
+            day=str(self.day)
+            good='2026-12-13T03:00:00+08:00'
+            for seen,checked,ok in [('2026-12-12T19:00:00Z',good,True),
+                                    ('2026-12-12T19:00:00',good,False),
+                                    (good,'2026-12-12T20:00:00',False),
+                                    ('2026-12-13T03:00:01+08:00',good,False),
+                                    (good,'2099-12-13T04:00:00+08:00',False)]:
+                with self.subTest(seen=seen,checked=checked):
+                    db.executemany('insert or replace into traffic values(1,?,?,1,1,0,?)',
+                                   [(day,gid,seen) for gid in ('','g')])
+                    db.execute("insert or replace into source_days values(1,'traffic',?,'complete',1,?,null)",
+                               (day,checked))
+                    db.execute("insert or replace into product_checks values(1,'g',?,'latest')",(checked,))
+                    self.assertEqual(traffic.verified_products(db,1,self.day),{'g'} if ok else set())
+                    self.assertEqual(day in traffic.verified_shop_flow(db,1,day,day),ok)
+
     def test_product_window_lag(self):
         rows=[{'statDate':str(self.day-dt.timedelta(days=i))} for i in range(31)]
         self.assertTrue(traffic.matches_latest(rows[:30],self.day))

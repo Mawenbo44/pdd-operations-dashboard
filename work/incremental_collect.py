@@ -212,13 +212,14 @@ def collect_orders(cdp,cache,start,end):
 
 
 def collect_refunds(cdp,cache,start,end,*,daily=False):
+    from order_evidence import FINAL_STATUSES, REFUND_FIELDS
     # The daily phase already follows older applications by ID in the dual ledger.
     # A standalone quick sync still needs its own lookback and pending cases.
     previous = str(start-dt.timedelta(days=1))
     low = start if daily or previous in cache['refund_days'] else start-dt.timedelta(days=30)
     ranges = {(str(low),str(end))}
     for created,_,_,_,status in cache['refunds'].values():
-        if not daily and created<str(low) and status not in ('退款成功','已撤销','售后单失败','换货补寄成功','退款关闭'):
+        if not daily and created<str(low) and status not in FINAL_STATUSES:
             ranges.add((created,created))
     updates = {}
     for a,b in sorted(ranges):
@@ -241,7 +242,6 @@ def collect_refunds(cdp,cache,start,end,*,daily=False):
             updates[key] = item
     cache['refunds'].update(updates)
     if daily:
-        from order_evidence import REFUND_FIELDS
         return {key:{k:r[k] for k in REFUND_FIELDS if k in r} for key,r in found.items()}
 
 

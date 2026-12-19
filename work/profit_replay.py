@@ -212,9 +212,10 @@ def _postings(db, mid, tables, days, bills, shares, choices):
                 record.update(fee=overrides[day], fee_source='manual')
             else:
                 record['invalid'].add('fee')
-    for day, amount in db.execute("select day,amount from ad_flow where mid=? and category='推广消耗'", (mid,)):
+    for day, amount, direction in db.execute(
+            "select day,amount,direction from ad_flow where mid=? and category='推广消耗'", (mid,)):
         if day in days:
-            if type(amount) is int and amount < 0:
+            if type(amount) is int and direction == '支出' and amount <= 0:
                 days[day]['spend'] -= amount
             else:
                 days[day]['invalid'].add('spend')

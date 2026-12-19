@@ -25,6 +25,40 @@ class Replay(unittest.TestCase):
     def read(self):
         return self.fixture.read()[self.f.a]
 
+    def test_zero_ad_debit_is_an_observed_line_not_a_missing_charge(self):
+        import ad_ledger, business_ledger as ledger, datetime as dt
+        f=self.f
+        d=dt.date.fromisoformat(f.a)
+        cells=[f.a.replace('-','/')+' 14:30:00','zero','现金','支出','0.00','','推广支出']
+        for _ in range(2):
+            ad_ledger.save(f.ledger,1,d,d,[cells],1)
+            self.assertEqual(ledger.ad_days(f.ledger,1)[f.a]['unknown'],0)
+            row=self.read()
+            self.assertEqual((row['profitConfirmed'],row['profit'],row['spend'],row['accounting']['replay']),
+                             (True,500,0,'verified'))
+        self.assertEqual(f.ledger.execute('select count(*) from ad_flow').fetchone()[0],1)
+        with self.assertRaises(ValueError):ad_ledger.save(f.ledger,1,d,d,[],0)
+        with self.assertRaises(ValueError):ad_ledger.normalize(cells[:4]+['0.01']+cells[5:])
+        for amount,direction in ((None,'支出'),(1,'支出'),(0,'收入'),(0,None),(-1,'支出')):
+            with self.subTest(amount=amount,direction=direction):
+                with f.ledger:f.ledger.execute('update ad_flow set amount=?,direction=?',(amount,direction))
+                self.assertIsNone(self.read()['profit'])
+                self.assertTrue(self.fixture.shop.days[f.b]['profitConfirmed'])
+
+    def test_zero_and_paid_ad_debits_reconcile_together_without_changing_the_charge(self):
+        import ad_ledger, business_ledger as ledger, datetime as dt
+        f=self.f
+        d=dt.date.fromisoformat(f.a)
+        at=f.a.replace('-','/')+' 14:30:00'
+        cells=[[at,ref,'现金','支出',amount,'','推广支出'] for ref,amount in [('zero','0.00'),('paid','-0.01')]]
+        ad_ledger.save(f.ledger,1,d,d,cells,2)
+        self.assertIsNone(self.read()['profit'])
+        with f.ledger:
+            f.ledger.execute("update promotion_report set amount=1 where mid=1 and day=?",(f.a,))
+        self.assertEqual(ledger.ad_days(f.ledger,1)[f.a]['cash'],1)
+        row=self.read()
+        self.assertEqual((row['profit'],row['spend'],row['accounting']['replay']),(499,1,'verified'))
+
     def test_fee_revision_cannot_silently_disappear_or_flip_sign(self):
         f=self.f
         f.bill('charge',f.a,-30,'技术服务费','技术服务费','技术服务费-技术服务费')

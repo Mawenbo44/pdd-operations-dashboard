@@ -69,6 +69,20 @@ class CrossWindow(unittest.TestCase):
     def result(self, *rows):
         self.post.return_value = {'list': list(rows), 'total': len(rows)}
 
+    def test_unmatched_debit_has_priority_over_older_open_applications(self):
+        pending=self.row(1,afterSalesTitle='待处理',closeTime=None)
+        with closing(ledger.connect(self.folder)) as db,db:
+            order_evidence.cases(db,5,{'ref1':pending},self.opened,self.opened)
+            db.execute("update source_days set stamp=? where day=? and source='refunds'",
+                       (str(self.last)+'T12:00:00+08:00',str(self.opened)))
+        self.bill(2)
+        self.result(self.row(2))
+        with patch.object(backfill,'MAX_ORDERS',1):
+            self.assertEqual(self.run_collect(),dict(requested=1,matched=1,cases=1,remaining=1))
+            self.assertEqual(self.run_collect(),dict(requested=0,matched=0,cases=0,remaining=1))
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[3]['searchText'],order(2))
+
     def test_pending_coupon_survives_lookup_without_coupon_field(self):
         with closing(ledger.connect(self.folder)) as db:
             pending = self.row(afterSalesTitle='处理中',returnCouponAmount=50)

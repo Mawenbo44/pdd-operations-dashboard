@@ -185,8 +185,8 @@ def source_health(folder,mid,summary,now=None,*,adjustments=(),unpublished=()):
             if state and state['status']=='ok' and db.execute(
                     "select 1 from sqlite_master where name='product_checks'").fetchone():
                 # A newer listing or a changed order invalidates yesterday's off-sale exception.
-                blank={g for g, in db.execute("""select gid from product_checks where mid=? and status='blank'
-                    and date(checked,'+8 hours')=?""",(mid,summary['today']))}
+                from traffic import blank_checks
+                blank=set(blank_checks(db,mid,summary['today'],as_of))
                 stale=blank-excluded-set(unpublished)
                 if stale:
                     from traffic import catalog

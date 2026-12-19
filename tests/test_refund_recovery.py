@@ -181,28 +181,128 @@ class Recovery(unittest.TestCase):
                 with self.assertRaises(ValueError):morning_review.repair_prior(self.f.root,self.cdp,1,self.today)
                 self.assertFalse(self.f.db.execute("select * from detail_daily where state_date=?",(str(hole),)).fetchone())
 
+    def test_final_states_are_not_polled_daily_but_a_missing_book_still_is(self):
+        import refund_recovery, incremental_collect
+        statuses=('已撤销','售后单失败','换货补寄成功','退款关闭','确认完成补寄','已关闭','已完成')
+        rows=[dict(self.row,id=str(i),afterSalesTitle='售后，'+status,closeTime=None)
+              for i,status in enumerate(statuses)]
+        self.src.collect(*rows)
+        with self.f.ledger:
+            self.f.ledger.execute("update source_days set stamp=? where day=? and source='refunds'",
+                                  (str(self.last)+'T11:00:00+08:00',self.f.b))
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),set())
+        cache=dict(mid=1,refund_days=[str(self.last)],refunds={
+            str(i):[self.f.b,None,'a',700,state] for i,state in enumerate(statuses)})
+        with patch.object(incremental_collect,'merchant_pages',return_value={}) as read:
+            incremental_collect.collect_refunds(self.cdp,cache,self.today,self.today)
+            self.assertEqual(read.call_count,1)
+        with self.f.db:self.f.db.execute("delete from p_ref where ref='0'")
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),{self.src.day})
+        with patch.object(profit_collect,'post',return_value=dict(total=len(rows),list=rows)) as read:
+            self.collect()
+            self.collect()
+            self.assertEqual(read.call_count,1)
+
+    def test_daily_quota_excludes_old_applications_archive_cache_and_disputes(self):
+        import refund_recovery
+        self.src.collect()
+        old=self.first-dt.timedelta(days=1)
+        for i in range(15):
+            day=old-dt.timedelta(days=2*i)
+            key=str(i)
+            row=dict(self.row,id=key,createdAt=midnight(day),closeTime=None,afterSalesTitle='已撤销')
+            ledger_import.refund_snapshot(self.f.root,1,{key:row},day,day)
+        with self.f.ledger as db:
+            db.execute("update source_days set stamp=? where day<? and source='refunds'",
+                       (str(self.last)+'T11:00:00+08:00',str(self.first)))
+            db.execute("delete from cases where ref='1'")
+            db.execute("""insert into import_conflicts values(1,'refunds','2','a',?,'冲突','[]','[]',?,?,null)""",
+                       (str(old),ledger.stamp(),ledger.stamp()))
+            db.execute("delete from source_days where source='refunds' and day=?",(str(self.first),))
+        self.cached([str(old),None,'a',700,'处理中'])
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),{self.first})
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])) as read:
+            self.collect()
+            self.collect()
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(read.call_args.args[3]['startCreatedTime'],midnight(self.first))
+        self.assertEqual(self.f.ledger.execute('select count(*) from import_conflicts where resolved is null').fetchone()[0],1)
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])) as read:
+            profit_collect.run()
+            self.assertEqual(read.call_count,1)
+
     def test_old_open_case_and_missing_yesterday_but_never_today(self):
+        import refund_recovery, refund_backfill
         self.src.collect()
         old=self.first-dt.timedelta(days=20)
-        pending=dict(self.row,afterSalesTitle='待消费者寄货',createdAt=midnight(old),closeTime=None)
+        sn='110101-000000000000001'
+        pending=dict(self.row,orderSn=sn,afterSalesTitle='待消费者寄货',createdAt=midnight(old),closeTime=None)
         ledger_import.refund_snapshot(self.f.root,1,{'r':pending},old,old)
         with self.f.ledger:
             self.f.ledger.execute("update source_days set stamp=? where day=? and source='refunds'",
                 (str(self.last)+'T11:00:00+08:00',str(old)))
             self.f.ledger.execute("delete from source_days where day=? and source='refunds'",(str(self.last),))
-        finished=dict(self.row,createdAt=midnight(old),closeTime=midnight(self.last)+59)
-        def answer(c,shop,path,body,*a,**k):
-            rows=[finished] if body['startCreatedTime']==midnight(old) else []
-            return dict(total=len(rows),list=rows)
-        with patch.object(profit_collect,'post',side_effect=answer) as read:
+        finished=dict(self.row,orderSn=sn,createdAt=midnight(old),closeTime=midnight(self.last)+59)
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),{self.last})
+        with patch.object(profit_collect,'post',return_value=dict(total=0,list=[])) as read, \
+             patch.object(collect_details,'post',return_value=dict(total=1,list=[finished])) as lookup:
             self.collect()
+            refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)
             self.collect()
-            self.assertEqual(sorted(c.args[3]['startCreatedTime'] for c in read.call_args_list),
-                             [midnight(old),midnight(self.last)])
-            self.assertLess(max(c.args[3]['endCreatedTime'] for c in read.call_args_list),midnight(self.today))
+            refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(read.call_args.args[3]['startCreatedTime'],midnight(self.last))
+            self.assertLess(read.call_args.args[3]['endCreatedTime'],midnight(self.today))
+            self.assertEqual(lookup.call_count,1)
+            self.assertEqual(lookup.call_args.args[3]['searchText'],sn)
+        self.assertEqual(ledger.verified_days(self.f.ledger,1,'refunds')[str(old)][:10],str(self.last))
         self.assertEqual(tuple(self.f.ledger.execute('select opened,day,amount from cases').fetchone()),
                          (str(old),str(self.last),700))
         self.assertEqual(tuple(self.f.db.execute('select day,cents from p_ref').fetchone()),(str(self.last),700))
+
+    def test_older_live_and_archived_applications_share_a_lookup_not_a_day(self):
+        import incremental_profit, refund_backfill, refund_recovery
+        self.src.collect()
+        old=self.first-dt.timedelta(days=1)
+        sn='110101-000000000000002'
+        self.cached([str(old),None,sn,700,'处理中'])
+        archived=dict(self.row,id='old',orderSn=sn,createdAt=midnight(old),closeTime=None,afterSalesTitle='处理中')
+        ledger_import.refund_snapshot(self.f.root,1,{'old':archived},None,None)
+        with self.f.ledger:self.f.ledger.execute("delete from cases where ref='old'")
+        returned=[dict(archived,afterSalesTitle='已撤销'),
+                  dict(self.row,orderSn=sn,createdAt=midnight(old),closeTime=midnight(self.last))]
+        with patch.object(collect_details,'post',return_value=dict(total=2,list=returned)) as read:
+            result=refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)
+            self.assertEqual((result['requested'],result['cases'],result['remaining']),(1,2,0))
+            self.assertEqual(refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)['remaining'],0)
+            read.assert_called_once()
+        self.assertEqual(refund_recovery.due(self.f.root,1,self.today),set())
+        self.assertNotIn(str(old),ledger.verified_days(self.f.ledger,1,'refunds'))
+        self.assertFalse(self.f.db.execute("select 1 from p_loaded where kind='refunds' and lo=?",(str(old),)).fetchone())
+        self.assertEqual(dict(self.f.db.execute('select ref,status from p_ref')),{'old':'已撤销','r':'退款成功'})
+        cache=incremental_profit.read_cache(self.f.root,1)
+        self.assertEqual(cache['refunds'],{'r':[str(old),str(self.last),sn,700,'退款成功']})
+        self.assertEqual(cache['refund_days'],[])
+
+    def test_old_application_cannot_change_a_successful_cached_cent_or_search_unfiltered(self):
+        import incremental_profit, refund_backfill
+        self.src.collect()
+        old=self.first-dt.timedelta(days=1)
+        sn='110101-000000000000003'
+        expected=[str(old),str(self.last),sn,700,'退款成功']
+        self.cached(expected)
+        revised=dict(self.row,orderSn=sn,createdAt=midnight(old),closeTime=midnight(self.last),refundAmount=701)
+        with patch.object(collect_details,'post',return_value=dict(total=1,list=[revised])):
+            with self.assertRaisesRegex(ValueError,'已记录增量'):
+                refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)
+        self.assertEqual(incremental_profit.read_cache(self.f.root,1)['refunds']['r'],expected)
+        self.assertFalse(self.f.db.execute('select 1 from p_ref').fetchone())
+        self.assertFalse(self.f.ledger.execute('select 1 from cases').fetchone())
+        self.cached([str(old),None,'',700,'处理中'])
+        with patch.object(collect_details,'post') as read:
+            result=refund_backfill.collect(self.f.root,self.cdp,1,self.first,self.last)
+            self.assertEqual((result['requested'],result['remaining']),(0,1))
+            read.assert_not_called()
 
     def test_failed_page_retry_is_separate_from_committed_zero_days(self):
         self.src.collect(self.row)
